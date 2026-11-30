@@ -97,6 +97,25 @@ describe('MarkdownImage', () => {
     });
   });
 
+  it('preserves both HTML image dimensions for standalone images', () => {
+    mockUseClientDataSWR.mockReturnValue({});
+    render(
+      <MarkdownImage
+        alt="Sized diagram"
+        height={240}
+        markdownFilePath="/repo/report.md"
+        src="https://example.com/sized.png"
+        width={320}
+        workingDirectory="/repo"
+      />,
+    );
+    expect(screen.getByAltText('Sized diagram')).toHaveStyle({
+      height: '240px',
+      maxWidth: '100%',
+      width: '320px',
+    });
+  });
+
   it('resolves relative markdown images and renders the loaded blob through LobeHub Image', () => {
     mockUseClientDataSWR.mockReturnValue({
       data: {

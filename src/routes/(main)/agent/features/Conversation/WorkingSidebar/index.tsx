@@ -8,16 +8,9 @@ import { DESKTOP_HEADER_ICON_SMALL_SIZE } from '@/const/layoutTokens';
 import { isDesktop } from '@/const/version';
 import { useRepoType } from '@/features/ChatInput/ControlBar/useRepoType';
 import RightPanel from '@/features/RightPanel';
-import { resolveTargetDeviceId } from '@/helpers/agentWorkingDirectory';
-import { resolveExecutionTarget } from '@/helpers/executionTarget';
 import { useEffectiveWorkspace } from '@/hooks/useEffectiveWorkspace';
 import { useAgentStore } from '@/store/agent';
-import {
-  agentByIdSelectors,
-  agentSelectors,
-  chatConfigByIdSelectors,
-} from '@/store/agent/selectors';
-import { useElectronStore } from '@/store/electron';
+import { agentSelectors, chatConfigByIdSelectors } from '@/store/agent/selectors';
 import { useGlobalStore } from '@/store/global';
 
 import Files from './Files';
@@ -89,33 +82,18 @@ const AgentWorkingSidebar = memo(() => {
   );
   const isHetero = useAgentStore(agentSelectors.isCurrentAgentHeterogeneous);
   const workspace = useEffectiveWorkspace(activeAgentId);
-  const workingDirectory = workspace.cwd;
   const usesLocalFiles = isDesktop && workspace.target === 'local';
   const usesDeviceFiles =
     workspace.target === 'device' || (!isDesktop && workspace.target === 'local');
-  const filesDeviceId = usesDeviceFiles ? workspace.targetDeviceId : undefined;
+  const remoteDeviceId = usesDeviceFiles ? workspace.targetDeviceId : undefined;
+  const workingDirectory = usesLocalFiles || remoteDeviceId ? workspace.cwd : undefined;
   const filesAvailable =
-    !!workingDirectory && (!!filesDeviceId || (usesLocalFiles && isLocalSystemEnabled));
-  // Effective target device for git ops — bound device for remote agents, this
-  // machine otherwise. Resolved the same way WorkingDirectoryPicker / GitStatus do.
-  const agencyConfig = useAgentStore((s) =>
-    activeAgentId ? agentByIdSelectors.getAgencyConfigById(activeAgentId)(s) : undefined,
+    !!workingDirectory && (!!remoteDeviceId || (usesLocalFiles && isLocalSystemEnabled));
+  const repoType = useRepoType(
+    workingDirectory,
+    remoteDeviceId ?? (usesLocalFiles ? workspace.targetDeviceId : undefined),
   );
-  const currentDeviceId = useElectronStore((s) => s.gatewayDeviceInfo?.deviceId);
-  const targetDeviceId = resolveTargetDeviceId(agencyConfig, currentDeviceId);
-  const repoType = useRepoType(workingDirectory, targetDeviceId);
-  const effectiveTarget = resolveExecutionTarget(agencyConfig, {
-    isDesktop,
-    isHetero,
-  });
-
-  // Git review and resources can use the agent's configured device.
-  const isDeviceMode = effectiveTarget === 'device' && !!agencyConfig?.boundDeviceId;
-  // `targetDeviceId` also identifies the local desktop for per-device working
-  // directory state. File browsing uses the active conversation's workspace above.
-  const remoteDeviceId = isDeviceMode ? agencyConfig.boundDeviceId : undefined;
-  const reviewAvailable =
-    (isLocalSystemEnabled || isDeviceMode) && !!workingDirectory && !!repoType;
+  const reviewAvailable = filesAvailable && !!repoType;
   const paramsAvailable = !isHetero;
   const resolveActiveTab = (): Tab => {
     if (storedTab === 'params' && paramsAvailable) return 'params';
@@ -195,7 +173,7 @@ const AgentWorkingSidebar = memo(() => {
           )}
           {filesAvailable && (
             <Flexbox className={activeTab === 'files' ? styles.pane : styles.paneHidden}>
-              <Files deviceId={filesDeviceId} workingDirectory={workingDirectory} />
+              <Files deviceId={remoteDeviceId} workingDirectory={workingDirectory} />
             </Flexbox>
           )}
           <Flexbox
@@ -204,7 +182,7 @@ const AgentWorkingSidebar = memo(() => {
             width={'100%'}
           >
             <ProgressSection />
-            <ResourcesSection deviceId={remoteDeviceId} />
+            <ResourcesSection deviceId={remoteDeviceId} workingDirectory={workingDirectory} />
           </Flexbox>
         </Flexbox>
       </Flexbox>

@@ -55,7 +55,7 @@ describe('Workspace Markdown preview', () => {
     const { container } = show(
       [
         '<img src="assets/banner.svg" alt="HTML banner" width="100%" />',
-        '<a href="assets/demo.mp4"><img src="assets/demo.gif" alt="Watch demo" /></a>',
+        '<a href="assets/demo.mp4"><img src="assets/demo.gif" alt="Watch demo" width="320" height="240" /></a>',
         '![Markdown banner](assets/banner.svg) and [![Inline demo](assets/demo.gif)](assets/demo.mp4)',
       ].join('\n\n'),
       open,
@@ -63,8 +63,9 @@ describe('Workspace Markdown preview', () => {
 
     expect(await screen.findByAltText('HTML banner')).toBeVisible();
     expect(await screen.findByAltText('Markdown banner')).toBeVisible();
-    const videoLink = await screen.findByRole('link', { name: 'Watch demo' });
+    const videoLink = await screen.findByRole('button', { name: 'Watch demo' });
     expect(videoLink.querySelector('img')).toBeVisible();
+    expect(videoLink.querySelector('img')).toHaveStyle({ height: '240px', width: '320px' });
     expect(container.querySelector('p div')).toBeNull();
     fireEvent.click(videoLink);
     expect(open).toHaveBeenCalledExactlyOnceWith({
@@ -89,7 +90,7 @@ describe('Workspace Markdown preview', () => {
     fireEvent.click(screen.getByRole('link', { name: 'Jump to second' }));
     expect(screen.getAllByRole('heading', { name: '安装' })[1]).toHaveFocus();
 
-    fireEvent.click(screen.getByRole('link', { name: 'Open guide' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open guide' }));
     expect(open).toHaveBeenCalledExactlyOnceWith({
       deviceId: 'test-device',
       filePath: '/workspace/指南 A.md',
@@ -98,6 +99,72 @@ describe('Workspace Markdown preview', () => {
     });
     fireEvent.click(container.querySelector('a[data-footnote-ref]')!);
     expect(document.activeElement).toHaveTextContent('Footnote.');
+  });
+
+  it('keeps relative self-links inside the current document instead of reopening its file tab', () => {
+    const open = vi.fn();
+    show('[Jump](./README.md#intro)\n\n## Intro', open);
+
+    fireEvent.click(screen.getByText('Jump'));
+
+    expect(screen.getByRole('heading', { name: 'Intro' })).toHaveFocus();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('loads protocol-relative images and follows protocol-relative links over HTTPS', () => {
+    const open = vi.fn();
+    show('![Badge](//cdn.example.com/badge.png) · [Docs](//cdn.example.com/docs)', open);
+
+    expect(screen.getByAltText('Badge')).toHaveAttribute(
+      'src',
+      'https://cdn.example.com/badge.png',
+    );
+    expect(screen.getByRole('link', { name: 'Docs' })).toHaveAttribute(
+      'href',
+      'https://cdn.example.com/docs',
+    );
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('preserves the target of a named anchor without giving it a navigation action', () => {
+    const open = vi.fn();
+    const { container } = show('<a id="intro">Intro marker</a>\n\n[Jump here](#intro)', open);
+    const marker = container.querySelector('[id="user-content-intro"]');
+
+    expect(marker).not.toHaveAttribute('href');
+    fireEvent.click(screen.getByText('Intro marker'));
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('link', { name: 'Jump here' }));
+    expect(marker).toHaveFocus();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('exposes file navigation as a keyboard-accessible action without a fake browser URL', () => {
+    show('[Other document](guide.md)');
+    expect(screen.getByRole('button', { name: 'Other document' })).not.toHaveAttribute('href');
+  });
+
+  it('opens a relative video in the matching file tab while retaining external video sources', () => {
+    const open = vi.fn();
+    const { container } = show(
+      '<video src="assets/demo.mp4" controls></video>\n\n<video src="https://example.com/movie.mp4" controls></video>',
+      open,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /demo\.mp4/ }));
+    expect(open).toHaveBeenCalledExactlyOnceWith({
+      deviceId: 'test-device',
+      filePath: '/workspace/docs/assets/demo.mp4',
+      workingDirectory: '/workspace',
+    });
+    expect(
+      container.querySelector('video[src="assets/demo.mp4"], source[src="assets/demo.mp4"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector(
+        'video[src="https://example.com/movie.mp4"], source[src="https://example.com/movie.mp4"]',
+      ),
+    ).not.toBeNull();
   });
 
   it('renders folding and ordinary Markdown while limiting raw HTML and local paths', () => {

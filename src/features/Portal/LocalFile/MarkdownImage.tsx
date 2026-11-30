@@ -1,6 +1,6 @@
 import { Image } from '@lobehub/ui';
 import { cssVar } from 'antd-style';
-import type { ComponentProps } from 'react';
+import type { ComponentProps, CSSProperties } from 'react';
 import { memo, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -8,7 +8,7 @@ import { useClientDataSWR } from '@/libs/swr';
 import { localFileKeys } from '@/libs/swr/keys';
 import { type LocalFilePreview, projectFileService } from '@/services/projectFile';
 
-import { resolveMarkdownRelativeAssetPath } from './Body.helpers';
+import { resolveMarkdownNetworkUrl, resolveMarkdownRelativeAssetPath } from './Body.helpers';
 
 interface MarkdownImageProps extends ComponentProps<'img'> {
   deviceId?: string;
@@ -82,7 +82,7 @@ const MarkdownImage = memo<MarkdownImageProps>(
       return () => URL.revokeObjectURL(url);
     }, [blob]);
 
-    const externalSrc = markdownSrc && /^https?:\/\//i.test(markdownSrc) ? markdownSrc : undefined;
+    const externalSrc = resolveMarkdownNetworkUrl(markdownSrc);
     const imageSrc = loaded && loaded.blob === blob ? loaded.url : externalSrc;
     const failed = error || (!resolvedPath && !externalSrc) || (imageSrc && failedSrc === imageSrc);
     if (failed) {
@@ -119,9 +119,10 @@ const MarkdownImage = memo<MarkdownImageProps>(
 
     const imageWidth = dimension(width);
     const imageHeight = dimension(height);
-    const imageStyle = {
-      height: imageWidth === undefined ? imageHeight : 'auto',
+    const imageStyle: CSSProperties = {
+      height: imageHeight ?? (imageWidth === undefined ? undefined : 'auto'),
       maxWidth: '100%',
+      objectFit: 'contain',
       width: imageWidth,
       ...style,
     };

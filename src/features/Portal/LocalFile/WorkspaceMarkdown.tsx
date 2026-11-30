@@ -1,5 +1,5 @@
 import { Markdown, type MarkdownProps } from '@lobehub/ui';
-import { cssVar } from 'antd-style';
+import { createStaticStyles, cssVar } from 'antd-style';
 import type { Element } from 'hast';
 import {
   type ComponentProps,
@@ -14,7 +14,7 @@ import {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { resolveMarkdownRelativeAssetPath } from './Body.helpers';
+import { resolveMarkdownNetworkUrl, resolveMarkdownRelativeAssetPath } from './Body.helpers';
 import MarkdownImage from './MarkdownImage';
 import { workspaceMarkdownPlugins } from './workspaceMarkdownPlugins';
 
@@ -61,7 +61,26 @@ const decodeFragment = (fragment: string) => {
   }
 };
 
-const isExternal = (href: string) => /^(?:https?:\/\/|mailto:)/i.test(href);
+const styles = createStaticStyles(({ css, cssVar }) => ({
+  fileAction: css`
+    cursor: pointer;
+
+    max-inline-size: 100%;
+    margin: 0;
+    padding: 0;
+    border: 0;
+
+    font: inherit;
+    color: ${cssVar.colorLink};
+    text-align: start;
+
+    background: none;
+
+    &:hover {
+      text-decoration: underline;
+    }
+  `,
+}));
 
 const findFragment = (container: HTMLDivElement | null, fragment: string) =>
   container &&
@@ -69,6 +88,16 @@ const findFragment = (container: HTMLDivElement | null, fragment: string) =>
     (element) =>
       element.dataset.workspaceHeading === fragment || element.id === 'user-content-' + fragment,
   );
+
+const WorkspaceFileAction = ({ children, className, ...props }: ComponentProps<'button'>) => (
+  <button
+    {...props}
+    className={[styles.fileAction, className].filter(Boolean).join(' ')}
+    type="button"
+  >
+    <InlineImageContext value={true}>{children}</InlineImageContext>
+  </button>
+);
 
 const WorkspaceLink = ({
   children,
@@ -79,49 +108,105 @@ const WorkspaceLink = ({
   const { deviceId, filePath, goToFragment, onOpenFile, setNotice, workingDirectory } =
     useWorkspaceDocument();
 
-  if (href && isExternal(href)) {
+  const networkUrl = resolveMarkdownNetworkUrl(href);
+  if (!href || networkUrl || /^mailto:/i.test(href)) {
     return (
       <a
         {...props}
-        href={href}
-        rel="noreferrer"
-        target={/^https?:/i.test(href) ? '_blank' : undefined}
+        href={networkUrl ?? (href || undefined)}
+        rel={href ? 'noreferrer' : undefined}
+        target={networkUrl ? '_blank' : undefined}
       >
         <InlineImageContext value={true}>{children}</InlineImageContext>
       </a>
     );
   }
 
-  const hashIndex = href?.indexOf('#') ?? -1;
-  const fragment = hashIndex >= 0 && href ? decodeFragment(href.slice(hashIndex + 1)) : '';
+  const hashIndex = href.indexOf('#');
+  const fragment = hashIndex >= 0 ? decodeFragment(href.slice(hashIndex + 1)) : '';
   const target = resolveMarkdownRelativeAssetPath({
     markdownFilePath: filePath,
     src: href,
     workingDirectory,
   });
-  return (
-    <a
-      {...props}
-      href={href?.startsWith('#') ? '#' + encodeURIComponent(fragment) : '#'}
-      onClick={(event) => {
-        event.preventDefault();
-        if (href?.startsWith('#')) {
+  const sameDocument = target === filePath;
+  if (href.startsWith('#') || (sameDocument && fragment)) {
+    return (
+      <a
+        {...props}
+        href={'#' + encodeURIComponent(fragment)}
+        onClick={(event) => {
+          event.preventDefault();
           goToFragment(fragment);
-        } else if (target) {
-          setNotice(undefined);
+        }}
+      >
+        <InlineImageContext value={true}>{children}</InlineImageContext>
+      </a>
+    );
+  }
+
+  return (
+    <WorkspaceFileAction
+      aria-label={props['aria-label']}
+      className={props.className}
+      id={props.id}
+      title={props.title}
+      onClick={() => {
+        if (!target) {
+          setNotice('file');
+          return;
+        }
+        setNotice(undefined);
+        if (!sameDocument) {
           onOpenFile({
             deviceId,
             filePath: target,
             ...(fragment ? { fragment } : {}),
             workingDirectory,
           });
-        } else {
-          setNotice('file');
         }
       }}
     >
-      <InlineImageContext value={true}>{children}</InlineImageContext>
-    </a>
+      {children}
+    </WorkspaceFileAction>
+  );
+};
+
+const WorkspaceVideoLink = ({
+  children,
+  node: _node,
+  poster,
+  src,
+  ...props
+}: ComponentProps<'video'> & { node?: Element }) => {
+  const { t } = useTranslation('chat');
+  const { deviceId, filePath, onOpenFile, setNotice, workingDirectory } = useWorkspaceDocument();
+
+  const videoSrc = typeof src === 'string' ? src : undefined;
+  const networkUrl = resolveMarkdownNetworkUrl(videoSrc);
+  if (networkUrl) {
+    return (
+      <video {...props} poster={resolveMarkdownNetworkUrl(poster)} preload="none" src={networkUrl}>
+        {children}
+      </video>
+    );
+  }
+  const target = resolveMarkdownRelativeAssetPath({
+    markdownFilePath: filePath,
+    src: videoSrc,
+    workingDirectory,
+  });
+  if (!target) return <span role="status">{t('workingPanel.localFile.error')}</span>;
+
+  return (
+    <WorkspaceFileAction
+      onClick={() => {
+        setNotice(undefined);
+        onOpenFile({ deviceId, filePath: target, workingDirectory });
+      }}
+    >
+      {t('workingPanel.files.open')} {target.split(/[\\/]/).at(-1)}
+    </WorkspaceFileAction>
   );
 };
 
@@ -160,6 +245,7 @@ const components: MarkdownProps['components'] = {
   a: WorkspaceLink,
   img: WorkspaceImage,
   p: WorkspaceParagraph,
+  video: WorkspaceVideoLink,
 };
 
 const WorkspaceMarkdown = memo<WorkspaceMarkdownProps>(

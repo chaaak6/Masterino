@@ -111,6 +111,19 @@ const normalizeSlashPath = (
   return normalized || '/';
 };
 
+export const resolveMarkdownNetworkUrl = (value?: string) => {
+  if (!value) return;
+  if (/^https?:\/\//i.test(value)) return value;
+  if (!/^\/\/[^/\\?#\s]/.test(value) || value.includes('\\')) return;
+
+  try {
+    const url = new URL('https:' + value);
+    if (url.hostname && !url.username && !url.password) return url.href;
+  } catch {
+    // An invalid network path is not a workspace resource.
+  }
+};
+
 export const resolveMarkdownRelativeAssetPath = ({
   markdownFilePath,
   src,

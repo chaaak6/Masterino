@@ -9,7 +9,7 @@ const workspace = vi.hoisted(() => ({
   target: 'none',
   targetDeviceId: undefined as string | undefined,
 }));
-const runtime = vi.hoisted(() => ({ local: false }));
+const runtime = vi.hoisted(() => ({ agentDevice: undefined as string | undefined, local: false }));
 
 vi.mock('@/hooks/useEffectiveWorkspace', () => ({
   useEffectiveWorkspace: () => workspace,
@@ -23,7 +23,12 @@ vi.mock('@/store/agent', () => ({
   useAgentStore: (select: (state: unknown) => unknown) => select({ activeAgentId: 'agent' }),
 }));
 vi.mock('@/store/agent/selectors', () => ({
-  agentByIdSelectors: { getAgencyConfigById: () => () => undefined },
+  agentByIdSelectors: {
+    getAgencyConfigById: () => () =>
+      runtime.agentDevice
+        ? { boundDeviceId: runtime.agentDevice, executionTarget: 'device' }
+        : undefined,
+  },
   agentSelectors: { isCurrentAgentHeterogeneous: () => false },
   chatConfigByIdSelectors: { isLocalSystemEnabledById: () => () => runtime.local },
 }));
@@ -35,7 +40,7 @@ vi.mock('@/store/global', () => ({
     select({ setWorkingSidebarTab: vi.fn(), status: { workingSidebarTab: 'files' } }),
 }));
 vi.mock('@/features/ChatInput/ControlBar/useRepoType', () => ({
-  useRepoType: () => undefined,
+  useRepoType: (_cwd: string, deviceId?: string) => (deviceId === 'device-b' ? 'git' : undefined),
 }));
 vi.mock('@/features/RightPanel', () => ({
   default: ({ children }: { children: ReactNode }) => children,
@@ -46,13 +51,26 @@ vi.mock('./Files', () => ({
   ),
 }));
 vi.mock('./ProgressSection', () => ({ default: () => null }));
-vi.mock('./ResourcesSection', () => ({ default: () => null }));
-vi.mock('./Review', () => ({ default: () => null }));
+vi.mock('./ResourcesSection', () => ({
+  default: ({ deviceId, workingDirectory }: { deviceId?: string; workingDirectory?: string }) => (
+    <div data-testid="resources-scope">
+      {deviceId ?? 'local'}: {workingDirectory}
+    </div>
+  ),
+}));
+vi.mock('./Review', () => ({
+  default: ({ deviceId, workingDirectory }: { deviceId?: string; workingDirectory: string }) => (
+    <div data-testid="review-scope">
+      {deviceId ?? 'local'}: {workingDirectory}
+    </div>
+  ),
+}));
 
 describe('Agent workspace file panel', () => {
   beforeEach(() => {
     Object.assign(workspace, { cwd: undefined, target: 'none', targetDeviceId: undefined });
     runtime.local = false;
+    runtime.agentDevice = undefined;
   });
 
   it('opens files on the device associated with the active topic instead of the agent default', () => {
@@ -64,6 +82,20 @@ describe('Agent workspace file panel', () => {
     render(<WorkingSidebar />);
     expect(screen.getByRole('button', { name: 'workingPanel.files.title' })).toBeVisible();
     expect(screen.getByRole('status')).toHaveTextContent('device-b: /workspace/docs');
+  });
+
+  it('uses the topic device and directory for file browsing, repository review and project resources', () => {
+    runtime.agentDevice = 'device-a';
+    Object.assign(workspace, {
+      cwd: '/workspace/docs',
+      target: 'device',
+      targetDeviceId: 'device-b',
+    });
+    render(<WorkingSidebar />);
+
+    expect(screen.getByRole('status')).toHaveTextContent('device-b: /workspace/docs');
+    expect(screen.getByTestId('review-scope')).toHaveTextContent('device-b: /workspace/docs');
+    expect(screen.getByTestId('resources-scope')).toHaveTextContent('device-b: /workspace/docs');
   });
 
   it('keeps desktop local files on the local adapter', () => {
