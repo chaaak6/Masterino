@@ -719,11 +719,17 @@ export const topicRouter = router({
       return ctx.topicModel.update(input.id, { ...restValue, sessionId: resolvedSessionId });
     }),
 
+  completeRunningOperation: topicProcedure
+    .use(withScopedPermission('topic:update'))
+    .input(z.object({ id: z.string(), operationId: z.string().min(1) }))
+    .mutation(async ({ ctx, input }) =>
+      ctx.topicModel.completeRunningOperation(input.id, input.operationId, 'active'),
+    ),
+
   updateTopicMetadata: topicProcedure
     .use(withScopedPermission('topic:update'))
     .input(
       z.object({
-        expectedRunningOperationId: z.string().min(1).optional(),
         id: z.string(),
         metadata: z.object({
           boundDeviceId: z.string().optional(),
@@ -792,16 +798,6 @@ export const topicRouter = router({
         workingDirectory: _workingDirectory,
         ...metadata
       } = input.metadata;
-      if (input.expectedRunningOperationId) {
-        if (metadata.runningOperation !== null || Object.keys(metadata).length !== 1) {
-          throw new TRPCError({ code: 'BAD_REQUEST' });
-        }
-        return ctx.topicModel.completeRunningOperation(
-          input.id,
-          input.expectedRunningOperationId,
-          'active',
-        );
-      }
       return ctx.topicModel.updateMetadata(input.id, metadata);
     }),
 });

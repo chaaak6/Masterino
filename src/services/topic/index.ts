@@ -120,16 +120,11 @@ export class TopicService {
     return lambdaClient.topic.updateTopic.mutate({ id, value: data });
   };
 
-  updateTopicMetadata = (
-    id: string,
-    metadata: UpdateTopicMetadataInput,
-    expectedRunningOperationId?: string,
-  ) => {
-    return lambdaClient.topic.updateTopicMetadata.mutate({
-      ...(expectedRunningOperationId && { expectedRunningOperationId }),
-      id,
-      metadata,
-    });
+  completeRunningOperation = (id: string, operationId: string) =>
+    lambdaClient.topic.completeRunningOperation.mutate({ id, operationId });
+
+  updateTopicMetadata = (id: string, metadata: UpdateTopicMetadataInput) => {
+    return lambdaClient.topic.updateTopicMetadata.mutate({ id, metadata });
   };
 
   getShareInfo = (topicId: string) => {

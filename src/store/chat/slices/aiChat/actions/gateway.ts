@@ -853,7 +853,7 @@ export class GatewayActionImpl {
       });
     }
     try {
-      await topicService.updateTopicMetadata(topicId, { runningOperation: null }, operationId);
+      await topicService.completeRunningOperation(topicId, operationId);
     } catch (error) {
       console.warn('[Gateway] Unable to clear finished operation:', error);
     }

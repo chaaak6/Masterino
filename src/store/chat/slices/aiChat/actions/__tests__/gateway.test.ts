@@ -33,6 +33,7 @@ vi.mock('@/services/message', () => ({
 
 vi.mock('@/services/topic', () => ({
   topicService: {
+    completeRunningOperation: vi.fn().mockResolvedValue(undefined),
     updateTopicMetadata: vi.fn().mockResolvedValue(undefined),
   },
 }));
@@ -1433,11 +1434,7 @@ describe('GatewayActionImpl', () => {
         topicId: 'topic-1',
       });
 
-      expect(topicService.updateTopicMetadata).toHaveBeenCalledWith(
-        'topic-1',
-        { runningOperation: null },
-        operationId,
-      );
+      expect(topicService.completeRunningOperation).toHaveBeenCalledWith('topic-1', operationId);
     });
 
     it.each([
