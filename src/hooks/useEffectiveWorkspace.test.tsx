@@ -105,6 +105,15 @@ describe('useEffectiveWorkspace', () => {
     resetProjectWorkspaceStore();
   });
 
+  it('lets a group choose its project before sending and freezes it after topic creation', () => {
+    mocks.activeGroupId = 'group-1';
+    const { result, rerender } = renderHook(() => useEffectiveWorkspace('agent-1'));
+    expect(result.current.draftRuntimeEditable).toBe(true);
+    mocks.activeTopicId = 'topic-1';
+    rerender();
+    expect(result.current.draftRuntimeEditable).toBe(false);
+  });
+
   it('keeps editability scoped to the header draft and drops it when a topic exists', () => {
     useProjectWorkspaceStore
       .getState()
