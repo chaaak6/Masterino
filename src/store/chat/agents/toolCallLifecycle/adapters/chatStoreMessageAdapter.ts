@@ -164,7 +164,7 @@ export const createChatStoreToolCallMessageAdapter = ({
         result.success === false &&
         result.content === 'INTERVENTION_REQUIRED' &&
         pendingPath &&
-        shouldPauseForPathConsent(approvalMode, pendingPath.requestedPath) &&
+        shouldPauseForPathConsent(approvalMode, pendingPath.requestedPath, true) &&
         pendingPath.topicId === context.topicId
       ) {
         // The boundary refused before execution. Keep its request resumable;

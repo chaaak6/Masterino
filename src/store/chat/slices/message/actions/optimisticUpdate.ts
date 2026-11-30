@@ -248,6 +248,14 @@ export class MessageOptimisticUpdateActionImpl {
     const { internal_dispatchMessage, replaceMessages } = this.#get();
     const toolMessage = dbMessageSelectors.getDbMessageById(id)(this.#get());
 
+    const ctx = this.#get().internal_getConversationContext(context);
+    const persist = () => messageService.updateMessagePlugin(id, value, ctx);
+    const status = value.intervention?.status;
+    const isDecision = status === 'approved' || status === 'rejected';
+    // Keep the approval card actionable until the server has accepted the decision.
+    const savedDecision = isDecision ? await persist() : undefined;
+    if (isDecision && !savedDecision?.success) throw new Error('Unable to save the tool decision');
+
     internal_dispatchMessage({ id, type: 'updateMessagePlugin', value }, context);
 
     if (toolMessage?.parentId && toolMessage.tool_call_id) {
@@ -262,8 +270,7 @@ export class MessageOptimisticUpdateActionImpl {
       );
     }
 
-    const ctx = this.#get().internal_getConversationContext(context);
-    const result = await messageService.updateMessagePlugin(id, value, ctx);
+    const result = savedDecision ?? (await persist());
 
     if (result?.success && result.messages) {
       replaceMessages(result.messages, { context: ctx });

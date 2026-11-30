@@ -684,6 +684,7 @@
   "task.groupTasksTitleSimple": "{{agents}} {{count}} tasks",
   "task.instruction": "Task Instruction",
   "task.intermediateSteps": "{{count}} intermediate steps",
+  "task.localApprovalInterrupted": "The desktop session ended. Retry this member task from the group.",
   "task.metrics.duration": "(took {{duration}})",
   "task.metrics.stepsShort": "steps",
   "task.metrics.toolCallsShort": "skill uses",

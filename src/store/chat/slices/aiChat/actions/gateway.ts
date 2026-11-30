@@ -614,17 +614,7 @@ export class GatewayActionImpl {
             antdMessage.warning(error.message);
           }
           if (!info?.serverMayBeRunning) {
-            void this.#get().updateTopicStatus?.({
-              agentId: execContext.agentId,
-              groupId: execContext.groupId,
-              status: 'active',
-              topicId: result.topicId,
-            });
-            // Clear running operation from topic metadata (best-effort from frontend;
-            // if browser was closed, reconnect logic will handle stale entries)
-            topicService
-              .updateTopicMetadata(result.topicId, { runningOperation: null })
-              .catch(() => {});
+            void this.#clearRunningOperation(result.topicId, result.operationId, execContext);
           }
         }
         onComplete?.();
@@ -767,22 +757,7 @@ export class GatewayActionImpl {
           }
         }
 
-        const topic = topicSelectors.getTopicById(topicId, context.groupId)(state);
-        if (topic?.metadata?.runningOperation?.operationId === operationId) {
-          state.internal_dispatchTopic({
-            agentId: context.agentId,
-            groupId: context.groupId,
-            id: topicId,
-            type: 'updateTopic',
-            value: { metadata: { ...topic.metadata, runningOperation: null } },
-          });
-          await state.updateTopicStatus?.({
-            agentId: context.agentId,
-            groupId: context.groupId,
-            status: 'active',
-            topicId,
-          });
-        }
+        if (code === 'NOT_FOUND') await this.#clearRunningOperation(topicId, operationId, context);
         return;
       }
     }
@@ -852,19 +827,36 @@ export class GatewayActionImpl {
           if (error && this.#get().activeTopicId === topicId) antdMessage.warning(error.message);
           return;
         }
-        void this.#get().updateTopicStatus?.({
-          agentId: context.agentId,
-          groupId: context.groupId,
-          status: 'active',
-          topicId,
-        });
-        topicService.updateTopicMetadata(topicId, { runningOperation: null }).catch(() => {});
+        void this.#clearRunningOperation(topicId, operationId, context);
       },
       operationId,
       resumeOnConnect: true,
       token,
       topicId,
     });
+  };
+
+  #clearRunningOperation = async (
+    topicId: string,
+    operationId: string,
+    context: ConversationContext,
+  ): Promise<void> => {
+    const state = this.#get();
+    const topic = topicSelectors.getTopicById(topicId, context.groupId)(state);
+    if (topic?.metadata?.runningOperation?.operationId === operationId) {
+      state.internal_dispatchTopic({
+        agentId: context.agentId,
+        groupId: context.groupId,
+        id: topicId,
+        type: 'updateTopic',
+        value: { metadata: { ...topic.metadata, runningOperation: null }, status: 'active' },
+      });
+    }
+    try {
+      await topicService.updateTopicMetadata(topicId, { runningOperation: null }, operationId);
+    } catch (error) {
+      console.warn('[Gateway] Unable to clear finished operation:', error);
+    }
   };
 
   private internal_cleanupGatewayConnection = (operationId: string): void => {

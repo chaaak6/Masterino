@@ -142,6 +142,9 @@ export interface UserInterventionConfig {
    *             security blacklist tools are skipped (not blocked)
    */
   approvalMode: 'auto-run' | 'allow-list' | 'manual' | 'headless';
+
+  /** Additional allow-list restriction on static manual tool policies during a resumed run. */
+  requiredAllowList?: string[];
 }
 
 export const UserInterventionConfigSchema = z.object({

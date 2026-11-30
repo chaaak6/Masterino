@@ -40,6 +40,7 @@ interface WorkspaceSelectionPorts {
   setDraftWorkspaceIntent: (
     draftKey: string,
     intent: {
+      runtimeEditable?: boolean;
       target: 'device' | 'local';
       targetDeviceId: string;
       workspaceId: string;
@@ -84,6 +85,7 @@ export const selectWorkspaceOnce = async (params: {
   const target = effective.target === 'device' ? 'device' : 'local';
   if (effective.isDraft || !effective.topicId) {
     ports.setDraftWorkspaceIntent(effective.draftKey, {
+      ...(editableDraft && { runtimeEditable: true }),
       target,
       targetDeviceId: deviceId,
       workspaceId: created.value.id,

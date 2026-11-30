@@ -5,6 +5,7 @@ import type {
   ChatImageItem,
   ConversationContext,
   HeterogeneousProviderConfig,
+  LobeAgentAgencyConfig,
   RuntimeSelectedTool,
   UIChatMessage,
 } from '@lobechat/types';
@@ -93,18 +94,40 @@ const getGenerationRoute = (
   chatStore: ReturnType<typeof useChatStore.getState>,
   { groupId, topicId }: ConversationContext,
   selectedTools: RuntimeSelectedTool[] | undefined,
+  agencyConfig?: LobeAgentAgencyConfig,
 ) => {
   const hasSelectedLocalMcp = selectedTools?.some(({ identifier }) =>
     isDeviceLocalMcpIdentifier(identifier),
   );
-  const topicSnapshot =
-    (groupId || hasSelectedLocalMcp) && topicId
-      ? (getProjectWorkspaceStoreState().topicStatesById?.[topicId]?.snapshot ??
-        (chatStore.topicDataMap
-          ? topicSelectors.getTopicById(topicId)(chatStore)?.metadata?.executionSnapshot
-          : undefined))
+  const useTopicRoute = Boolean(groupId || hasSelectedLocalMcp);
+  const topicMetadata =
+    useTopicRoute && topicId && chatStore.topicDataMap
+      ? topicSelectors.getTopicById(topicId, groupId)(chatStore)?.metadata
       : undefined;
-  return { hasSelectedLocalMcp, topicSnapshot };
+  const topicSnapshot =
+    useTopicRoute && topicId
+      ? (getProjectWorkspaceStoreState().topicStatesById?.[topicId]?.snapshot ??
+        topicMetadata?.executionSnapshot)
+      : undefined;
+  const groupDesktop = isDesktop && Boolean(groupId);
+  const legacyTopicDevice =
+    groupDesktop && !topicSnapshot ? topicMetadata?.boundDeviceId : undefined;
+  const executionTarget =
+    topicSnapshot?.target ??
+    (legacyTopicDevice ? 'device' : undefined) ??
+    (groupDesktop
+      ? (agencyConfig?.executionTargetByPlatform?.desktop ??
+        agencyConfig?.executionTarget ??
+        'local')
+      : agencyConfig?.executionTarget);
+  return {
+    boundDeviceId:
+      topicSnapshot?.boundDeviceId ??
+      legacyTopicDevice ??
+      (groupDesktop && executionTarget === 'local' ? undefined : agencyConfig?.boundDeviceId),
+    executionTarget,
+    hasSelectedLocalMcp,
+  };
 };
 
 /**
@@ -429,24 +452,18 @@ export const generationSlice: StateCreator<
     const previousUserMessage = displayMessages
       .slice(0, messageIndex + 1)
       .findLast((item) => item.role === 'user');
-    const { hasSelectedLocalMcp, topicSnapshot } = getGenerationRoute(
+    const route = getGenerationRoute(
       chatStore,
       context,
       parseSelectedToolsFromEditorData(previousUserMessage?.editorData ?? undefined),
+      agentConfig?.agencyConfig,
     );
-    const executionTarget = topicSnapshot?.target ?? agentConfig?.agencyConfig?.executionTarget;
     let runtimeType;
     try {
       runtimeType = await routeDesktopWorkspaceRuntime(
         await selectConversationRuntime({
-          boundDeviceId:
-            topicSnapshot?.boundDeviceId ??
-            (isDesktop && context.groupId && executionTarget === 'local'
-              ? undefined
-              : agentConfig?.agencyConfig?.boundDeviceId),
-          executionTarget,
+          ...route,
           groupId: context.groupId,
-          hasSelectedLocalMcp,
           heterogeneousProvider: agentConfig?.agencyConfig?.heterogeneousProvider,
           isGatewayMode: chatStore.isGatewayModeEnabled(context.agentId),
         }),
@@ -612,22 +629,16 @@ export const generationSlice: StateCreator<
       const agentConfig = agentSelectors.getAgentConfigById(context.agentId)(getAgentStoreState());
       const heterogeneousProvider = agentConfig?.agencyConfig?.heterogeneousProvider;
       const topicId = context.topicId ?? undefined;
-      const { hasSelectedLocalMcp, topicSnapshot } = getGenerationRoute(
+      const route = getGenerationRoute(
         chatStore,
         context,
         initialContext?.initialContext?.selectedTools,
+        agentConfig?.agencyConfig,
       );
-      const executionTarget = topicSnapshot?.target ?? agentConfig?.agencyConfig?.executionTarget;
       const runtimeType = await routeDesktopWorkspaceRuntime(
         await selectConversationRuntime({
-          boundDeviceId:
-            topicSnapshot?.boundDeviceId ??
-            (isDesktop && context.groupId && executionTarget === 'local'
-              ? undefined
-              : agentConfig?.agencyConfig?.boundDeviceId),
-          executionTarget,
+          ...route,
           groupId: context.groupId,
-          hasSelectedLocalMcp,
           heterogeneousProvider,
           isGatewayMode: chatStore.isGatewayModeEnabled(context.agentId),
         }),

@@ -78,6 +78,8 @@ export default {
   'attachments.block.image-count':
     'This message has more than 10 images. Remove some images before sending.',
 
+  'task.localApprovalInterrupted':
+    'The desktop session ended. Retry this member task from the group.',
   'workspaceRuntime.otherDeviceProject':
     'This topic belongs to another device. Continue on that device or start a new topic here.',
   'localAttachment.errors.fileTooLarge': 'Attachment exceeds 1 GiB. Select a smaller file.',

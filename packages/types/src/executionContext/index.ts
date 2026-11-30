@@ -124,6 +124,8 @@ export type ExecutionApprovalMode = 'allow-list' | 'auto-run' | 'headless' | 'ma
 /** The single, operation-scoped execution result consumed by all execution channels. */
 export interface ExecutionContext {
   accessRoots?: ExecutionAccessRoot[];
+  /** If present, further restricts manifest approval or is the frozen allow-list. */
+  approvalAllowList?: string[];
   /** Frozen user approval policy consumed by the final device boundary. */
   approvalMode?: ExecutionApprovalMode;
   cwd?: string;

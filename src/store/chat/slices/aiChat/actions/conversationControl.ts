@@ -6,6 +6,7 @@ import {
   type ChatToolPayload,
   type ConversationContext,
   type MessageMetadata,
+  ThreadStatus,
   type UIChatMessage,
   type WorkingModel,
 } from '@lobechat/types';
@@ -13,6 +14,7 @@ import type { ExecutionContext } from '@lobechat/types/src/executionContext';
 import { t } from 'i18next';
 
 import { message as antdMessage } from '@/components/AntdStaticMethods';
+import { aiAgentService } from '@/services/aiAgent';
 import { getAgentStoreState } from '@/store/agent';
 import { agentSelectors } from '@/store/agent/selectors';
 import { getLocalTaskApproval } from '@/store/chat/agents/GroupOrchestration/localTaskApproval';
@@ -142,6 +144,67 @@ export class ConversationControlActionImpl {
       }
       return undefined;
     }
+  };
+
+  /** The persisted card can outlive the local executor that was waiting for this decision. */
+  #recoverInterruptedMemberApproval = async (
+    toolMessage: UIChatMessage,
+    context: ConversationContext,
+  ): Promise<boolean> => {
+    const { groupId, threadId, topicId } = context;
+    const state = this.#get();
+    if (
+      !isDesktop ||
+      !groupId ||
+      !threadId ||
+      toolMessage.plugin?.intervention?.status !== 'pending' ||
+      state.pausedExecutionContextByMessage[toolMessage.id] ||
+      getLocalTaskApproval(context)
+    ) {
+      return false;
+    }
+    const task = Object.values(state.dbMessagesMap)
+      .flat()
+      .find(
+        (item) =>
+          item.role === 'task' &&
+          item.groupId === groupId &&
+          item.topicId === topicId &&
+          item.taskDetail?.threadId === threadId &&
+          item.taskDetail.clientMode,
+      );
+    if (!task?.taskDetail) return false;
+
+    const reason = t('task.localApprovalInterrupted', {
+      defaultValue: 'The desktop session ended. Retry this member task from the group.',
+      ns: 'chat',
+    });
+    const { operationId } = state.startOperation({
+      context: { ...context, messageId: toolMessage.id },
+      type: 'rejectToolCalling',
+    });
+    try {
+      if (
+        task.taskDetail.status === ThreadStatus.Processing ||
+        task.taskDetail.status === ThreadStatus.InReview
+      ) {
+        const result = await aiAgentService.updateClientTaskThreadStatus({
+          completionReason: 'interrupted',
+          error: reason,
+          resultContent: reason,
+          threadId,
+        });
+        if (!result.success) throw new Error(reason);
+      }
+      await this.#persistToolRejection(toolMessage.id, reason, operationId);
+      state.completeOperation(operationId);
+      antdMessage.error(reason);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : reason;
+      state.failOperation(operationId, { message, type: 'rejectToolCalling' });
+      antdMessage.error(message);
+    }
+    return true;
   };
 
   /**
@@ -328,6 +391,7 @@ export class ConversationControlActionImpl {
       this.#get().clearPausedExecutionContext(toolMessageId);
       return;
     }
+    if (await this.#recoverInterruptedMemberApproval(toolMessage, effectiveContext)) return;
     const resumeContext = this.#getResumeContextFromMessageChain(toolMessageId);
     const { workingModel } = resumeContext;
     const executionContext = this.#get().pausedExecutionContextByMessage[toolMessageId];
@@ -353,6 +417,7 @@ export class ConversationControlActionImpl {
     });
 
     const optimisticContext = { operationId };
+    let decisionSaved = false;
     try {
       // 2. Update intervention status to approved
       await this.#get().optimisticUpdateMessagePlugin(
@@ -360,6 +425,7 @@ export class ConversationControlActionImpl {
         { intervention: { status: 'approved' } },
         optimisticContext,
       );
+      decisionSaved = true;
       const refreshedToolMessage = dbMessageSelectors.getDbMessageById(toolMessageId)(this.#get());
       const approvedToolCall = refreshedToolMessage?.plugin ?? toolMessage.plugin;
       if (!approvedToolCall) throw new Error('Approved tool message is missing its tool payload');
@@ -477,7 +543,8 @@ export class ConversationControlActionImpl {
     } catch (error) {
       const err = error as Error;
       console.error('[approveToolCalling] Approval lifecycle failed:', err);
-      if (localTask) {
+      if (!decisionSaved) antdMessage.error(err.message);
+      if (localTask && decisionSaved) {
         this.#get().clearPausedExecutionContext(toolMessageId);
         localTask.report({ error: err.message, status: 'error' });
       }
@@ -515,6 +582,7 @@ export class ConversationControlActionImpl {
       this.#get().clearPausedExecutionContext(toolMessageId);
       return;
     }
+    if (await this.#recoverInterruptedMemberApproval(toolMessage, effectiveContext)) return;
     const resumeContext = this.#getResumeContextFromMessageChain(toolMessageId);
     const { workingModel } = resumeContext;
     const executionContext = this.#get().pausedExecutionContextByMessage[toolMessageId];
@@ -540,6 +608,7 @@ export class ConversationControlActionImpl {
     const optimisticContext: OptimisticUpdateContext = { operationId };
     const shouldCreateUserMessage = options?.createUserMessage !== false;
 
+    let decisionSaved = false;
     try {
       await this.#get().optimisticUpdateMessagePlugin(
         toolMessageId,
@@ -580,6 +649,7 @@ export class ConversationControlActionImpl {
         parentMessageId = userMessage.id;
       }
 
+      decisionSaved = true;
       const currentMessages = displayMessageSelectors.getDisplayMessagesByKey(
         messageMapKey(effectiveContext),
       )(this.#get());
@@ -633,7 +703,8 @@ export class ConversationControlActionImpl {
     } catch (error) {
       const err = error as Error;
       console.error('[submitToolInteraction] Unable to resume the interaction:', err);
-      if (localTask) {
+      if (!decisionSaved) antdMessage.error(err.message);
+      if (localTask && decisionSaved) {
         this.#get().clearPausedExecutionContext(toolMessageId);
         localTask.report({ error: err.message, status: 'error' });
       }
@@ -666,6 +737,7 @@ export class ConversationControlActionImpl {
       this.#get().clearPausedExecutionContext(toolMessageId);
       return;
     }
+    if (await this.#recoverInterruptedMemberApproval(toolMessage, effectiveContext)) return;
     const resumeContext = this.#getResumeContextFromMessageChain(toolMessageId);
     const { workingModel } = resumeContext;
     const executionContext = this.#get().pausedExecutionContextByMessage[toolMessageId];
@@ -690,6 +762,7 @@ export class ConversationControlActionImpl {
 
     const optimisticContext: OptimisticUpdateContext = { operationId };
 
+    let decisionSaved = false;
     try {
       // 1. Mark intervention as rejected (skipped) with reason
       await this.#get().optimisticUpdateMessagePlugin(
@@ -726,6 +799,7 @@ export class ConversationControlActionImpl {
 
       if (!userMsg) throw new Error('Failed to create user message');
 
+      decisionSaved = true;
       if (useGateway) {
         const pausedOpIds = this.#getRunningServerOps(effectiveContext).map((op) => op.id);
         try {
@@ -783,7 +857,8 @@ export class ConversationControlActionImpl {
     } catch (error) {
       const err = error as Error;
       console.error('[skipToolInteraction] Unable to resume the interaction:', err);
-      if (localTask) {
+      if (!decisionSaved) antdMessage.error(err.message);
+      if (localTask && decisionSaved) {
         this.#get().clearPausedExecutionContext(toolMessageId);
         localTask.report({ error: err.message, status: 'error' });
       }
@@ -817,6 +892,7 @@ export class ConversationControlActionImpl {
       return;
     }
 
+    if (await this.#recoverInterruptedMemberApproval(toolMessage, effectiveContext)) return;
     const { operationId } = startOperation({
       type: 'cancelToolInteraction',
       context: {
@@ -843,6 +919,9 @@ export class ConversationControlActionImpl {
         optimisticContext,
       );
       this.#get().clearPausedExecutionContext(toolMessageId);
+      if (localTask) {
+        this.#get().cancelOperation(localTask.operationId, 'User cancelled interaction');
+      }
       completeOperation(operationId);
     } catch (error) {
       this.#get().failOperation(operationId, {
@@ -850,11 +929,6 @@ export class ConversationControlActionImpl {
         type: 'cancelToolInteraction',
       });
       throw error;
-    } finally {
-      if (localTask) {
-        this.#get().clearPausedExecutionContext(toolMessageId);
-        this.#get().cancelOperation(localTask.operationId, 'User cancelled interaction');
-      }
     }
   };
 
@@ -1104,6 +1178,7 @@ export class ConversationControlActionImpl {
       stopLocalTask();
       return;
     }
+    if (await this.#recoverInterruptedMemberApproval(toolMessage, effectiveContext)) return;
     const executionContext = this.#get().pausedExecutionContextByMessage[messageId];
     const useGateway = await this.#resolveInterventionRoute(
       effectiveContext,
@@ -1132,9 +1207,8 @@ export class ConversationControlActionImpl {
         type: 'rejectToolCalling',
       });
       throw error;
-    } finally {
-      stopLocalTask();
     }
+    stopLocalTask();
     const requestMetadata = this.#getResumeContextFromMessageChain(messageId).requestMetadata;
 
     // Server-mode: start a **new** Gateway op carrying the rejection.
@@ -1196,6 +1270,7 @@ export class ConversationControlActionImpl {
       this.#get().clearPausedExecutionContext(messageId);
       return;
     }
+    if (await this.#recoverInterruptedMemberApproval(toolMessage, effectiveContext)) return;
     const executionContext = this.#get().pausedExecutionContextByMessage[messageId];
 
     // Server-mode: start a **new** Gateway op with `decision='rejected_continue'`.
@@ -1268,9 +1343,11 @@ export class ConversationControlActionImpl {
       metadata: { executionContext },
     });
 
+    let decisionSaved = false;
     try {
       await this.#persistToolRejection(messageId, reason, operationId);
 
+      decisionSaved = true;
       const chatKey = messageMapKey(effectiveContext);
       const currentMessages = displayMessageSelectors.getDisplayMessagesByKey(chatKey)(this.#get());
       const { requestMetadata, workingModel } = this.#getResumeContextFromMessageChain(
@@ -1306,7 +1383,8 @@ export class ConversationControlActionImpl {
     } catch (error) {
       const err = error as Error;
       console.error('[rejectAndContinueToolCalling] Error executing agent runtime:', err);
-      if (localTask) {
+      if (!decisionSaved) antdMessage.error(err.message);
+      if (localTask && decisionSaved) {
         this.#get().clearPausedExecutionContext(messageId);
         localTask.report({ error: err.message, status: 'error' });
       }

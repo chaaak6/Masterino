@@ -287,6 +287,7 @@ describe('createGroupOrchestrationExecutors', () => {
     vi.mocked(aiAgentService.updateClientTaskThreadStatus)
       .mockClear()
       .mockRejectedValueOnce(new Error('response lost'))
+      .mockRejectedValueOnce(new Error('still offline'))
       .mockResolvedValue({
         status: ThreadStatus.Completed,
         success: true,
@@ -319,7 +320,9 @@ describe('createGroupOrchestrationExecutors', () => {
     expect(vi.mocked(aiAgentService.updateClientTaskThreadStatus).mock.calls).toEqual([
       [expect.objectContaining({ completionReason: 'done' })],
       [expect.objectContaining({ completionReason: 'done' })],
+      [expect.objectContaining({ completionReason: 'done' })],
     ]);
+    expect(store.executeClientAgent).toHaveBeenCalledOnce();
     expect(store.internal_dispatchMessage).toHaveBeenLastCalledWith(
       expect.objectContaining({
         value: expect.objectContaining({

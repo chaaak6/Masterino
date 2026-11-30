@@ -8,6 +8,7 @@ import { message as antdMessage } from '@/components/AntdStaticMethods';
 import type * as ConstVersion from '@/const/version';
 import { aiAgentService } from '@/services/aiAgent';
 import { messageService } from '@/services/message';
+import { topicService } from '@/services/topic';
 import { messageMapKey } from '@/store/chat/utils/messageMapKey';
 import { DesktopDeviceIdentityUnavailableError } from '@/store/electron/deviceIdentity';
 import { buildDraftConversationKey } from '@/store/projectWorkspace/draftKey';
@@ -1408,6 +1409,35 @@ describe('GatewayActionImpl', () => {
       });
 
       expect(startOperation).not.toHaveBeenCalled();
+    });
+
+    it('clears the saved marker only for the expired ordinary chat operation', async () => {
+      const { action, state } = createReconnectTestAction({ id: 'ast-1' });
+      const operationId = 'expired-server-op';
+      state.activeTopicId = 'topic-1';
+      state.topicDataMap['agent_agent-1'] = {
+        items: [{ id: 'topic-1', metadata: { runningOperation: { operationId } } }],
+      };
+      state.internal_dispatchTopic = vi.fn();
+      vi.mocked(messageService.getMessages).mockResolvedValueOnce([]);
+      vi.mocked(aiAgentService.refreshGatewayToken).mockRejectedValueOnce(
+        Object.assign(new TRPCClientError('Old operation ended'), {
+          data: { code: 'NOT_FOUND' },
+        }),
+      );
+
+      await action.reconnectToGatewayOperation({
+        agentId: 'agent-1',
+        assistantMessageId: 'ast-1',
+        operationId,
+        topicId: 'topic-1',
+      });
+
+      expect(topicService.updateTopicMetadata).toHaveBeenCalledWith(
+        'topic-1',
+        { runningOperation: null },
+        operationId,
+      );
     });
 
     it.each([

@@ -143,9 +143,19 @@ export const agentRouter = router({
       }),
     )
     .mutation(async ({ input, ctx }) => {
+      const workspaceId = ctx.workspaceId ?? undefined;
+      if (workspaceId) {
+        const membership = await ctx.serverDB.query.workspaceMembers.findFirst({
+          where: and(
+            eq(workspaceMembers.workspaceId, workspaceId),
+            eq(workspaceMembers.userId, ctx.userId),
+            isNull(workspaceMembers.deletedAt),
+          ),
+        });
+        if (!membership || membership.role === 'viewer') throw new TRPCError({ code: 'FORBIDDEN' });
+      }
       assertSafeAgentExecutionEnv(input.config);
       return ctx.serverDB.transaction(async (db) => {
-        const workspaceId = ctx.workspaceId ?? undefined;
         const groups = new ChatGroupModel(db, ctx.userId, workspaceId);
         if (!(await groups.findById(input.groupId))) throw new TRPCError({ code: 'NOT_FOUND' });
 

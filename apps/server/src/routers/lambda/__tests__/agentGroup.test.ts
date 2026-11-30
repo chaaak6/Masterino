@@ -464,6 +464,27 @@ describe('agentGroupRouter', () => {
   describe('edit lock', () => {
     const wsCtx = () => ({ ...mockCtx, workspaceId: 'ws-1' });
 
+    beforeEach(() => {
+      chatGroupModelMock.findById.mockResolvedValue({ id: 'group-1' });
+    });
+
+    it.each(['acquireGroupLock', 'releaseGroupLock'] as const)(
+      'does not touch locks through %s for an out-of-scope group',
+      async (action) => {
+        chatGroupModelMock.findById.mockResolvedValue(undefined);
+        const lock = vi.spyOn(
+          EditLockService.prototype,
+          action === 'acquireGroupLock' ? 'acquire' : 'release',
+        );
+        const caller = agentGroupRouter.createCaller(wsCtx());
+
+        await expect(caller[action]({ id: 'other-workspace-group' })).rejects.toMatchObject({
+          code: 'NOT_FOUND',
+        });
+        expect(lock).not.toHaveBeenCalled();
+      },
+    );
+
     describe('updateGroup write guard', () => {
       it('rejects the update when another member holds the lock', async () => {
         vi.spyOn(EditLockService.prototype, 'getBlockingHolder').mockResolvedValue('other-user');

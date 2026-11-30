@@ -1,11 +1,12 @@
 import type * as LobechatConstModule from '@lobechat/const';
-import { type ConversationContext, RequestTrigger } from '@lobechat/types';
+import { type ConversationContext, RequestTrigger, ThreadStatus } from '@lobechat/types';
 import type { ExecutionContext } from '@lobechat/types/src/executionContext';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { message as antdMessage } from '@/components/AntdStaticMethods';
 import type * as ConstVersion from '@/const/version';
+import { aiAgentService } from '@/services/aiAgent';
 import { heterogeneousAgentService } from '@/services/electron/heterogeneousAgent';
 import { agentSelectors } from '@/store/agent/selectors';
 import { trackLocalTaskApproval } from '@/store/chat/agents/GroupOrchestration/localTaskApproval';
@@ -197,7 +198,7 @@ describe('ConversationControl actions', () => {
   );
 
   it.each(['approve', 'submit', 'skip', 'cancel', 'reject', 'rejectAndContinue'] as const)(
-    'settles a local group task on %s even if persistence fails',
+    'keeps a local group task waiting if the %s decision cannot be saved',
     async (decision) => {
       const context: ConversationContext = {
         agentId: TEST_IDS.SESSION_ID,
@@ -235,17 +236,80 @@ describe('ConversationControl actions', () => {
         if (stopsTask) await expect(actions[decision]()).rejects.toThrow('offline');
         else await actions[decision]();
 
-        expect(abortController.signal.aborted).toBe(stopsTask);
+        expect(abortController.signal.aborted).toBe(false);
         expect(resolveRoute).not.toHaveBeenCalled();
-        await expect(approval.result).resolves.toMatchObject({
-          ...(!stopsTask && { error: 'offline' }),
-          status: stopsTask ? 'interrupted' : 'error',
-        });
+        approval.report({ status: 'done' });
+        await expect(approval.result).resolves.toMatchObject({ status: 'done' });
       } finally {
         approval.dispose();
       }
     },
   );
+
+  it('settles an orphaned local member approval after restart without running its tool', async () => {
+    mockConstEnv.isDesktop = true;
+    const context: ConversationContext = {
+      agentId: 'member',
+      groupId: 'group',
+      scope: 'thread',
+      threadId: 'local-thread',
+      topicId: 'topic',
+    };
+    const task = createMockMessage({
+      groupId: context.groupId,
+      id: 'task-card',
+      role: 'task',
+      taskDetail: {
+        clientMode: true,
+        status: ThreadStatus.Processing,
+        threadId: context.threadId!,
+      },
+      topicId: context.topicId,
+    });
+    const tool = createMockMessage({
+      id: 'orphaned-tool',
+      plugin: {
+        apiName: 'writeFile',
+        arguments: '{}',
+        identifier: 'lobe-local-system',
+        intervention: { status: 'pending' },
+        type: 'builtin',
+      },
+      role: 'tool',
+    });
+    useChatStore.setState({
+      dbMessagesMap: {
+        [messageMapKey({ groupId: context.groupId, topicId: context.topicId })]: [task],
+        [messageMapKey(context)]: [tool],
+      },
+    });
+    const store = useChatStore.getState();
+    const save = vi
+      .spyOn(aiAgentService, 'updateClientTaskThreadStatus')
+      .mockResolvedValue({
+        status: ThreadStatus.Cancel,
+        success: true,
+        threadId: context.threadId!,
+      });
+    vi.spyOn(store, 'optimisticUpdateMessagePlugin').mockResolvedValue(undefined);
+    const execute = vi.spyOn(store, 'executeClientAgent');
+    const gateway = vi.spyOn(store, 'executeGatewayAgent');
+    const resolveRoute = vi
+      .spyOn(topicExecutionIntent, 'resolvePendingTopicExecutionIntent')
+      .mockResolvedValue(undefined);
+
+    await store.approveToolCalling(tool.id, 'assistant-group', context);
+
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        completionReason: 'interrupted',
+        threadId: context.threadId,
+      }),
+    );
+    expect(resolveRoute).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+    expect(gateway).not.toHaveBeenCalled();
+  });
 
   it('cancels the waiting member even when its tool message has been unloaded', async () => {
     const context: ConversationContext = {

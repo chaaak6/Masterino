@@ -20,4 +20,9 @@ describe('credentialPath', () => {
     expect(shouldPauseForPathConsent('headless', '/workspace/.env')).toBe(false);
     expect(shouldPauseForPathConsent('manual', '/tmp/report.xlsx')).toBe(true);
   });
+
+  it('surfaces a device boundary consent refusal in interactive auto-run only', () => {
+    expect(shouldPauseForPathConsent('auto-run', '/tmp/report.xlsx', true)).toBe(true);
+    expect(shouldPauseForPathConsent('headless', '/tmp/report.xlsx', true)).toBe(false);
+  });
 });

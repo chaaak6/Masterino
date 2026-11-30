@@ -1090,7 +1090,7 @@ const resolveExecutionApprovalMode = (state: AgentState) =>
   state.userInterventionConfig?.approvalMode ?? getFrozenExecutionContext(state)?.approvalMode;
 
 const requiresInteractivePathConsent = (state: AgentState, requestedPath?: string): boolean =>
-  shouldPauseForPathConsent(resolveExecutionApprovalMode(state), requestedPath);
+  shouldPauseForPathConsent(resolveExecutionApprovalMode(state), requestedPath, true);
 
 interface PreparedToolExecutionContext {
   executionContext?: ExecutionContext;

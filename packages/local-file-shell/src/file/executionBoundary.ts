@@ -369,12 +369,6 @@ const authorizePath = async ({
     if (isSensitiveRoot(realRoot, homeDir) || !matches) continue;
     // A selected file never grants shell execution or becomes the workspace root.
     if (root.target === 'file' && (mode === 'exec' || root.scope === 'primary')) continue;
-    // Attachments expand the readable set only. Write/exec still need a user grant,
-    // auto-run, or a fresh path-consent card — do not fail-closed here.
-    if (root.scope === 'operation' && root.source === 'direct-user-message' && mode !== 'read') {
-      continue;
-    }
-
     if (root.scope === 'primary') {
       const realCwd = await realpath(context.cwd!);
       if (realRoot !== realCwd) continue;
@@ -387,7 +381,10 @@ const authorizePath = async ({
     const verdict = verdictForRoot(root, trace, now);
     if (!verdict) {
       if (root.scope !== 'primary') rejectedScopedRoot = true;
-    } else if (root.modes.includes(mode)) {
+    } else if (
+      root.modes.includes(mode) &&
+      !(root.scope === 'operation' && root.source === 'direct-user-message' && mode !== 'read')
+    ) {
       candidates.push({ realRoot, root, verdict });
     } else {
       requiresAdditionalConsent = true;

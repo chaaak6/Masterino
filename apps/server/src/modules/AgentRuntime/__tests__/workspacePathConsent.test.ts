@@ -47,7 +47,11 @@ describe('runtime workspace path consent', () => {
       expect(requiresPrimaryCwdForTool({ executionContext, tool })).toBe(false);
       expect(
         requiresPrimaryCwdForTool({
-          executionContext: { ...executionContext, cwd: undefined, plan: { kind: 'none', target: 'none' } },
+          executionContext: {
+            ...executionContext,
+            cwd: undefined,
+            plan: { kind: 'none', target: 'none' },
+          },
           tool,
         }),
       ).toBe(false);
@@ -109,6 +113,39 @@ describe('runtime workspace path consent', () => {
         topicId: 'topic-a',
       }),
     ).toBeUndefined();
+  });
+
+  it('requires a separate grant to write under a read-only directory', () => {
+    expect(
+      buildPendingWorkspacePathConsent({
+        activeDeviceId: 'device-a',
+        executionContext: {
+          ...executionContext,
+          accessRoots: [
+            ...(executionContext.accessRoots ?? []),
+            {
+              deviceId: 'device-a',
+              expiresAt: '2099-01-01T00:00:00.000Z',
+              grantId: 'read-only',
+              modes: ['read'],
+              rootPath: '/outside/docs',
+              scope: 'topic',
+              source: 'user-approval',
+              topicId: 'topic-a',
+            },
+          ],
+        },
+        operationId: 'op-123',
+        tool: {
+          apiName: 'writeFile',
+          arguments: '{"path":"/outside/docs/report.txt","content":"test"}',
+          id: 'call-write',
+          identifier: LocalSystemIdentifier,
+          type: 'builtin',
+        },
+        topicId: 'topic-a',
+      }),
+    ).toMatchObject({ modes: ['write'], requestedPath: '/outside/docs' });
   });
 
   it('requires explicit approval before reading credentials named in a direct user message', async () => {
@@ -255,7 +292,7 @@ describe('runtime workspace path consent', () => {
     ).resolves.toBe(true);
   });
 
-  it('lets a topic grant cover a later write on the same path', async () => {
+  it('lets a topic write grant cover a later write on the same path', async () => {
     const grantedContext: ExecutionContext = {
       ...executionContext,
       accessRoots: [
@@ -263,7 +300,7 @@ describe('runtime workspace path consent', () => {
         {
           deviceId: 'device-a',
           grantId: 'grant-1',
-          modes: ['read'],
+          modes: ['write'],
           rootPath: '/outside/docs',
           scope: 'topic',
           source: 'user-approval',

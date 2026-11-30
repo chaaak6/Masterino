@@ -88,9 +88,17 @@ import type { RunScope } from './runLifecycle/types';
 
 const log = debug('lobe-store:streaming-executor');
 
-const getClientInterventionConfig = (frozenMode?: ExecutionContext['approvalMode']) => {
+const getClientInterventionConfig = (context: ExecutionContext) => {
   const user = getUserStoreState();
   const currentMode = toolInterventionSelectors.approvalMode(user);
+  const frozenMode = context.approvalMode;
+  const frozenList = context.approvalAllowList ?? (frozenMode === 'allow-list' ? [] : undefined);
+  const currentList =
+    currentMode === 'allow-list' ? toolInterventionSelectors.allowList(user) : undefined;
+  const allowedTools =
+    frozenList && currentList
+      ? frozenList.filter((tool) => currentList.includes(tool))
+      : (frozenList ?? currentList);
   // A setting change may tighten a paused operation. It must not silently
   // grant the resumed turn more authority than it originally had.
   const approvalMode =
@@ -100,8 +108,9 @@ const getClientInterventionConfig = (frozenMode?: ExecutionContext['approvalMode
         ? 'allow-list'
         : 'auto-run';
   return {
-    allowList: toolInterventionSelectors.allowList(user),
+    allowList: approvalMode === 'allow-list' ? allowedTools : undefined,
     approvalMode,
+    requiredAllowList: approvalMode === 'manual' ? allowedTools : undefined,
   } satisfies AgentState['userInterventionConfig'];
 };
 
@@ -443,7 +452,7 @@ export class StreamingExecutorActionImpl {
     );
 
     // Get user intervention config
-    const userInterventionConfig = getClientInterventionConfig(executionContext.approvalMode);
+    const userInterventionConfig = getClientInterventionConfig(executionContext);
 
     // Build modelRuntimeConfig for compression and other runtime features
     const compressionModelId =
@@ -929,12 +938,12 @@ export class StreamingExecutorActionImpl {
         topicGrants: Object.values(projectWorkspaceState.grantsByTopicDevice).flat(),
         topicId: topicId ?? undefined,
       });
-      const userInterventionConfig = getClientInterventionConfig(
-        frozenExecutionContext.approvalMode,
-      );
+      const userInterventionConfig = getClientInterventionConfig(frozenExecutionContext);
       // The runtime and device dispatch share the same approval policy.
       frozenExecutionContext = {
         ...frozenExecutionContext,
+        approvalAllowList:
+          userInterventionConfig.requiredAllowList ?? userInterventionConfig.allowList,
         approvalMode: userInterventionConfig.approvalMode,
       };
       // Agent state reconstruction may already have resolved the workspace authority.

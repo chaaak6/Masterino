@@ -153,7 +153,9 @@ const rootCovers = (
     root.target === 'file'
       ? resolveAgainstCwd(target, undefined) === resolveAgainstCwd(root.rootPath, undefined)
       : isWithin(target, root.rootPath);
-  if (!matches || (root.target === 'file' && mode === 'exec')) return false;
+  if (!matches || !root.modes.includes(mode) || (root.target === 'file' && mode === 'exec')) {
+    return false;
+  }
   if (root.scope === 'operation' && root.source === 'direct-user-message' && mode !== 'read') {
     return false;
   }

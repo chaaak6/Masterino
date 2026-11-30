@@ -7,7 +7,7 @@
  * InMemory implementations when Redis is not available (test environment).
  */
 import { type LobeChatDatabase } from '@lobechat/database';
-import { agents, chatGroups, messages, topics } from '@lobechat/database/schemas';
+import { agents, chatGroups, chatGroupsAgents, messages, topics } from '@lobechat/database/schemas';
 import { getTestDB } from '@lobechat/database/test-utils';
 import { and, eq } from 'drizzle-orm';
 import OpenAI from 'openai';
@@ -85,6 +85,13 @@ beforeEach(async () => {
     })
     .returning();
   testGroupId = group.id;
+  await serverDB.insert(chatGroupsAgents).values({
+    agentId: testAgentId,
+    chatGroupId: testGroupId,
+    enabled: true,
+    role: 'supervisor',
+    userId,
+  });
 
   // Setup spyOn for OpenAI Responses API prototype
   mockResponsesCreate = vi.spyOn(OpenAI.Responses.prototype, 'create');
@@ -298,6 +305,23 @@ describe('execGroupAgent', () => {
   });
 
   describe('Error Handling', () => {
+    it('rejects a topic outside the requested group', async () => {
+      const [unrelatedTopic] = await serverDB
+        .insert(topics)
+        .values({ agentId: testAgentId, title: 'Unrelated topic', userId })
+        .returning();
+      const caller = aiAgentRouter.createCaller(createTestCallerContext(userId));
+
+      await expect(
+        caller.execGroupAgent({
+          agentId: testAgentId,
+          groupId: testGroupId,
+          message: 'Do not run',
+          topicId: unrelatedTopic.id,
+        }),
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    });
+
     it('should throw error when agent does not exist', async () => {
       const caller = aiAgentRouter.createCaller(createTestCallerContext(userId));
 
@@ -400,6 +424,14 @@ describe('execGroupAgent', () => {
           userId,
         })
         .returning();
+
+      await serverDB.insert(chatGroupsAgents).values({
+        agentId: testAgentId,
+        chatGroupId: group2.id,
+        enabled: true,
+        role: 'supervisor',
+        userId,
+      });
 
       const caller = aiAgentRouter.createCaller(createTestCallerContext(userId));
 

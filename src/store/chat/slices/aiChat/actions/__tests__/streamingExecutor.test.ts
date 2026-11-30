@@ -295,6 +295,8 @@ describe('StreamingExecutor actions', () => {
       { approvalMode: 'auto-run', frozenMode: undefined, workspaceKind: 'device' },
       { approvalMode: 'manual', frozenMode: 'auto-run', workspaceKind: 'device' },
       { approvalMode: 'auto-run', frozenMode: 'manual', workspaceKind: 'scratch' },
+      { approvalMode: 'allow-list', frozenMode: 'allow-list', workspaceKind: 'device' },
+      { approvalMode: 'manual', frozenMode: 'allow-list', workspaceKind: 'device' },
     ] as const)(
       'keeps workspace authority and the stricter approval mode for $workspaceKind ($approvalMode / $frozenMode)',
       async ({ approvalMode, frozenMode, workspaceKind }) => {
@@ -302,7 +304,11 @@ describe('StreamingExecutor actions', () => {
         act(() => useChatStore.setState({ executeClientAgent: realExecAgentRuntime }));
         act(() =>
           useUserStore.setState({
-            settings: { tool: { humanIntervention: { approvalMode } } },
+            settings: {
+              tool: {
+                humanIntervention: { allowList: ['shared/read', 'new/write'], approvalMode },
+              },
+            },
           } as any),
         );
         const workspaceId = `workspace-${workspaceKind}`;
@@ -357,6 +363,8 @@ describe('StreamingExecutor actions', () => {
             ? {
                 executionContext: {
                   accessRoots: [],
+                  approvalAllowList:
+                    frozenMode === 'allow-list' ? ['shared/read', 'previous/write'] : undefined,
                   approvalMode: frozenMode,
                   cwd: rootPath,
                   plan: { deviceId: 'device-local', kind: 'device', target: 'local' },
@@ -402,6 +410,11 @@ describe('StreamingExecutor actions', () => {
           plan: { deviceId: 'device-local', kind: 'device', target: 'local' },
           workspace: { id: workspaceId, kind: workspaceKind, rootPath },
         });
+        if (frozenMode === 'allow-list') {
+          expect(operation?.metadata.executionContext?.approvalAllowList).toEqual(
+            approvalMode === 'allow-list' ? ['shared/read'] : ['shared/read', 'previous/write'],
+          );
+        }
         expect(operation?.metadata.executionContext?.accessRoots).toContainEqual(
           expect.objectContaining({
             grantId: 'grant-private-tmp',

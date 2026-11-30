@@ -474,6 +474,24 @@ const aiAgentProcedure = wsCompatProcedure.use(serverDatabase).use(async (opts) 
 const heteroAgentProcedure = heteroAuthedProcedure.use(serverDatabase);
 const aiAgentWriteProcedure = aiAgentProcedure.use(withScopedPermission('message:create'));
 
+const assertGroupWorkspaceWriter = async (ctx: {
+  serverDB: ConstructorParameters<typeof ChatGroupModel>[0];
+  userId: string;
+  workspaceId?: string | null;
+}) => {
+  const workspaceId = ctx.workspaceId;
+  if (workspaceId) {
+    const membership = await ctx.serverDB.query.workspaceMembers.findFirst({
+      where: and(
+        eq(workspaceMembers.workspaceId, workspaceId),
+        eq(workspaceMembers.userId, ctx.userId),
+        isNull(workspaceMembers.deletedAt),
+      ),
+    });
+    if (!membership || membership.role === 'viewer') throw new TRPCError({ code: 'FORBIDDEN' });
+  }
+};
+
 // Resolve the group, topic and parent in the same authorization scope before
 // creating a thread or launching a worker. A client-supplied id is not authority.
 const assertGroupTaskContext = async (
@@ -499,17 +517,7 @@ const assertGroupTaskContext = async (
     topicId: string;
   },
 ) => {
-  const workspaceId = ctx.workspaceId;
-  if (workspaceId) {
-    const membership = await ctx.serverDB.query.workspaceMembers.findFirst({
-      where: and(
-        eq(workspaceMembers.workspaceId, workspaceId),
-        eq(workspaceMembers.userId, ctx.userId),
-        isNull(workspaceMembers.deletedAt),
-      ),
-    });
-    if (!membership || membership.role === 'viewer') throw new TRPCError({ code: 'FORBIDDEN' });
-  }
+  await assertGroupWorkspaceWriter(ctx);
   const [group, topic, parent, members] = await Promise.all([
     ctx.groupModel.findById(groupId),
     ctx.topicModel.findById(topicId),
@@ -897,6 +905,21 @@ export const aiAgentRouter = router({
     .input(ExecGroupAgentSchema)
     .mutation(async ({ input, ctx }) => {
       const { agentId, clientPlatform, groupId, message, files, topicId, newTopic } = input;
+
+      await assertGroupWorkspaceWriter(ctx);
+      const [group, members, topic] = await Promise.all([
+        ctx.groupModel.findById(groupId),
+        ctx.groupModel.getEnabledGroupAgents(groupId),
+        topicId ? ctx.topicModel.findById(topicId) : undefined,
+      ]);
+      if (
+        !group ||
+        !members.some((member) => member.agentId === agentId && member.role === 'supervisor') ||
+        (topicId && (topic?.groupId !== groupId || topic.agentId !== agentId))
+      ) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Group supervisor context not found' });
+      }
+      await ctx.groupModel.assertAgentsInScope([agentId]);
 
       log('execGroupAgent: agentId=%s, groupId=%s', agentId, groupId);
 
@@ -1599,40 +1622,39 @@ export const aiAgentRouter = router({
           }
         }
 
-        // Update Thread metadata and status
-        await ctx.threadModel.update(threadId, {
-          metadata: {
-            ...thread.metadata,
-            completedAt,
-            duration,
-            error: error || undefined,
-            totalCost: metadata?.totalCost,
-            totalMessages: metadata?.totalMessages,
-            totalSteps: metadata?.totalSteps,
-            totalTokens: metadata?.totalTokens,
-            totalToolCalls: metadata?.totalToolCalls,
-          },
-          status,
-        });
-
-        // Update task message (sourceMessageId) with result content if provided
-        if (resultContent && thread.sourceMessageId) {
-          await ctx.messageModel.update(thread.sourceMessageId, {
-            content: resultContent,
+        return await ctx.serverDB.transaction(async (db) => {
+          const workspaceId = ctx.workspaceId ?? undefined;
+          const threads = new ThreadModel(db, ctx.userId, workspaceId);
+          const completed = await threads.completeClientTask(threadId, {
+            metadata: {
+              ...thread.metadata,
+              completedAt,
+              duration,
+              error: error || undefined,
+              totalCost: metadata?.totalCost,
+              totalMessages: metadata?.totalMessages,
+              totalSteps: metadata?.totalSteps,
+              totalTokens: metadata?.totalTokens,
+              totalToolCalls: metadata?.totalToolCalls,
+            },
+            status,
           });
-          log(
-            'updateClientTaskThreadStatus: updated task message %s with result',
-            thread.sourceMessageId,
-          );
-        }
+          if (!completed) {
+            const current = await threads.findById(threadId);
+            return {
+              status: current?.status ?? thread.status,
+              success: current?.metadata?.clientMode === true && current.status === status,
+              threadId,
+            };
+          }
 
-        log('updateClientTaskThreadStatus: thread %s completed with status %s', threadId, status);
+          if (resultContent && completed.sourceMessageId) {
+            const messages = new MessageModel(db, ctx.userId, workspaceId);
+            await messages.update(completed.sourceMessageId, { content: resultContent });
+          }
 
-        return {
-          status,
-          success: true,
-          threadId,
-        };
+          return { status, success: true, threadId };
+        });
       } catch (error: any) {
         log('updateClientTaskThreadStatus failed: %O', error);
 

@@ -1,6 +1,6 @@
 import type { CreateThreadParams } from '@lobechat/types';
 import { ThreadStatus } from '@lobechat/types';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 
 import type { ThreadItem } from '../schemas';
 import { messages, threads } from '../schemas';
@@ -132,6 +132,22 @@ export class ThreadModel {
     return this.db.query.threads.findFirst({
       where: and(eq(threads.id, id), this.ownership()),
     });
+  };
+
+  completeClientTask = async (id: string, value: Pick<ThreadItem, 'metadata' | 'status'>) => {
+    const [thread] = await this.db
+      .update(threads)
+      .set({ ...value, updatedAt: new Date() })
+      .where(
+        and(
+          eq(threads.id, id),
+          this.ownership(),
+          inArray(threads.status, [ThreadStatus.Processing, ThreadStatus.InReview]),
+          eq(sql<string>`${threads.metadata}->>'clientMode'`, 'true'),
+        ),
+      )
+      .returning();
+    return thread;
   };
 
   update = async (id: string, value: Partial<ThreadItem>) => {

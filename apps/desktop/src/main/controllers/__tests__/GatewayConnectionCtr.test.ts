@@ -1532,6 +1532,24 @@ describe('GatewayConnectionCtr', () => {
       });
     });
 
+    it('keeps a healthy connection when credentials are temporarily unavailable', async () => {
+      const token = `header.${Buffer.from(JSON.stringify({ sub: 'first-user' })).toString('base64url')}.sig`;
+      const getAccessToken = vi.mocked(mockRemoteServerConfigCtr.getAccessToken);
+      getAccessToken.mockResolvedValue(token);
+      vi.mocked(mockRemoteServerConfigCtr.isRemoteServerConfigured).mockResolvedValue(false);
+      ctr.afterAppReady();
+      await vi.advanceTimersByTimeAsync(0);
+      await ctr.connect();
+      const client = MockGatewayClient.lastInstance!;
+      client.simulateConnected('first-user');
+      await vi.advanceTimersByTimeAsync(0);
+
+      getAccessToken.mockResolvedValue(null);
+      await expect(ctr.connect()).resolves.toMatchObject({ success: true });
+      expect(client.disconnect).not.toHaveBeenCalled();
+      expect(MockGatewayClient.lastInstance).toBe(client);
+    });
+
     it('keeps the live socket identity until the new sign-in reconnects', async () => {
       const tokenFor = (sub: string) =>
         `header.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.sig`;

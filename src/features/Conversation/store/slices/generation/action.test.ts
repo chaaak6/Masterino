@@ -853,6 +853,38 @@ describe('Generation Actions', () => {
       }
     });
 
+    it('sends an unbound legacy desktop group regenerate to the local runtime', async () => {
+      mockConstEnv.isDesktop = true;
+      mockIsGatewayModeEnabled.mockReturnValueOnce(true);
+      const route = vi
+        .spyOn(agentDispatcher, 'selectConversationRuntime')
+        .mockResolvedValue('client');
+      const projectCheck = vi
+        .spyOn(topicExecutionIntent, 'checkDesktopProjectSend')
+        .mockResolvedValue(undefined);
+      try {
+        const store = createStore({
+          context: { agentId: 'session-1', groupId: 'group-1', topicId: 'topic-1' },
+        });
+        store.setState({
+          displayMessages: [{ content: 'Hello', id: 'msg-1', role: 'user' }],
+        } as any);
+
+        await store.getState().regenerateUserMessage('msg-1');
+
+        expect(route).toHaveBeenCalledWith(
+          expect.objectContaining({
+            boundDeviceId: undefined,
+            executionTarget: 'local',
+            groupId: 'group-1',
+          }),
+        );
+      } finally {
+        route.mockRestore();
+        projectCheck.mockRestore();
+      }
+    });
+
     it('keeps the current branch when route selection cannot verify the desktop', async () => {
       const { useChatStore } = await import('@/store/chat');
       vi.mocked(useChatStore.getState).mockReturnValue({

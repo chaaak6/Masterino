@@ -838,10 +838,17 @@ export const createGroupOrchestrationExecutors = (
           aiAgentService.updateClientTaskThreadStatus(completion).catch((failure) => {
             log('Unable to save local task completion: %O', failure);
           });
-        const saved = await saveCompletion();
-        if (!saved?.success && !(await saveCompletion())?.success) {
-          log('Local task result was completed but not acknowledged: %s', threadId);
+        let saved = false;
+        for (const delay of [0, 150, 500, 1500]) {
+          if (delay) await sleep(delay);
+          const acknowledgement = await saveCompletion();
+          if (acknowledgement?.success) {
+            saved = true;
+            break;
+          }
+          if (acknowledgement && acknowledgement.status !== ThreadStatus.Processing) break;
         }
+        if (!saved) log('Local task result was completed but not acknowledged: %s', threadId);
         await messageService
           .updateMessageMetadata(taskMessageId, { ...messageMetrics, cost: totalCost, totalTokens })
           .catch((failure) => log('Failed to save task usage: %O', failure));
@@ -849,7 +856,7 @@ export const createGroupOrchestrationExecutors = (
           {
             completedAt: new Date().toISOString(),
             duration: messageMetrics.duration,
-            status: ThreadStatus.Completed,
+            status: saved ? ThreadStatus.Completed : ThreadStatus.Processing,
             totalCost,
             totalMessages: subTaskMessages.length,
             totalTokens,

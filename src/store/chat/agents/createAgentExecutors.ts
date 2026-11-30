@@ -1100,7 +1100,7 @@ export const createAgentExecutors = (context: {
           pathRequest.deviceId === executionContext.plan.deviceId &&
           pathRequest.operationId === (executionContext.operationId ?? context.operationId) &&
           pathRequest.topicId === opContext.topicId &&
-          shouldPauseForPathConsent(approvalMode, pathRequest.requestedPath)
+          shouldPauseForPathConsent(approvalMode, pathRequest.requestedPath, true)
         ) {
           const updateContext = { operationId: context.operationId };
           context.get().preservePausedExecutionContext(toolMessageId, executionContext);

@@ -91,6 +91,7 @@ describe('useBindWorkspaceOnce', () => {
       expect(await result.current.select({ path: '/projects/app' })).toBe(true);
     });
     expect(mocks.setDraftWorkspaceIntent).toHaveBeenCalledWith('agent-1::group-1', {
+      runtimeEditable: true,
       target: 'local',
       targetDeviceId: 'device-1',
       workspaceId: 'workspace-1',
@@ -116,6 +117,7 @@ describe('useBindWorkspaceOnce', () => {
       expect(mocks.bindTopicWorkspace).not.toHaveBeenCalled();
       expect(mocks.setDraftWorkspaceIntent).toHaveBeenCalledWith('agent-1::group-1', {
         legacyWorkingDirectory: '/replacement',
+        runtimeEditable: true,
         target: 'local',
         targetDeviceId: 'device-1',
         workspaceId: undefined,
@@ -202,6 +204,21 @@ describe('useBindWorkspaceOnce', () => {
       { path: '/projects/app', repoType: 'git' },
       { setDefault: false },
     );
+  });
+
+  it('keeps the project selection replaceable when a group draft switches devices', async () => {
+    const { result } = renderHook(() =>
+      useBindWorkspaceOnce(effective({ draftRuntimeEditable: true }), 'agent-1'),
+    );
+
+    await act(() => result.current.select({ path: '/projects/app' }));
+
+    expect(mocks.setDraftWorkspaceIntent).toHaveBeenCalledWith('agent-1::group-1', {
+      runtimeEditable: true,
+      target: 'local',
+      targetDeviceId: 'device-1',
+      workspaceId: 'workspace-1',
+    });
   });
 
   it('keeps a rejected nonexistent directory out of draft, binding, and recents', async () => {

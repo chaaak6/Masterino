@@ -723,6 +723,7 @@ export const topicRouter = router({
     .use(withScopedPermission('topic:update'))
     .input(
       z.object({
+        expectedRunningOperationId: z.string().min(1).optional(),
         id: z.string(),
         metadata: z.object({
           boundDeviceId: z.string().optional(),
@@ -791,6 +792,16 @@ export const topicRouter = router({
         workingDirectory: _workingDirectory,
         ...metadata
       } = input.metadata;
+      if (input.expectedRunningOperationId) {
+        if (metadata.runningOperation !== null || Object.keys(metadata).length !== 1) {
+          throw new TRPCError({ code: 'BAD_REQUEST' });
+        }
+        return ctx.topicModel.completeRunningOperation(
+          input.id,
+          input.expectedRunningOperationId,
+          'active',
+        );
+      }
       return ctx.topicModel.updateMetadata(input.id, metadata);
     }),
 });

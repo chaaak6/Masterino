@@ -359,8 +359,9 @@ export default class GatewayConnectionService extends ServiceModule {
       if (!identity) return { success: true };
       const token = await this.tokenProvider?.();
       if (
+        !token ||
         token === identity.token ||
-        (token && this.extractUserIdFromToken(token) === identity.userId)
+        this.extractUserIdFromToken(token) === identity.userId
       ) {
         return { success: true };
       }

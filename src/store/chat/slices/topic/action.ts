@@ -196,7 +196,13 @@ export class ChatTopicActionImpl {
     if (hasTopic) await switchTopic(null, { resetFileSelection: true });
     else {
       const hadMessages = displayMessageSelectors.activeDisplayMessages(this.#get()).length > 0;
-      const savedTopicId = await saveToTopic();
+      let savedTopicId: string | undefined;
+      try {
+        savedTopicId = await saveToTopic();
+      } catch {
+        message.error(t('unknownError', { ns: 'common' }));
+        return;
+      }
       if (hadMessages && !savedTopicId) return;
       await useAgentStore.getState().disableAllFiles();
       await refreshMessages();

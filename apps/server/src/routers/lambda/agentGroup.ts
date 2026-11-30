@@ -96,6 +96,10 @@ const assertSafeAgentConfigs = (configs: readonly unknown[]): void => {
   }
 };
 
+const assertGroupExists = async (groups: ChatGroupModel, id: string) => {
+  if (!(await groups.findById(id))) throw new TRPCError({ code: 'NOT_FOUND' });
+};
+
 export const agentGroupRouter = router({
   addAgentsToGroup: agentGroupProcedureWrite
     .input(
@@ -471,6 +475,7 @@ export const agentGroupRouter = router({
     .input(z.object({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {
       if (!ctx.workspaceId) return { expiresAt: null, holderId: null, lockedByOther: false };
+      await assertGroupExists(ctx.chatGroupModel, input.id);
       const prev = await ctx.editLockService.getActiveHolder('chatGroup', input.id);
       const result = await ctx.editLockService.acquire('chatGroup', input.id);
       if ((result.holderId ?? null) !== (prev ?? null)) {
@@ -486,8 +491,7 @@ export const agentGroupRouter = router({
     .input(z.object({ id: z.string() }))
     .query(async ({ ctx, input }) => {
       if (!ctx.workspaceId) return { expiresAt: null, holderId: null, lockedByOther: false };
-      if (!(await ctx.chatGroupModel.findById(input.id)))
-        throw new TRPCError({ code: 'NOT_FOUND' });
+      await assertGroupExists(ctx.chatGroupModel, input.id);
 
       const holder = await ctx.editLockService.getActiveHolder('chatGroup', input.id);
       return {
@@ -501,6 +505,7 @@ export const agentGroupRouter = router({
     .input(z.object({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {
       if (!ctx.workspaceId) return;
+      await assertGroupExists(ctx.chatGroupModel, input.id);
       // Only broadcast "unlocked" when we actually released our own lock — if the
       // lease expired and another member took over, the lock is still held.
       const released = await ctx.editLockService.release('chatGroup', input.id);

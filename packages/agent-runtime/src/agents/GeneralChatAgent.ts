@@ -149,7 +149,7 @@ export class GeneralChatAgent implements Agent {
 
     // Get user config (default to 'manual' mode)
     const userConfig = state.userInterventionConfig || { approvalMode: 'manual' };
-    const { approvalMode, allowList = [] } = userConfig;
+    const { approvalMode, allowList = [], requiredAllowList } = userConfig;
 
     // Global audits: default to security blacklist audit if not provided
     const globalResolvers = this.config.globalInterventionAudits ?? createDefaultGlobalAudits();
@@ -273,7 +273,7 @@ export class GeneralChatAgent implements Agent {
         toolArgs,
       });
 
-      if (policy === 'never') {
+      if (policy === 'never' && (!requiredAllowList || requiredAllowList.includes(toolKey))) {
         toolsToExecute.push(toolCalling);
       } else {
         toolsNeedingIntervention.push(toolCalling);

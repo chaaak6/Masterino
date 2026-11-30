@@ -23,16 +23,19 @@ export const isCredentialFilesystemPath = (target: string): boolean => {
 
 /**
  * Ordinary out-of-workspace reads/writes skip the card in auto-run/headless.
- * Credential paths still pause in auto-run. Headless has no UI, so it fail-closes.
+ * Credential paths and explicit device consent refusals still pause in auto-run. Headless has no UI, so it fail-closes.
  */
 export const shouldPauseForPathConsent = (
   approvalMode: string | undefined,
   requestedPath?: string,
+  deviceConsentRequired = false,
 ): boolean => {
   const mode = approvalMode ?? 'manual';
   if (mode === 'headless') return false;
   if (mode === 'auto-run') {
-    return Boolean(requestedPath && isCredentialFilesystemPath(requestedPath));
+    return (
+      deviceConsentRequired || Boolean(requestedPath && isCredentialFilesystemPath(requestedPath))
+    );
   }
   return true;
 };

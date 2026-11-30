@@ -177,6 +177,14 @@ describe('createClientGroupAgentTaskThread Integration', () => {
       threadId,
     });
 
+    await expect(
+      caller.updateClientTaskThreadStatus({
+        completionReason: 'interrupted',
+        resultContent: 'Stale interruption',
+        threadId,
+      }),
+    ).resolves.toMatchObject({ status: ThreadStatus.Completed, success: false });
+
     const reloaded = await new MessageModel(serverDB, userId).query({
       groupId: testGroupId,
       topicId: testTopicId,

@@ -123,6 +123,23 @@ describe('agentRouter', () => {
     }
   });
 
+  it('keeps workspace viewers from creating group members', async () => {
+    const serverDB = {
+      query: { workspaceMembers: { findFirst: vi.fn().mockResolvedValue({ role: 'viewer' }) } },
+      transaction: vi.fn(),
+    };
+    const getServerDB = vi.spyOn(dbAdapter, 'getServerDB').mockResolvedValue(serverDB as never);
+    try {
+      const caller = agentRouter.createCaller({ ...mockCtx, workspaceId: 'test-workspace' });
+      await expect(caller.createAgentOnly({ groupId: 'group-1' })).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+      expect(serverDB.transaction).not.toHaveBeenCalled();
+    } finally {
+      getServerDB.mockRestore();
+    }
+  });
+
   describe('new agent default tools', () => {
     it.each([
       ['blank agent', undefined, ['lobe-user-interaction']],

@@ -85,6 +85,7 @@ export const useBindWorkspaceOnce = (effective: EffectiveWorkspace, agentId: str
       if (effective.isDraft && !effective.topicId && effective.draftRuntimeEditable) {
         setDraftWorkspaceIntent(effective.draftKey, {
           legacyWorkingDirectory: selection.path,
+          runtimeEditable: true,
           target: bindTarget,
           targetDeviceId: deviceId,
           workspaceId: undefined,

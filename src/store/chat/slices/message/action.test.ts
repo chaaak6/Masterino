@@ -958,6 +958,20 @@ describe('chatMessage actions', () => {
       );
     });
 
+    it('does not hide the approval card until its decision is saved', async () => {
+      const { result } = renderHook(() => useChatStore());
+      vi.spyOn(messageService, 'updateMessagePlugin').mockRejectedValueOnce(new Error('offline'));
+      const dispatch = vi.spyOn(result.current, 'internal_dispatchMessage');
+
+      await expect(
+        result.current.optimisticUpdateMessagePlugin('message-id', {
+          intervention: { status: 'approved' },
+        }),
+      ).rejects.toThrow('offline');
+
+      expect(dispatch).not.toHaveBeenCalled();
+    });
+
     it('should call messageService.updateMessagePlugin with correct parameters', async () => {
       const { result } = renderHook(() => useChatStore());
       const messageId = 'message-id';

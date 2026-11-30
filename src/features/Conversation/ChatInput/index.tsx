@@ -273,12 +273,13 @@ const ChatInput = memo<ChatInputProps>(
     const businessCostEstimateAlert = useBusinessChatInputCostEstimateAlert();
     const businessSendAreaPrefix = getBusinessChatInputSendAreaPrefix(sendAreaPrefix);
 
+    const pendingSend = useRef<symbol | undefined>(undefined);
     // Keep the editor intact until the send has passed device and runtime checks.
     const handleSend: SendButtonHandler = useCallback(
       async ({ clearContent, getMarkdownContent, getEditorData }) => {
         // Host surface is read-only (e.g. page locked) — block Enter too, not
         // just the grayed-out button.
-        if (disableSend) return;
+        if (disableSend || pendingSend.current) return;
 
         // Get instant values from stores at trigger time
         const fileStore = useFileStore.getState();
@@ -305,57 +306,68 @@ const ChatInput = memo<ChatInputProps>(
         if (!message.trim() && currentFileList.length === 0 && currentContextList.length === 0)
           return;
 
-        const shouldSend = await onBeforeSend?.({
-          hasAttachments: currentFileList.length > 0 || currentContextList.length > 0,
-          message,
-        });
-        if (shouldSend === false) return;
+        const editorData = getEditorData();
+        const sendId = Symbol();
+        pendingSend.current = sendId;
+        const releasePreflight = () => {
+          if (pendingSend.current === sendId) pendingSend.current = undefined;
+        };
 
         try {
-          await checkDesktopProjectSend({
-            agentId: context.agentId,
-            groupId: context.groupId,
-            topicId: context.topicId,
-            isNewTopic: !context.topicId,
-            topicMetadata: context.topicId
-              ? topicSelectors.getTopicById(context.topicId)(useChatStore.getState())?.metadata
-              : undefined,
+          const shouldSend = await onBeforeSend?.({
+            hasAttachments: currentFileList.length > 0 || currentContextList.length > 0,
+            message,
           });
-        } catch (error) {
-          if (error instanceof ProjectDeviceMismatchError) {
-            antdMessage.error(t('workspaceRuntime.otherDeviceProject'));
-          } else if (error instanceof DesktopDeviceIdentityUnavailableError) {
-            antdMessage.error(error.message);
-          } else {
-            throw error;
-          }
-          return;
-        }
+          if (shouldSend === false) return;
 
-        const isDraftUnchanged = () =>
-          sameChatAttachmentDraft(fileStore, useFileStore.getState(), draftKey) &&
-          getMarkdownContent() === message;
-        if (!isDraftUnchanged()) {
-          antdMessage.warning(t('attachments.draftChanged'));
-          return;
-        }
-
-        await sendMessage({
-          editorData: getEditorData(),
-          files: currentFileList,
-          message,
-          onSendReady: () => {
-            if (!isDraftUnchanged()) {
-              antdMessage.warning(t('attachments.draftChanged'));
-              return false;
+          try {
+            await checkDesktopProjectSend({
+              agentId: context.agentId,
+              groupId: context.groupId,
+              topicId: context.topicId,
+              isNewTopic: !context.topicId,
+              topicMetadata: context.topicId
+                ? topicSelectors.getTopicById(context.topicId)(useChatStore.getState())?.metadata
+                : undefined,
+            });
+          } catch (error) {
+            if (error instanceof ProjectDeviceMismatchError) {
+              antdMessage.error(t('workspaceRuntime.otherDeviceProject'));
+            } else if (error instanceof DesktopDeviceIdentityUnavailableError) {
+              antdMessage.error(error.message);
+            } else {
+              throw error;
             }
-            clearContent();
-            fileStore.clearChatUploadFileList({ preserveAttachments: true }, draftKey);
-            fileStore.clearChatContextSelections(draftKey);
-            return true;
-          },
-          pageSelections: toPageSelections(currentContextList),
-        });
+            return;
+          }
+
+          const attachmentsUnchanged = () =>
+            sameChatAttachmentDraft(fileStore, useFileStore.getState(), draftKey);
+          if (!attachmentsUnchanged()) {
+            antdMessage.warning(t('attachments.draftChanged'));
+            return;
+          }
+
+          await sendMessage({
+            editorData,
+            files: currentFileList,
+            message,
+            onSendReady: () => {
+              if (!attachmentsUnchanged()) {
+                antdMessage.warning(t('attachments.draftChanged'));
+                return false;
+              }
+              if (getMarkdownContent() === message) clearContent();
+              fileStore.clearChatUploadFileList({ preserveAttachments: true }, draftKey);
+              fileStore.clearChatContextSelections(draftKey);
+              releasePreflight();
+              return true;
+            },
+            pageSelections: toPageSelections(currentContextList),
+          });
+        } finally {
+          releasePreflight();
+        }
       },
       [context, draftKey, sendMessage, disableQueue, disableSend, isInputLoading, onBeforeSend, t],
     );

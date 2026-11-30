@@ -684,6 +684,7 @@
   "task.groupTasksTitleSimple": "{{agents}} 共 {{count}} 个任务",
   "task.instruction": "任务说明",
   "task.intermediateSteps": "{{count}} 个中间步骤",
+  "task.localApprovalInterrupted": "桌面会话已结束，请在群组里重新发起这个成员任务。",
   "task.metrics.duration": "（用时 {{duration}}）",
   "task.metrics.stepsShort": "步",
   "task.metrics.toolCallsShort": "次技能调用",
