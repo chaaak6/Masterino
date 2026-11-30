@@ -718,34 +718,38 @@ describe('prepareToolCallExecution', () => {
     },
   );
 
-  it('does not automatically write into a directory attached with read access', async () => {
-    const outside = path.join(homeDir, 'attachment');
-    await mkdir(outside);
-    const trace = { deviceId: 'device-1', operationId: 'op-auto', topicId: 'topic-1' };
+  it.each(['op-auto', 'previous-segment'])(
+    'requires a new write approval for a read-only directory (%s)',
+    async (operationId) => {
+      const outside = path.join(homeDir, 'attachment');
+      await mkdir(outside);
+      const trace = { deviceId: 'device-1', operationId: 'op-auto', topicId: 'topic-1' };
 
-    await expect(
-      prepareToolCallExecution({
-        apiName: 'writeFile',
-        args: { content: 'test', path: path.join(outside, 'new.txt') },
-        context: {
-          ...primaryContext(),
-          accessRoots: [
-            ...primaryContext().accessRoots!,
-            {
-              modes: ['read'],
-              operationId: trace.operationId,
-              rootPath: outside,
-              scope: 'operation',
-              source: 'direct-user-message',
-            },
-          ],
-          approvalMode: 'auto-run',
-        },
-        homeDir,
-        trace,
-      }),
-    ).rejects.toMatchObject({ code: 'INTERVENTION_REQUIRED' });
-  });
+      await expect(
+        prepareToolCallExecution({
+          apiName: 'writeFile',
+          args: { content: 'test', path: path.join(outside, 'new.txt') },
+          context: {
+            ...primaryContext(),
+            accessRoots: [
+              ...primaryContext().accessRoots!,
+              {
+                modes: ['read'],
+                operationId,
+                rootPath: outside,
+                scope: 'operation',
+                source: 'direct-user-message',
+                topicId: trace.topicId,
+              },
+            ],
+            approvalMode: 'auto-run',
+          },
+          homeDir,
+          trace,
+        }),
+      ).rejects.toMatchObject({ code: 'INTERVENTION_REQUIRED' });
+    },
+  );
 
   it('asks for consent on an out-of-scope manual write', async () => {
     const outside = path.join(homeDir, 'manual-write');

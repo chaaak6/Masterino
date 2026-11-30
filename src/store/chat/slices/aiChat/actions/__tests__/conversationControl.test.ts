@@ -248,13 +248,13 @@ describe('ConversationControl actions', () => {
 
   it('settles an orphaned local member approval after restart without running its tool', async () => {
     mockConstEnv.isDesktop = true;
-    const context: ConversationContext = {
+    const context = {
       agentId: 'member',
       groupId: 'group',
       scope: 'thread',
       threadId: 'local-thread',
       topicId: 'topic',
-    };
+    } satisfies ConversationContext;
     const task = createMockMessage({
       groupId: context.groupId,
       id: 'task-card',
@@ -262,7 +262,7 @@ describe('ConversationControl actions', () => {
       taskDetail: {
         clientMode: true,
         status: ThreadStatus.Processing,
-        threadId: context.threadId!,
+        threadId: context.threadId,
       },
       topicId: context.topicId,
     });
@@ -272,26 +272,29 @@ describe('ConversationControl actions', () => {
         apiName: 'writeFile',
         arguments: '{}',
         identifier: 'lobe-local-system',
-        intervention: { status: 'pending' },
         type: 'builtin',
       },
+      pluginIntervention: { status: 'pending' },
       role: 'tool',
     });
     useChatStore.setState({
       dbMessagesMap: {
-        [messageMapKey({ groupId: context.groupId, topicId: context.topicId })]: [task],
+        [messageMapKey({
+          agentId: 'supervisor',
+          groupId: context.groupId,
+          topicId: context.topicId,
+        })]: [task],
         [messageMapKey(context)]: [tool],
       },
     });
     const store = useChatStore.getState();
-    const save = vi
-      .spyOn(aiAgentService, 'updateClientTaskThreadStatus')
-      .mockResolvedValue({
-        status: ThreadStatus.Cancel,
-        success: true,
-        threadId: context.threadId!,
-      });
+    const save = vi.spyOn(aiAgentService, 'updateClientTaskThreadStatus').mockResolvedValue({
+      status: ThreadStatus.Cancel,
+      success: true,
+      threadId: context.threadId,
+    });
     vi.spyOn(store, 'optimisticUpdateMessagePlugin').mockResolvedValue(undefined);
+    vi.spyOn(store, 'optimisticUpdateMessageContent').mockResolvedValue(undefined);
     const execute = vi.spyOn(store, 'executeClientAgent');
     const gateway = vi.spyOn(store, 'executeGatewayAgent');
     const resolveRoute = vi

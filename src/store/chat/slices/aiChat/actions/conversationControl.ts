@@ -157,7 +157,8 @@ export class ConversationControlActionImpl {
       !isDesktop ||
       !groupId ||
       !threadId ||
-      toolMessage.plugin?.intervention?.status !== 'pending' ||
+      (toolMessage.pluginIntervention?.status ?? toolMessage.plugin?.intervention?.status) !==
+        'pending' ||
       state.pausedExecutionContextByMessage[toolMessage.id] ||
       getLocalTaskApproval(context)
     ) {

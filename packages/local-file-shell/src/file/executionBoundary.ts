@@ -378,6 +378,23 @@ const authorizePath = async ({
       }
     }
 
+    // A read-only path supplied in this topic remains a restriction when the
+    // next supervisor step gets a new operation ID. It can only request a new
+    // write decision, and never carries read or write authority across the ID.
+    if (
+      mode === 'write' &&
+      root.scope === 'operation' &&
+      root.source === 'direct-user-message' &&
+      !!root.operationId &&
+      !!root.topicId &&
+      root.topicId === trace.topicId &&
+      (!root.deviceId || root.deviceId === trace.deviceId) &&
+      root.modes.includes('read')
+    ) {
+      requiresAdditionalConsent = true;
+      continue;
+    }
+
     const verdict = verdictForRoot(root, trace, now);
     if (!verdict) {
       if (root.scope !== 'primary') rejectedScopedRoot = true;
@@ -417,6 +434,11 @@ const authorizePath = async ({
     if (mode === 'exec') {
       throw new ExecutionBoundaryError('SCOPE_DENIED', [deniedAudit(trace, mode, target)]);
     }
+    // A root that covers the path but has stale/incomplete tuple evidence is
+    // an authorization failure, not an invitation to mint a fresh consent.
+    if (rejectedScopedRoot) {
+      throw new ExecutionBoundaryError('SCOPE_DENIED', [deniedAudit(trace, mode, target)]);
+    }
     if (autoApprove && !requiresAdditionalConsent) {
       return {
         ...trace,
@@ -426,11 +448,6 @@ const authorizePath = async ({
         scopeVerdict: 'auto-run',
         source: 'auto-run',
       };
-    }
-    // A root that covers the path but has stale/incomplete tuple evidence is
-    // an authorization failure, not an invitation to mint a fresh consent.
-    if (rejectedScopedRoot) {
-      throw new ExecutionBoundaryError('SCOPE_DENIED', [deniedAudit(trace, mode, target)]);
     }
     throw new ExecutionBoundaryError('INTERVENTION_REQUIRED', [deniedAudit(trace, mode, target)]);
   }
