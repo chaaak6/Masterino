@@ -169,7 +169,7 @@ describe('call_tool executor', () => {
     expect(result.events).not.toContainEqual(
       expect.objectContaining({ type: 'human_approve_required' }),
     );
-      expect(mockStore.preservePausedExecutionContext).not.toHaveBeenCalled();
+    expect(mockStore.preservePausedExecutionContext).not.toHaveBeenCalled();
   });
 
   it('still parks a credential path card in auto-approve mode', async () => {
