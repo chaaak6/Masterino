@@ -18,6 +18,10 @@ import { BaseExecutor } from '@lobechat/types';
 
 import { gatewayConnectionService } from '@/services/electron/gatewayConnection';
 import { localFileService } from '@/services/electron/localFileService';
+import {
+  forgetLocalToolRecovery,
+  rememberLocalToolRecovery,
+} from '@/services/electron/localToolRecovery';
 
 import { LocalSystemIdentifier } from '../../types';
 import { isEscapingPathPattern, resolveArgsWithScope } from '../../utils/path';
@@ -243,6 +247,19 @@ class LocalSystemExecutor extends BaseExecutor<typeof LocalSystemApiEnum> {
         topicId,
       },
     };
+    const recoveryId = ['runCommand', 'writeFile', 'editFile'].includes(apiName)
+      ? ctx.executionAttemptId
+      : undefined;
+    if (recoveryId) {
+      ctx.signal?.throwIfAborted();
+      rememberLocalToolRecovery({
+        apiName,
+        messageId: ctx.messageId,
+        recoveryId,
+        trace: request.trace,
+      });
+    }
+    const executionRequest = recoveryId ? { ...request, recoveryId } : request;
     const output = [
       'inspectFile',
       'readPdfPages',
@@ -252,8 +269,13 @@ class LocalSystemExecutor extends BaseExecutor<typeof LocalSystemApiEnum> {
       'renderPresentationPreview',
       'validatePresentation',
     ].includes(apiName)
-      ? await gatewayConnectionService.executeLocalToolCall(request, { signal: ctx.signal })
-      : await gatewayConnectionService.executeLocalToolCall(request);
+      ? await gatewayConnectionService.executeLocalToolCall(executionRequest, {
+          signal: ctx.signal,
+        })
+      : await gatewayConnectionService.executeLocalToolCall(executionRequest);
+    if (recoveryId && output.content === 'INTERVENTION_REQUIRED') {
+      forgetLocalToolRecovery(ctx.messageId);
+    }
 
     return this.toResult(output);
   }
@@ -277,7 +299,7 @@ class LocalSystemExecutor extends BaseExecutor<typeof LocalSystemApiEnum> {
    * - always preserve `state` when the runtime produced one, regardless of
    *   `success`, so renderers can keep displaying partial outputs on failure.
    */
-  private toResult(output: {
+  toResult(output: {
     content: string;
     error?: any;
     state?: any;

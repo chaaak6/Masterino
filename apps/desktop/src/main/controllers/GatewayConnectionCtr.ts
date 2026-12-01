@@ -198,6 +198,10 @@ export default class GatewayConnectionCtr extends ControllerModule {
   >();
 
   private readonly pendingLocalToolCalls = new Map<string, Promise<BuiltinServerRuntimeOutput>>();
+  private readonly recoverableLocalToolCalls = new Map<
+    string,
+    { expiresAt: number; result: Promise<BuiltinServerRuntimeOutput> }
+  >();
   private readonly localOfficeReads = new Map<string, AbortController>();
 
   private localSystemRuntime: LocalSystemExecutionRuntime | null = null;
@@ -350,8 +354,9 @@ export default class GatewayConnectionCtr extends ControllerModule {
         success: false,
       };
     }
+    const unavailable = { content: 'LOCAL_TOOL_RECEIPT_UNAVAILABLE', success: false };
     if (!trace?.topicId || !trace.operationId || !trace.toolCallId) {
-      return this.executeLocalToolCallOnce(params);
+      return params.recoverOnly ? unavailable : this.executeLocalToolCallOnce(params);
     }
     const key = JSON.stringify([
       trace.deviceId,
@@ -359,6 +364,10 @@ export default class GatewayConnectionCtr extends ControllerModule {
       trace.operationId,
       trace.toolCallId,
     ]);
+    const recoveryKey = params.recoveryId ? JSON.stringify([key, params.recoveryId]) : undefined;
+    const recovery = recoveryKey && this.recoverableLocalToolCalls.get(recoveryKey);
+    if (recovery && recovery.expiresAt > Date.now()) return recovery.result;
+    if (params.recoverOnly) return unavailable;
     const pending = this.pendingLocalToolCalls.get(key);
     if (pending) return pending;
     // Local read cancellation does not apply to file publication or remote gateway calls.
@@ -378,12 +387,26 @@ export default class GatewayConnectionCtr extends ControllerModule {
       : undefined;
     const execution = this.executeLocalToolCallOnce(params, controller?.signal);
     this.pendingLocalToolCalls.set(key, execution);
+    const receipt = { expiresAt: Infinity, result: execution };
+    if (recoveryKey) {
+      // Keep an in-flight call reattachable. Retire the oldest completed receipts first.
+      for (const [id, entry] of this.recoverableLocalToolCalls) {
+        if (
+          entry.expiresAt <= Date.now() ||
+          (entry.expiresAt !== Infinity && this.recoverableLocalToolCalls.size >= 128)
+        ) {
+          this.recoverableLocalToolCalls.delete(id);
+        }
+      }
+      this.recoverableLocalToolCalls.set(recoveryKey, receipt);
+    }
     try {
       return await execution;
     } finally {
       if (timer) clearTimeout(timer);
       this.localOfficeReads.delete(key);
       this.pendingLocalToolCalls.delete(key);
+      receipt.expiresAt = Date.now() + 30 * 60_000;
     }
   }
 

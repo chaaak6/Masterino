@@ -457,6 +457,9 @@ export interface BuiltinToolContext {
    */
   documentId?: string | null;
 
+  /** Stable attempt ID used to recover desktop tool results after a page reload. */
+  executionAttemptId?: string;
+
   /**
    * Immutable workspace and execution plan captured for the root agent run.
    * Desktop executors project this into the main-process IPC boundary.

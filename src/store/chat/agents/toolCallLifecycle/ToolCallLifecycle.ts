@@ -1,6 +1,8 @@
 import type { BuiltinToolResult, ChatToolPayload, ConversationContext } from '@lobechat/types';
 import { nanoid } from 'nanoid';
 
+import { forgetLocalToolRecovery } from '@/services/electron/localToolRecovery';
+
 export type ToolCallOperationStatus =
   | 'pending'
   | 'running'
@@ -542,6 +544,7 @@ export class ToolCallLifecycle {
         command.signal?.aborted ||
         (error instanceof Error && error.name === 'AbortError') ||
         ownedOperationIds.some((operationId) => operations.get(operationId)?.signal.aborted);
+      if (cancelled) forgetLocalToolRecovery(command.message.messageId);
       for (const operationId of ownedOperationIds.toReversed()) {
         if (operations.get(operationId)?.status === 'running') {
           if (cancelled) {

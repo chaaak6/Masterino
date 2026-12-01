@@ -266,6 +266,7 @@ export class PluginTypesActionImpl {
         .invokeBuiltinTool(payload.identifier, payload.apiName, params, {
           agentId,
           documentId,
+          executionAttemptId: operation?.metadata?.executionAttemptId,
           executionContext,
           groupId,
           groupOrchestration,

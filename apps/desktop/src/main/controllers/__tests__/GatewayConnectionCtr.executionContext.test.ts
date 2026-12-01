@@ -498,6 +498,35 @@ describe('GatewayConnectionCtr execution context boundary', () => {
     }
   });
 
+  it('reattaches to an in-flight renderer command and then replays its result without executing again', async () => {
+    const controller = makeController();
+    const request = {
+      apiName: 'runCommand',
+      args: { command: 'printf recovered' },
+      executionContext: context(),
+      trace: {
+        deviceId: 'device-1',
+        operationId: 'op',
+        toolCallId: 'call',
+        topicId: 'topic-reload',
+      },
+      recoveryId: 'attempt-reload',
+    };
+    const first = controller.executeLocalToolCall(request);
+    const readReceipt = { ...request, args: {}, recoverOnly: true } as const;
+    const resumed = await controller.executeLocalToolCall(readReceipt);
+    expect(resumed).toEqual(await first);
+    expect(await controller.executeLocalToolCall(readReceipt)).toEqual(resumed);
+    expect(handleRunCommand).toHaveBeenCalledTimes(1);
+
+    const missing = await controller.executeLocalToolCall({
+      ...readReceipt,
+      recoveryId: 'missing',
+    });
+    expect(missing).toMatchObject({ content: 'LOCAL_TOOL_RECEIPT_UNAVAILABLE', success: false });
+    expect(handleRunCommand).toHaveBeenCalledTimes(1);
+  });
+
   it('executes a standalone renderer tool call through the main-process boundary', async () => {
     const file = path.join(workspace, 'safe.txt');
     await writeFile(file, 'safe');
