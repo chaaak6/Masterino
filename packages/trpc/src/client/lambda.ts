@@ -111,13 +111,26 @@ const linkOptions = {
       !response.ok &&
       procedures?.some((procedure) =>
         ['message.ensureToolMessage', 'message.commitToolResult'].includes(procedure),
-      ) &&
-      /^text\/(?:html|plain)(?:;|$)/i.test(response.headers.get('content-type') ?? '')
+      )
     ) {
-      // tRPC loses the original response metadata if response.json() rejects.
-      throw Object.assign(new Error(`Tool lifecycle request returned HTTP ${response.status}`), {
-        toolLifecycleHttpStatus: response.status,
-      });
+      // Keep typed tRPC errors intact. If decoding fails, the HTTP link cannot
+      // attach response metadata to the client error, so carry the status on the cause.
+      const readJson = response.json.bind(response);
+      response.json = async () => {
+        try {
+          return await readJson();
+        } catch (error) {
+          if (init?.signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
+            throw error;
+          }
+          throw Object.assign(
+            new Error(`Tool lifecycle request returned HTTP ${response.status}`),
+            {
+              toolLifecycleHttpStatus: response.status,
+            },
+          );
+        }
+      };
     }
     return response;
   },

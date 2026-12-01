@@ -54,7 +54,7 @@ const ContentBlock = memo<ContentBlockProps>(
       const keepToolMessage =
         error.body?.toolExecution === 'completed' || error.body?.toolExecution === 'unknown';
       const regenerate = keepToolMessage ? undefined : handleRegenerate;
-      return (
+      const errorCard = (
         <ErrorContent
           id={id}
           customErrorRender={(alertError) => (
@@ -66,6 +66,17 @@ const ContentBlock = memo<ContentBlockProps>(
           onRegenerate={regenerate}
         />
       );
+      if (keepToolMessage && hasTools) {
+        return (
+          <Flexbox gap={8} id={domId ?? id}>
+            <SafeBoundary variant="alert">
+              <Tools disableEditing={disableEditing} messageId={id} />
+            </SafeBoundary>
+            {errorCard}
+          </Flexbox>
+        );
+      }
+      return errorCard;
     }
 
     return (

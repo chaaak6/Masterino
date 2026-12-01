@@ -9,6 +9,7 @@ import type {
 import { shouldPauseForPathConsent } from '@/helpers/executionContext/credentialPath';
 import { getRuntimePathConsentRequest } from '@/helpers/executionContext/pathConsent';
 import { truncateToolResult } from '@/server/utils/truncateToolResult';
+import { forgetLocalToolRecovery } from '@/services/electron/localToolRecovery';
 import { messageService } from '@/services/message';
 import { archiveToolResultViaServer } from '@/services/toolResultArchive';
 import { type ChatStore } from '@/store/chat/store';
@@ -177,10 +178,11 @@ export const createChatStoreToolCallMessageAdapter = ({
             pluginError: null,
             pluginState: result.state,
           },
-          { operationId },
+          { operationId, requireAcknowledgement: true },
         );
+        forgetLocalToolRecovery(messageId, executionAttemptId);
         throwIfAborted(signal);
-        return;
+        return 'awaiting-intervention';
       }
       let committedResult = committedResults.get(executionAttemptId);
       if (!committedResult) {
@@ -208,20 +210,6 @@ export const createChatStoreToolCallMessageAdapter = ({
       }
 
       throwIfAborted(signal);
-      const acknowledgement = await messageService.commitToolResult(
-        {
-          executionAttemptId,
-          id: messageId,
-          result: committedResult,
-        },
-        { signal },
-      );
-      throwIfAborted(signal);
-      if (acknowledgement.id !== messageId) {
-        throw new Error(`Committed tool message ${acknowledgement.id} did not match ${messageId}`);
-      }
-
-      throwIfAborted(signal);
       if (!projectedExecutions.has(executionAttemptId)) {
         get().internal_dispatchMessage(
           {
@@ -231,7 +219,7 @@ export const createChatStoreToolCallMessageAdapter = ({
               content: committedResult.content,
               metadata: committedResult.metadata,
               pluginState: committedResult.state,
-              toolResultAcknowledged: true,
+              toolResultAcknowledged: false,
             },
           },
           { operationId },
@@ -251,6 +239,19 @@ export const createChatStoreToolCallMessageAdapter = ({
         throwIfAborted(signal);
         projectedExecutions.add(executionAttemptId);
       }
+      throwIfAborted(signal);
+      const acknowledgement = await messageService.commitToolResult(
+        { executionAttemptId, id: messageId, result: committedResult },
+        { signal },
+      );
+      throwIfAborted(signal);
+      if (acknowledgement.id !== messageId) {
+        throw new Error(`Committed tool message ${acknowledgement.id} did not match ${messageId}`);
+      }
+      get().internal_dispatchMessage(
+        { id: messageId, type: 'updateMessage', value: { toolResultAcknowledged: true } },
+        { operationId },
+      );
     },
   };
 };

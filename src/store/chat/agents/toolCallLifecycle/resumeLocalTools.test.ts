@@ -2,7 +2,11 @@ import type { ChatPluginPayload, UIChatMessage } from '@lobechat/types';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { gatewayConnectionService } from '@/services/electron/gatewayConnection';
-import { rememberLocalToolRecovery } from '@/services/electron/localToolRecovery';
+import {
+  markLocalToolRecoveryCancelled,
+  readLocalToolRecoveryTickets,
+  rememberLocalToolRecovery,
+} from '@/services/electron/localToolRecovery';
 import { messageService } from '@/services/message';
 import type { ChatStore } from '@/store/chat/store';
 
@@ -51,6 +55,7 @@ const trace = {
 const createStore = () =>
   ({
     completeOperation: vi.fn(),
+    dbMessagesMap: {},
     executeClientAgent: vi.fn(),
     failOperation: vi.fn(),
     internal_dispatchMessage: vi.fn(),
@@ -125,6 +130,64 @@ it('does not start an old model step when a user has already sent a newer messag
   expect(store.executeClientAgent).not.toHaveBeenCalled();
 });
 
+it('checks for a newer turn again after receiving the native result', async () => {
+  vi.spyOn(gatewayConnectionService, 'executeLocalToolCall').mockResolvedValue({
+    content: 'local output',
+    success: true,
+  });
+  vi.spyOn(messageService, 'getMessages').mockResolvedValue([
+    assistant,
+    tool,
+    { content: 'next question', createdAt: 1, id: 'next', role: 'user', updatedAt: 1 },
+  ]);
+  const store = createStore();
+  rememberTicket();
+
+  await resumeLocalTools(() => store, context, [assistant, tool]);
+
+  expect(commitResult).toHaveBeenCalledOnce();
+  expect(store.executeClientAgent).not.toHaveBeenCalled();
+});
+
+it('saves a stopped execution without restarting the stopped assistant turn', async () => {
+  vi.spyOn(gatewayConnectionService, 'executeLocalToolCall').mockResolvedValue({
+    content: 'existing output',
+    success: true,
+  });
+  vi.spyOn(messageService, 'getMessages').mockResolvedValue([assistant, tool]);
+  const store = createStore();
+  rememberTicket();
+  markLocalToolRecoveryCancelled(tool.id, 'attempt-qa');
+
+  await resumeLocalTools(() => store, context, [assistant, tool]);
+
+  expect(commitResult).toHaveBeenCalledOnce();
+  expect(store.executeClientAgent).not.toHaveBeenCalled();
+  expect(readLocalToolRecoveryTickets()).toHaveLength(0);
+});
+
+it('writes the recovered approval state before forgetting the tool receipt', async () => {
+  vi.spyOn(gatewayConnectionService, 'executeLocalToolCall').mockResolvedValue({
+    content: 'INTERVENTION_REQUIRED',
+    success: false,
+  });
+  commitResult.mockImplementationOnce(async () => {
+    expect(readLocalToolRecoveryTickets()).toHaveLength(1);
+    return 'awaiting-intervention';
+  });
+  const store = createStore();
+  rememberTicket();
+
+  await resumeLocalTools(() => store, context, [assistant, tool]);
+
+  expect(commitResult).toHaveBeenCalledWith(
+    expect.objectContaining({
+      result: expect.objectContaining({ content: 'INTERVENTION_REQUIRED' }),
+    }),
+  );
+  expect(store.executeClientAgent).not.toHaveBeenCalled();
+});
+
 it('continues with an already saved result without sending the command or result again', async () => {
   const native = vi.spyOn(gatewayConnectionService, 'executeLocalToolCall');
   const store = createStore();
@@ -156,21 +219,25 @@ it('ends the run and preserves saved messages when the native process lost its r
     content: 'LOCAL_TOOL_RECEIPT_UNAVAILABLE',
     success: false,
   });
-  vi.spyOn(messageService, 'updateMessageError').mockImplementation(async () => {
-    throw new Error('offline');
-  });
+  const saveError = vi
+    .spyOn(messageService, 'updateMessageError')
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce({ success: true });
   const store = createStore();
   rememberTicket();
 
   await resumeLocalTools(() => store, context, [assistant, tool]);
+  expect(readLocalToolRecoveryTickets()).toHaveLength(1);
   await resumeLocalTools(() => store, context, [assistant, tool]);
+  expect(readLocalToolRecoveryTickets()).toHaveLength(0);
 
-  expect(native).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ recoverOnly: true }));
+  expect(native).toHaveBeenCalledTimes(2);
+  expect(saveError).toHaveBeenCalledTimes(2);
   expect(store.internal_dispatchMessage).toHaveBeenCalledWith(
     expect.objectContaining({ id: assistant.id, type: 'updateMessage' }),
     { operationId: 'sync-qa' },
   );
-  expect(store.failOperation).toHaveBeenCalledOnce();
+  expect(store.failOperation).toHaveBeenCalledTimes(2);
   expect(commitResult).not.toHaveBeenCalled();
   expect(store.executeClientAgent).not.toHaveBeenCalled();
 });

@@ -162,9 +162,19 @@ describe('AssistantGroup ContentBlock', () => {
           content=""
           error={{ body: { toolExecution }, message: 'Result sync failed', type: 500 }}
           id="block-1"
+          tools={[
+            {
+              apiName: 'runCommand',
+              arguments: '{}',
+              id: 'call-1',
+              identifier: 'lobe-local-system',
+              type: 'builtin',
+            },
+          ]}
         />,
       );
       expect(screen.getByText('Result sync failed')).toBeInTheDocument();
+      expect(screen.getByText('tools')).toBeInTheDocument();
       expect(screen.queryByRole('button', { name: 'Regenerate message' })).not.toBeInTheDocument();
     },
   );

@@ -19,8 +19,11 @@ export const isRetryableToolCallTransportError = (error: unknown): boolean => {
   if (name === 'AbortError') return false;
 
   const cause = valueAt(error, 'cause');
+  if (valueAt(cause, 'name') === 'AbortError') return false;
   const status =
-    valueAt(valueAt(error, 'data'), 'httpStatus') ?? valueAt(cause, 'toolLifecycleHttpStatus');
+    valueAt(valueAt(error, 'data'), 'httpStatus') ??
+    valueAt(cause, 'toolLifecycleHttpStatus') ??
+    valueAt(valueAt(valueAt(error, 'meta'), 'response'), 'status');
   if (typeof status === 'number') return RETRYABLE_HTTP_STATUSES.has(status);
 
   const directCode = valueAt(error, 'code');

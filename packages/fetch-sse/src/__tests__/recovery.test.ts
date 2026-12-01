@@ -472,6 +472,87 @@ describe('Given a model stream interrupted before completion', () => {
     },
   );
 
+  it.each(['', ' \n '])(
+    'keeps partial text when the replacement ends with no usable text (%j)',
+    async (text) => {
+      const error = vi.fn();
+      const finish = vi.fn();
+      const reset = vi.fn();
+      const recovered = vi.fn();
+      const replacement = text
+        ? stream(text)
+        : new Response('event: stop\ndata: "stop"\n\n', {
+            headers: { 'Content-Type': 'text/event-stream' },
+          });
+      const fetcher = vi
+        .fn()
+        .mockResolvedValueOnce(stream('first partial', false))
+        .mockResolvedValueOnce(replacement);
+
+      await fetchSSE('/test', {
+        fetcher,
+        onErrorHandle: error,
+        onFinish: finish,
+        recovery: {
+          delayMs: 0,
+          onAttemptReset: reset,
+          onRecovered: recovered,
+          retryPartialText: true,
+        },
+        requireTerminalEvent: true,
+      });
+
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(reset).not.toHaveBeenCalled();
+      expect(recovered).not.toHaveBeenCalled();
+      expect(error).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          body: expect.objectContaining({ reason: 'unexpected_end' }),
+        }),
+      );
+      expect(finish).toHaveBeenCalledExactlyOnceWith(
+        'first partial',
+        expect.objectContaining({ type: 'error' }),
+      );
+    },
+  );
+
+  it('retains partial text and reports the terminal failure of the replacement request', async () => {
+    const error = vi.fn();
+    const finish = vi.fn();
+    const reset = vi.fn();
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(stream('first partial', false))
+      .mockResolvedValueOnce(
+        new Response(
+          'event: error\ndata: {"message":"Quota exhausted","type":"QuotaLimitReached"}\n\n',
+          {
+            headers: { 'Content-Type': 'text/event-stream' },
+          },
+        ),
+      );
+
+    await fetchSSE('/test', {
+      fetcher,
+      onErrorHandle: error,
+      onFinish: finish,
+      recovery: { delayMs: 0, onAttemptReset: reset, retryPartialText: true },
+      requireTerminalEvent: true,
+    });
+
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(reset).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalledExactlyOnceWith({
+      message: 'Quota exhausted',
+      type: 'QuotaLimitReached',
+    });
+    expect(finish).toHaveBeenCalledExactlyOnceWith(
+      'first partial',
+      expect.objectContaining({ type: 'error' }),
+    );
+  });
+
   it('Then an unexpected EOF is an error, not successful completion', async () => {
     const finish = vi.fn();
     const error = vi.fn();

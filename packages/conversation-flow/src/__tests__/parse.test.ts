@@ -62,6 +62,47 @@ describe('parse', () => {
       expect(serializeParseResult(result)).toEqual(outputs.assistantChainWithFollowup);
     });
 
+    it('keeps a persisted tool failure terminal even without a result receipt', () => {
+      const messages = inputs.assistantGroup.assistantWithTools.map((message) =>
+        message.role === 'tool'
+          ? {
+              ...message,
+              content: '',
+              metadata: { toolLifecycle: { intentFingerprint: 'intent' } },
+              pluginError: { message: 'execution failed', type: 'PluginServerError' },
+            }
+          : message,
+      );
+      const group = parse(messages).flatList.find((message) => message.role === 'assistantGroup');
+      const tool = group?.children?.find((child) => child.tools?.length)?.tools?.[0];
+      expect(tool?.resultPending).toBeUndefined();
+      expect(tool?.result?.error).toMatchObject({ message: 'execution failed' });
+    });
+
+    it.each([false, true])(
+      'clears a stale sync error only after the tool round resumes (%s)',
+      (resumed) => {
+        const syncError = {
+          body: { code: 'RESULT_SYNC_FAILED' },
+          message: 'previous sync failure',
+          type: 'AgentRuntimeError' as const,
+        };
+        const messages = inputs.assistantGroup.assistantWithTools
+          .filter((message) => resumed || Number(message.id.slice(4)) <= 104)
+          .map((message) => {
+            if (message.id === 'msg-102') return { ...message, error: syncError };
+            if (message.id === 'msg-103' || message.id === 'msg-104') {
+              return { ...message, metadata: { toolLifecycle: { resultFingerprint: 'result' } } };
+            }
+            return message;
+          });
+        const group = parse(messages).flatList.find((message) => message.role === 'assistantGroup');
+        const toolBlock = group?.children?.find((child) => child.id === 'msg-102');
+        expect(toolBlock?.tools).toHaveLength(2);
+        expect(toolBlock?.error).toEqual(resumed ? undefined : syncError);
+      },
+    );
+
     it('should keep assistant tool results scoped when tool call IDs repeat', () => {
       const result = parse([
         {

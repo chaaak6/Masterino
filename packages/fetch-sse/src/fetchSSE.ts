@@ -683,7 +683,7 @@ export const fetchSSE = async (url: string, options: RequestInit & FetchSSEOptio
       },
     });
     if (interruptedText) {
-      if (!options.signal?.aborted && !error && finish?.[1].type === 'done') {
+      if (!options.signal?.aborted && !error && finish?.[1].type === 'done' && finish[0].trim()) {
         await options.recovery?.onAttemptReset?.();
         if (!options.signal?.aborted) {
           options.recovery?.onRecovered?.();
@@ -698,7 +698,7 @@ export const fetchSSE = async (url: string, options: RequestInit & FetchSSEOptio
           type: 'abort',
         });
       } else {
-        await options.onErrorHandle?.(interruptedText.error);
+        await options.onErrorHandle?.(error ?? interruptedText.error);
         await options.onFinish?.(...interruptedText.finish);
       }
       return interruptedText.response;

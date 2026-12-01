@@ -18,10 +18,7 @@ import { BaseExecutor } from '@lobechat/types';
 
 import { gatewayConnectionService } from '@/services/electron/gatewayConnection';
 import { localFileService } from '@/services/electron/localFileService';
-import {
-  forgetLocalToolRecovery,
-  rememberLocalToolRecovery,
-} from '@/services/electron/localToolRecovery';
+import { rememberLocalToolRecovery } from '@/services/electron/localToolRecovery';
 
 import { LocalSystemIdentifier } from '../../types';
 import { isEscapingPathPattern, resolveArgsWithScope } from '../../utils/path';
@@ -254,6 +251,7 @@ class LocalSystemExecutor extends BaseExecutor<typeof LocalSystemApiEnum> {
       ctx.signal?.throwIfAborted();
       rememberLocalToolRecovery({
         apiName,
+        approvalMode: executionContext.approvalMode,
         messageId: ctx.messageId,
         recoveryId,
         trace: request.trace,
@@ -273,10 +271,6 @@ class LocalSystemExecutor extends BaseExecutor<typeof LocalSystemApiEnum> {
           signal: ctx.signal,
         })
       : await gatewayConnectionService.executeLocalToolCall(executionRequest);
-    if (recoveryId && output.content === 'INTERVENTION_REQUIRED') {
-      forgetLocalToolRecovery(ctx.messageId);
-    }
-
     return this.toResult(output);
   }
 

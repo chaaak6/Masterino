@@ -527,6 +527,108 @@ describe('GatewayConnectionCtr execution context boundary', () => {
     expect(handleRunCommand).toHaveBeenCalledTimes(1);
   });
 
+  it('reports an unavailable receipt if the native dispatch rejects, including during reattachment', async () => {
+    const controller = makeController();
+    const error = new Error('workspace could not be prepared');
+    const prepareScratch = vi.spyOn(controller as any, 'executeDeviceRpc').mockRejectedValue(error);
+    const request = {
+      apiName: 'runCommand',
+      args: { command: 'pwd' },
+      executionContext: { accessRoots: [] },
+      recoveryId: 'attempt-rejected',
+      trace: {
+        deviceId: 'device-1',
+        operationId: 'op',
+        toolCallId: 'call',
+        topicId: 'topic-rejected',
+      },
+    };
+    const readReceipt = { ...request, args: {}, recoverOnly: true } as const;
+    const unavailable = { content: 'LOCAL_TOOL_RECEIPT_UNAVAILABLE', success: false };
+
+    const original = expect(controller.executeLocalToolCall(request)).rejects.toBe(error);
+    const reattach = expect(controller.executeLocalToolCall(readReceipt)).resolves.toEqual(
+      unavailable,
+    );
+    await Promise.all([original, reattach]);
+    await expect(controller.executeLocalToolCall(readReceipt)).resolves.toEqual(unavailable);
+    expect(prepareScratch).toHaveBeenCalledTimes(1);
+    expect(handleRunCommand).not.toHaveBeenCalled();
+  });
+
+  it('keeps unexpired receipts available under execution load in other topics', async () => {
+    const controller = makeController();
+    const request = {
+      apiName: 'runCommand',
+      args: { command: 'pwd' },
+      executionContext: context(),
+      recoveryId: 'attempt-pressure',
+      trace: {
+        deviceId: 'device-1',
+        operationId: 'op',
+        toolCallId: 'call',
+        topicId: 'topic-reload',
+      },
+    };
+    const readReceipt = { ...request, args: {}, recoverOnly: true } as const;
+    const result = await controller.executeLocalToolCall(request);
+
+    for (let index = 0; index < 128; index++) {
+      await controller.executeLocalToolCall({
+        ...request,
+        trace: { ...request.trace, topicId: `other-topic-${index}` },
+      });
+    }
+    expect(await controller.executeLocalToolCall(readReceipt)).toEqual(result);
+    expect(handleRunCommand).toHaveBeenCalledTimes(129);
+  });
+
+  it('starts the receipt expiry window after a long-running native command finishes', async () => {
+    const controller = makeController();
+    const request = {
+      apiName: 'runCommand',
+      args: { command: 'pwd' },
+      executionContext: context(),
+      recoveryId: 'attempt-long-run',
+      trace: {
+        deviceId: 'device-1',
+        operationId: 'op',
+        toolCallId: 'call',
+        topicId: 'topic-reload',
+      },
+    };
+    const readReceipt = { ...request, args: {}, recoverOnly: true } as const;
+    let finish!: (result: Awaited<ReturnType<typeof handleRunCommand>>) => void;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    handleRunCommand.mockImplementationOnce(() => {
+      markStarted();
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    });
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    const original = controller.executeLocalToolCall(request);
+    await started;
+    clock.mockReturnValue(start + 60 * 60_000);
+
+    const resumed = controller.executeLocalToolCall(readReceipt);
+    finish({ success: true, stdout: 'ok' });
+    expect(await resumed).toEqual(await original);
+    clock.mockReturnValue(start + 89 * 60_000);
+    expect(await controller.executeLocalToolCall(readReceipt)).toEqual(await original);
+
+    clock.mockReturnValue(start + 90 * 60_000);
+    expect(await controller.executeLocalToolCall(readReceipt)).toEqual({
+      content: 'LOCAL_TOOL_RECEIPT_UNAVAILABLE',
+      success: false,
+    });
+    expect(handleRunCommand).toHaveBeenCalledTimes(1);
+  });
+
   it('executes a standalone renderer tool call through the main-process boundary', async () => {
     const file = path.join(workspace, 'safe.txt');
     await writeFile(file, 'safe');

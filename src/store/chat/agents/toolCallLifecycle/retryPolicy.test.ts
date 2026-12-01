@@ -6,22 +6,68 @@ import { isRetryableToolCallTransportError } from './retryPolicy';
 
 vi.mock('@/services/_auth', () => ({ createHeaderWithAuth: async () => ({}) }));
 
-it.each([502, 503, 504])('retries a gateway HTTP %s with a non-JSON response', async (status) => {
+const commitResult = () =>
+  lambdaClient.message.commitToolResult.mutate({
+    executionAttemptId: 'attempt',
+    id: 'tool-message',
+    result: { success: true },
+  });
+
+it.each([
+  [502, '<html>gateway failure</html>', 'text/html'],
+  [503, '{"message":"Unavailable"}', 'application/json'],
+  [504, null, undefined],
+  [502, '{broken JSON', 'application/json'],
+])('retries a gateway HTTP %s with an unstructured response', async (status, body, contentType) => {
   const fetchSpy = vi.spyOn(window, 'fetch').mockResolvedValue(
-    new Response('<html>gateway failure</html>', {
-      headers: { 'Content-Type': 'text/html' },
+    new Response(body, {
+      headers: contentType ? { 'Content-Type': contentType } : undefined,
       status,
     }),
   );
-  const error = await lambdaClient.message.commitToolResult
-    .mutate({
-      executionAttemptId: 'attempt',
-      id: 'tool-message',
-      result: { success: true },
-    })
-    .catch((error: unknown) => error);
-  fetchSpy.mockRestore();
-  expect(isRetryableToolCallTransportError(error)).toBe(true);
+  try {
+    const error = await commitResult().catch((error: unknown) => error);
+    expect(isRetryableToolCallTransportError(error)).toBe(true);
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});
+
+it.each([
+  [409, 'CONFLICT', -32009, false],
+  [503, 'SERVICE_UNAVAILABLE', -32603, true],
+])('preserves a typed tRPC HTTP %s error', async (status, code, number, retryable) => {
+  const fetchSpy = vi.spyOn(window, 'fetch').mockResolvedValue(
+    Response.json(
+      [
+        {
+          error: {
+            json: { code: number, data: { code, httpStatus: status }, message: 'Typed error' },
+          },
+        },
+      ],
+      { status },
+    ),
+  );
+  try {
+    const error = await commitResult().catch((error: unknown) => error);
+    expect(error).toMatchObject({ data: { code, httpStatus: status }, message: 'Typed error' });
+    expect(isRetryableToolCallTransportError(error)).toBe(retryable);
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});
+
+it('preserves a successful typed tool result acknowledgement', async () => {
+  const acknowledgement = { disposition: 'committed', id: 'tool-message' };
+  const fetchSpy = vi
+    .spyOn(window, 'fetch')
+    .mockResolvedValue(Response.json([{ result: { data: { json: acknowledgement } } }]));
+  try {
+    await expect(commitResult()).resolves.toEqual(acknowledgement);
+  } finally {
+    fetchSpy.mockRestore();
+  }
 });
 
 describe('isRetryableToolCallTransportError', () => {
@@ -42,6 +88,12 @@ describe('isRetryableToolCallTransportError', () => {
       isRetryableToolCallTransportError(
         Object.assign(new Error('cancelled'), { name: 'AbortError' }),
       ),
+    ).toBe(false);
+    expect(
+      isRetryableToolCallTransportError({
+        cause: new DOMException('cancelled', 'AbortError'),
+        meta: { response: { status: 503 } },
+      }),
     ).toBe(false);
   });
 });

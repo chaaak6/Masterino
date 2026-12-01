@@ -1,7 +1,7 @@
 import type { BuiltinToolResult, ChatToolPayload, ConversationContext } from '@lobechat/types';
 import { nanoid } from 'nanoid';
 
-import { forgetLocalToolRecovery } from '@/services/electron/localToolRecovery';
+import { markLocalToolRecoveryCancelled } from '@/services/electron/localToolRecovery';
 
 export type ToolCallOperationStatus =
   | 'pending'
@@ -92,7 +92,7 @@ export interface ToolCallLifecycleDependencies {
       result: BuiltinToolResult;
       signal: AbortSignal;
       toolCall: ChatToolPayload;
-    }) => Promise<void>;
+    }) => Promise<void | 'awaiting-intervention'>;
     ensurePrepared: (input: {
       context: ToolCallCommand['context'];
       messageId: string;
@@ -387,6 +387,7 @@ export class ToolCallLifecycle {
     let ownsRunReservation = false;
     let executionTask: Promise<BuiltinToolResult> | undefined;
     let executionTaskSettled = true;
+    let executionAttemptId: string | undefined;
 
     try {
       if (activeToolMessageRuns.has(runKey)) {
@@ -443,12 +444,13 @@ export class ToolCallLifecycle {
       operations.complete(prepareOperation.id);
 
       throwIfAborted(...externalSignals, toolOperation.signal);
-      const executionAttemptId = ids?.createExecutionAttemptId() ?? `tool_execution_${nanoid()}`;
+      const attemptId = ids?.createExecutionAttemptId() ?? `tool_execution_${nanoid()}`;
+      executionAttemptId = attemptId;
       const executeOperation = startOwnedOperation(
         'executeToolCall',
         toolOperation.id,
         {
-          executionAttemptId,
+          executionAttemptId: attemptId,
           toolCallId: command.toolCall.id,
         },
         { ...command.context, messageId },
@@ -462,7 +464,7 @@ export class ToolCallLifecycle {
             executionTaskSettled = false;
             executionTask = Promise.resolve().then(() =>
               executor.execute({
-                executionAttemptId,
+                executionAttemptId: attemptId,
                 messageId,
                 operationId: executeOperation.id,
                 signal: executeOperation.signal,
@@ -506,14 +508,14 @@ export class ToolCallLifecycle {
         'syncToolResult',
         toolOperation.id,
         {
-          executionAttemptId,
+          executionAttemptId: attemptId,
           toolCallId: command.toolCall.id,
         },
         { ...command.context, messageId },
       );
       const commitResult = (signal: AbortSignal) =>
         messages.commitResult({
-          executionAttemptId,
+          executionAttemptId: attemptId,
           messageId,
           operationId: syncOperation.id,
           result,
@@ -538,13 +540,15 @@ export class ToolCallLifecycle {
         operations.fail(toolOperation.id, createToolExecutionError(result.error));
       }
 
-      return { executionAttemptId, executionTimeMs, messageId, result };
+      return { executionAttemptId: attemptId, executionTimeMs, messageId, result };
     } catch (error) {
       const cancelled =
         command.signal?.aborted ||
         (error instanceof Error && error.name === 'AbortError') ||
         ownedOperationIds.some((operationId) => operations.get(operationId)?.signal.aborted);
-      if (cancelled) forgetLocalToolRecovery(command.message.messageId);
+      if (cancelled && executionAttemptId) {
+        markLocalToolRecoveryCancelled(command.message.messageId, executionAttemptId);
+      }
       for (const operationId of ownedOperationIds.toReversed()) {
         if (operations.get(operationId)?.status === 'running') {
           if (cancelled) {

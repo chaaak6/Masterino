@@ -181,6 +181,7 @@ describe('WorkflowCollapse', () => {
     rerender(<WorkflowCollapse assistantMessageId="msg-1" blocks={[...blocks]} />);
     expect(screen.getByText('Interrupted')).toBeInTheDocument();
     expect(screen.queryByText('loading')).not.toBeInTheDocument();
+    expect(getExpandedKeys()).toBe('[]');
   });
 
   it("respects defaultWorkflowExpandLevel='collapsed' while streaming", () => {

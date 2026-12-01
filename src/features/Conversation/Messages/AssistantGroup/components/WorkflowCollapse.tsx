@@ -28,6 +28,7 @@ import {
   getWorkflowCompletionStatus,
   getWorkflowStreamingHeadlineState,
   getWorkflowSummaryText,
+  isToolAwaitingIntervention,
   shapeProseForWorkflowHeadline,
 } from '../toolDisplayNames';
 import type { RenderableAssistantContentBlock } from './types';
@@ -77,7 +78,7 @@ const collectTools = (blocks: RenderableAssistantContentBlock[]): ChatToolPayloa
 };
 
 const hasPendingIntervention = (tools: ChatToolPayloadWithResult[]) => {
-  return tools.some((tool) => tool.intervention?.status === 'pending');
+  return tools.some(isToolAwaitingIntervention);
 };
 
 const useDebouncedHeadline = (raw: string, allComplete: boolean, immediate = false) => {
@@ -170,7 +171,16 @@ const WorkflowCollapse = memo<WorkflowCollapseProps>(
       return ops.reduce((min, op) => Math.min(min, op.metadata.startTime), Infinity);
     });
 
-    const allComplete = toolsPhaseComplete && (workflowChromeComplete || !isGenerating);
+    const allComplete =
+      !pendingInterventionPresent &&
+      toolsPhaseComplete &&
+      (workflowChromeComplete || !isGenerating);
+    const resultSyncInterrupted =
+      !isGenerating &&
+      !isSyncingToolResult &&
+      !pendingInterventionPresent &&
+      allTools.some((tool) => tool.resultPending);
+    const settled = allComplete || resultSyncInterrupted;
     const summaryText = useMemo(() => getWorkflowSummaryText(blocks), [blocks]);
     const completionStatus = useMemo(() => getWorkflowCompletionStatus(allTools), [allTools]);
 
@@ -194,32 +204,27 @@ const WorkflowCollapse = memo<WorkflowCollapseProps>(
       streamingDefault === 'full' || completionDefault === 'full' ? 'full' : 'semi';
 
     const [expandLevel, setExpandLevel] = useState<WorkflowExpandLevel>(() =>
-      allComplete ? completionInitialLevel : streamingInitialLevel,
+      settled ? completionInitialLevel : streamingInitialLevel,
     );
     const userOpenedRef = useRef(false);
-    const prevCompleteRef = useRef(allComplete);
+    const prevCompleteRef = useRef(settled);
 
     useEffect(() => {
       const wasComplete = prevCompleteRef.current;
-      prevCompleteRef.current = allComplete;
+      prevCompleteRef.current = settled;
 
-      if (!allComplete && wasComplete) {
+      if (!settled && wasComplete) {
         userOpenedRef.current = false;
         setExpandLevel(streamingInitialLevel);
         return;
       }
 
-      if (allComplete && !wasComplete && !userOpenedRef.current && allTools.length > 0) {
+      if (settled && !wasComplete && !userOpenedRef.current && allTools.length > 0) {
         setExpandLevel(completionInitialLevel);
       }
-    }, [allComplete, allTools.length, streamingInitialLevel, completionInitialLevel]);
+    }, [settled, allTools.length, streamingInitialLevel, completionInitialLevel]);
 
-    const resultSyncInterrupted =
-      !isGenerating &&
-      !isSyncingToolResult &&
-      !pendingInterventionPresent &&
-      allTools.some((tool) => tool.resultPending);
-    const streaming = !allComplete && !resultSyncInterrupted;
+    const streaming = !settled;
     const forceExpanded = streaming && pendingInterventionPresent;
     const isExpanded = forceExpanded || expandLevel !== 'collapsed';
 

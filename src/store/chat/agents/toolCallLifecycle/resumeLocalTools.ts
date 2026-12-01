@@ -4,6 +4,7 @@ import type { ChatMessageError, ConversationContext, UIChatMessage } from '@lobe
 import { gatewayConnectionService } from '@/services/electron/gatewayConnection';
 import {
   forgetLocalToolRecovery,
+  markLocalToolRecoveryCancelled,
   readLocalToolRecoveryTickets,
 } from '@/services/electron/localToolRecovery';
 import { messageService } from '@/services/message';
@@ -22,16 +23,15 @@ export const resumeLocalTools = async (
 ): Promise<void> => {
   if (!context.topicId || !context.agentId) return;
   const key = messageMapKey(context);
-  if (
-    recovering.has(key) ||
+  const hasRunningOperation = (except?: string) =>
     Object.values(get().operations).some(
       (operation) =>
+        (except === undefined || operation.id !== except) &&
         operation.status === 'running' &&
         operation.context.topicId === context.topicId &&
         (operation.context.threadId ?? null) === (context.threadId ?? null),
-    )
-  )
-    return;
+    );
+  if (recovering.has(key) || hasRunningOperation()) return;
 
   const tickets = readLocalToolRecoveryTickets().filter(
     (ticket) => ticket.trace.topicId === context.topicId,
@@ -54,15 +54,21 @@ export const resumeLocalTools = async (
   );
   const siblingIds = new Set(siblings.map(({ id }) => id));
   const forgetBatch = () => {
-    for (const message of siblings) forgetLocalToolRecovery(message.id);
+    for (const { id } of siblings) {
+      const ticket = byId.get(id);
+      if (ticket) forgetLocalToolRecovery(id, ticket.recoveryId);
+    }
   };
-  if (
-    messages.slice(messages.indexOf(last) + 1).some((message) => message.role === 'user') ||
-    messages.some(
-      (message) =>
-        message.role === 'assistant' && message.parentId && siblingIds.has(message.parentId),
-    )
-  ) {
+  const wasSuperseded = (snapshot: UIChatMessage[]) => {
+    const lastIndex = snapshot.findIndex(({ id }) => id === last.id);
+    return snapshot.some(
+      (message, index) =>
+        (message.role === 'user' &&
+          (lastIndex >= 0 ? index > lastIndex : message.createdAt > last.createdAt)) ||
+        (message.role === 'assistant' && message.parentId && siblingIds.has(message.parentId)),
+    );
+  };
+  if (wasSuperseded(messages)) {
     forgetBatch();
     return;
   }
@@ -83,7 +89,8 @@ export const resumeLocalTools = async (
   });
   const signal = get().operations[operationId].abortController.signal;
   try {
-    const adapter = createChatStoreToolCallMessageAdapter({ context, get });
+    let awaitingIntervention = false;
+    let hasUnavailableReceipt = false;
     for (const message of siblings) {
       if (message.metadata?.toolLifecycle?.resultFingerprint) continue;
 
@@ -100,28 +107,17 @@ export const resumeLocalTools = async (
         trace: ticket.trace,
       });
       signal.throwIfAborted();
-      if (output.content === 'INTERVENTION_REQUIRED') {
-        get().completeOperation(operationId);
-        forgetLocalToolRecovery(message.id);
-        return;
-      }
       if (output.content === 'LOCAL_TOOL_RECEIPT_UNAVAILABLE') {
-        const error = {
-          body: { toolExecution: 'unknown' },
-          message: 'The local tool was interrupted. Previously saved results are still available.',
-          type: 'ApplicationRuntimeError' as ChatMessageError['type'],
-        };
-        get().internal_dispatchMessage(
-          { id: parent.id, type: 'updateMessage', value: { error } },
-          { operationId },
-        );
-        void messageService.updateMessageError(parent.id, error, context).catch(() => undefined);
-        forgetBatch();
-        get().failOperation(operationId, { message: error.message, type: 'LocalToolRecovery' });
-        return;
+        hasUnavailableReceipt = true;
+        continue;
       }
+      const adapter = createChatStoreToolCallMessageAdapter({
+        approvalMode: ticket.approvalMode,
+        context,
+        get,
+      });
       try {
-        await adapter.commitResult({
+        const disposition = await adapter.commitResult({
           executionAttemptId: ticket.recoveryId,
           messageId: message.id,
           operationId,
@@ -129,6 +125,7 @@ export const resumeLocalTools = async (
           signal,
           toolCall: { ...plugin, id: message.tool_call_id },
         });
+        if (disposition === 'awaiting-intervention') awaitingIntervention = true;
       } catch (error) {
         // An acknowledgement can be lost with the old renderer. The server's
         // matching attempt takes precedence, including an already archived result.
@@ -140,16 +137,34 @@ export const resumeLocalTools = async (
           throw error;
       }
     }
+    if (hasUnavailableReceipt) {
+      const error = {
+        body: { toolExecution: 'unknown' },
+        message: 'The local tool was interrupted. Previously saved results are still available.',
+        type: 'ApplicationRuntimeError' as ChatMessageError['type'],
+      };
+      get().internal_dispatchMessage(
+        { id: parent.id, type: 'updateMessage', value: { error } },
+        { operationId },
+      );
+      const saved = await messageService.updateMessageError(parent.id, error, context);
+      if (!saved.success) throw new Error('Tool interruption was not saved');
+      forgetBatch();
+      get().failOperation(operationId, { message: error.message, type: 'LocalToolRecovery' });
+      return;
+    }
+    if (awaitingIntervention) {
+      get().completeOperation(operationId);
+      return;
+    }
     const refreshed = await messageService.getMessages(context);
     signal.throwIfAborted();
-    get().replaceMessages(refreshed, { context });
+    const anotherRun = hasRunningOperation(operationId);
+    const superseded = wasSuperseded(refreshed) || wasSuperseded(get().dbMessagesMap[key] ?? []);
+    if (!anotherRun && !superseded) get().replaceMessages(refreshed, { context });
     get().completeOperation(operationId);
-    if (
-      !refreshed.some(
-        (message) =>
-          message.role === 'assistant' && message.parentId && siblingIds.has(message.parentId),
-      )
-    ) {
+    const stopped = siblings.some(({ id }) => byId.get(id)?.cancelled);
+    if (!anotherRun && !superseded && !stopped) {
       await get().executeClientAgent({
         context,
         messages: get().messagesMap[key] ?? refreshed,
@@ -159,7 +174,12 @@ export const resumeLocalTools = async (
     }
     forgetBatch();
   } catch (error) {
-    if (signal.aborted) forgetBatch();
+    if (signal.aborted) {
+      for (const { id } of siblings) {
+        const ticket = byId.get(id);
+        if (ticket) markLocalToolRecoveryCancelled(id, ticket.recoveryId);
+      }
+    }
     get().failOperation(operationId, {
       message: error instanceof Error ? error.message : String(error),
       type: 'LocalToolRecovery',

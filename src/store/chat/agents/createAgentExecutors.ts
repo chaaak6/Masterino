@@ -50,6 +50,10 @@ import { aiAgentService } from '@/services/aiAgent';
 import { chatService, collectClientProviderMediaTokenEstimates } from '@/services/chat';
 import { type ResolvedAgentConfig } from '@/services/chat/mecha';
 import type { ClientBudgetedChatPayload } from '@/services/chat/types';
+import {
+  forgetLocalToolRecovery,
+  readLocalToolRecoveryTickets,
+} from '@/services/electron/localToolRecovery';
 import { messageService } from '@/services/message';
 import { type ChatStore } from '@/store/chat/store';
 import { getCompressionCandidateMessageIds } from '@/store/chat/utils/compression';
@@ -318,6 +322,28 @@ export const createAgentExecutors = (context: {
           throw new Error('Failed to create assistant message');
         }
         assistantMessageId = assistantMessageItem.id;
+
+        if (isDesktop) {
+          // Once the next assistant message exists durably, reloading must not
+          // start the same continuation. Keep tickets up to that point.
+          const messages = context.get().dbMessagesMap[context.messageKey] ?? [];
+          const parent = messages.find(
+            (message) => message.id === llmPayload.parentMessageId && message.role === 'tool',
+          );
+          if (parent) {
+            for (const ticket of readLocalToolRecoveryTickets()) {
+              const toolMessage = messages.find((message) => message.id === ticket.messageId);
+              if (
+                toolMessage?.role === 'tool' &&
+                toolMessage.parentId === parent.parentId &&
+                (toolMessage.toolResultAcknowledged ||
+                  toolMessage.metadata?.toolLifecycle?.resultFingerprint)
+              ) {
+                forgetLocalToolRecovery(toolMessage.id, ticket.recoveryId);
+              }
+            }
+          }
+        }
 
         // Associate the assistant message with the operation for UI loading states
         context.get().associateMessageWithOperation(assistantMessageId, context.operationId);

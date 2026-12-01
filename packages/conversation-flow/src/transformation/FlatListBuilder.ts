@@ -853,9 +853,11 @@ export class FlatListBuilder {
 
             const lifecycle = toolMsg.metadata?.toolLifecycle;
             const resultPending =
-              !toolMsg.toolResultAcknowledged &&
-              !!lifecycle?.intentFingerprint &&
-              !lifecycle.resultFingerprint;
+              toolMsg.toolResultAcknowledged === false ||
+              (!toolMsg.toolResultAcknowledged &&
+                !result.error &&
+                !!lifecycle?.intentFingerprint &&
+                !lifecycle.resultFingerprint);
             const toolWithResult: ChatToolPayloadWithResult = {
               ...tool,
               intervention: toolMsg.pluginIntervention,
@@ -919,7 +921,22 @@ export class FlatListBuilder {
         id: assistant.id,
       } as AssistantContentBlock;
 
-      if (assistant.error) childBlock.error = assistant.error;
+      const errorCode = assistant.error?.body?.code;
+      const recoveredSyncError =
+        (errorCode === 'RESULT_SYNC_FAILED' || errorCode === 'RESULT_SYNC_RETRY_EXHAUSTED') &&
+        toolsWithResults.length > 0 &&
+        toolsWithResults.every((tool) => {
+          const message = toolMap.get(tool.id);
+          return !!(
+            message?.metadata?.toolLifecycle?.resultFingerprint || message?.toolResultAcknowledged
+          );
+        }) &&
+        assistantChain.some((next) =>
+          toolsWithResults.some(
+            (tool) => !!tool.result_msg_id && next.parentId === tool.result_msg_id,
+          ),
+        );
+      if (assistant.error && !recoveredSyncError) childBlock.error = assistant.error;
       if (assistant.fileList && assistant.fileList.length > 0)
         childBlock.fileList = assistant.fileList;
       if (assistant.imageList && assistant.imageList.length > 0)

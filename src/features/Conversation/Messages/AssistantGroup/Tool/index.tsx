@@ -94,6 +94,15 @@ const Tool = memo<GroupToolProps>(({ assistantMessageId, disableEditing, id }) =
   const looksLikeWaitingForToolResult = !hasError && !isArgumentsStreaming && !hasFinishedResult;
   const isToolCallingFallback = looksLikeWaitingForToolResult && isAssistantMessageBusy;
   const isToolCalling = !hasFinishedResult && (isToolCallingFromOperation || isToolCallingFallback);
+  const isSyncingToolResult = useChatStore((state) =>
+    Boolean(
+      tool?.resultPending &&
+      toolMessageId &&
+      operationSelectors
+        .getOperationsByMessage(toolMessageId)(state)
+        .some((operation) => operation.type === 'syncToolResult' && operation.status === 'running'),
+    ),
+  );
   const toolCallStartTime = useChatStore(operationSelectors.getRunningToolCallStartTime(id));
 
   const hasCustomRender = !!getBuiltinRender(identifier, apiName);
@@ -149,9 +158,11 @@ const Tool = memo<GroupToolProps>(({ assistantMessageId, disableEditing, id }) =
           arguments={requestArgs}
           identifier={identifier}
           intervention={intervention}
+          isSyncingToolResult={isSyncingToolResult}
           isArgumentsStreaming={isArgumentsStreaming}
           isToolCalling={isToolCalling}
           result={result}
+          resultPending={tool.resultPending}
           toolCallId={id}
           toolCallStartTime={toolCallStartTime}
         />
