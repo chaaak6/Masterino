@@ -392,7 +392,7 @@ describe('Given a model stream interrupted before completion', () => {
     });
     expect(order).toEqual(['error-saved', 'finish']);
   });
-  it.each(['eof', 'timeout', 'reasoning'] as const)(
+  it.each(['eof', 'timeout', 'reasoning', 'text and tool'] as const)(
     'keeps generated output after %s and does not replay the request',
     async (mode) => {
       const body =
@@ -403,9 +403,13 @@ describe('Given a model stream interrupted before completion', () => {
         mode === 'timeout'
           ? 'event: error\ndata: {"type":"upstream_timeout","body":{"retryable":true}}\n\n'
           : '';
+      const toolFrame =
+        mode === 'text and tool'
+          ? 'event: tool_calls\ndata: [{"id":"tool","index":0,"type":"function","function":{"name":"edit","arguments":"{}"}}]\n\n'
+          : '';
       const fetcher = vi.fn(
         async () =>
-          new Response(body + errorFrame, {
+          new Response(body + errorFrame + toolFrame, {
             headers: { 'Content-Type': 'text/event-stream' },
           }),
       );
@@ -414,7 +418,7 @@ describe('Given a model stream interrupted before completion', () => {
       await fetchSSE('/test', {
         fetcher,
         onFinish: finish,
-        recovery: { delayMs: 0, onRetry: retry },
+        recovery: { delayMs: 0, onRetry: retry, retryPartialText: mode !== 'eof' },
         requireTerminalEvent: true,
       });
       expect(fetcher).toHaveBeenCalledOnce();
@@ -427,6 +431,43 @@ describe('Given a model stream interrupted before completion', () => {
             reasoning: expect.objectContaining({ content: 'partial reasoning' }),
           }),
         }),
+      );
+    },
+  );
+
+  it.each([true, false])(
+    'automatically replays the interrupted text attempt once and keeps the original until success %s',
+    async (success) => {
+      const visible: string[] = [];
+      const reset = vi.fn(() => {
+        visible.length = 0;
+      });
+      const error = vi.fn();
+      const finish = vi.fn();
+      const fetcher = vi
+        .fn()
+        .mockImplementationOnce(async () => stream('first partial', false))
+        .mockImplementationOnce(async () => {
+          expect(visible.join('')).toBe('first partial');
+          return stream(success ? 'complete replacement' : 'another partial', success);
+        });
+      await fetchSSE('/test', {
+        fetcher,
+        onErrorHandle: error,
+        onFinish: finish,
+        onMessageHandle: (chunk) => {
+          if (chunk.type === 'text') visible.push(chunk.text);
+        },
+        recovery: { delayMs: 0, onAttemptReset: reset, retryPartialText: true },
+        requireTerminalEvent: true,
+      });
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(visible.join('')).toBe(success ? 'complete replacement' : 'first partial');
+      expect(reset).toHaveBeenCalledTimes(success ? 1 : 0);
+      expect(error).toHaveBeenCalledTimes(success ? 0 : 1);
+      expect(finish).toHaveBeenCalledExactlyOnceWith(
+        success ? 'complete replacement' : 'first partial',
+        expect.objectContaining({ type: success ? 'done' : 'error' }),
       );
     },
   );

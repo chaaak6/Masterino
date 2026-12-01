@@ -19,6 +19,7 @@ import type {
 } from '@lobechat/agent-runtime';
 import { UsageCounter } from '@lobechat/agent-runtime';
 import { LocalSystemIdentifier } from '@lobechat/builtin-tool-local-system';
+import { isDesktop } from '@lobechat/const';
 import {
   countContextTokens,
   type OperationSkillSet,
@@ -674,6 +675,7 @@ export const createAgentExecutors = (context: {
       const streamPromise = chatService.createAssistantMessageStream({
         abortController,
         recovery: {
+          retryPartialText: isDesktop && llmPayload.provider === 'newapi',
           onAttemptReset: () => handler.discardAttempt(),
           onRecovered: () =>
             context

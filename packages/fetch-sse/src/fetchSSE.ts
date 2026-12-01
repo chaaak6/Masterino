@@ -626,6 +626,13 @@ export const fetchSSE = async (url: string, options: RequestInit & FetchSSEOptio
     ? Math.max(1, Math.min(3, options.recovery.maxAttempts ?? 3))
     : 1;
   let retriedUnexpectedEnd = false;
+  let interruptedText:
+    | {
+        error: ChatMessageError;
+        finish: Parameters<OnFinishHandler>;
+        response?: Response;
+      }
+    | undefined;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     if (options.signal?.aborted) {
       await options.onFinish?.('', { type: 'abort' });
@@ -634,7 +641,10 @@ export const fetchSSE = async (url: string, options: RequestInit & FetchSSEOptio
     let error: ChatMessageError | undefined;
     let finish: Parameters<OnFinishHandler> | undefined;
     let outputDelivered = false;
+    let hasText = false;
+    let hasNonTextOutput = false;
     let recoveryPending = attempt > 1;
+    const replacementChunks: Parameters<NonNullable<FetchSSEOptions['onMessageHandle']>>[0][] = [];
     const response = await fetchSSEAttempt(url, {
       ...options,
       headers: options.recovery
@@ -651,22 +661,56 @@ export const fetchSSE = async (url: string, options: RequestInit & FetchSSEOptio
       },
       onMessageHandle: (chunk) => {
         if (options.signal?.aborted) return;
+        if (interruptedText) {
+          replacementChunks.push(chunk);
+          return;
+        }
         if (recoveryPending) {
           recoveryPending = false;
           options.recovery?.onRecovered?.();
         }
+        if (chunk.type === 'text' && chunk.text?.trim()) hasText = true;
         if (
-          ((chunk.type === 'text' || chunk.type === 'reasoning') && chunk.text?.trim()) ||
           chunk.type === 'base64_image' ||
           chunk.type === 'content_part' ||
           chunk.type === 'reasoning_part' ||
           (chunk.type === 'tool_calls' && chunk.tool_calls.length > 0)
         )
+          hasNonTextOutput = true;
+        if (hasText || hasNonTextOutput || (chunk.type === 'reasoning' && chunk.text?.trim()))
           outputDelivered = true;
         options.onMessageHandle?.(chunk);
       },
     });
+    if (interruptedText) {
+      if (!options.signal?.aborted && !error && finish?.[1].type === 'done') {
+        await options.recovery?.onAttemptReset?.();
+        if (!options.signal?.aborted) {
+          options.recovery?.onRecovered?.();
+          for (const chunk of replacementChunks) options.onMessageHandle?.(chunk);
+          await options.onFinish?.(...finish);
+          return response;
+        }
+      }
+      if (options.signal?.aborted) {
+        await options.onFinish?.(interruptedText.finish[0], {
+          ...interruptedText.finish[1],
+          type: 'abort',
+        });
+      } else {
+        await options.onErrorHandle?.(interruptedText.error);
+        await options.onFinish?.(...interruptedText.finish);
+      }
+      return interruptedText.response;
+    }
+
     const unexpectedEnd = error?.body?.reason === 'unexpected_end';
+    const retryAfterText =
+      options.recovery?.retryPartialText &&
+      hasText &&
+      !hasNonTextOutput &&
+      !!finish &&
+      (unexpectedEnd || error?.type === ChatErrorType.UnknownChatFetchError);
     const delay = error && getRetryDelay(error, response);
     if (
       error &&
@@ -674,7 +718,7 @@ export const fetchSSE = async (url: string, options: RequestInit & FetchSSEOptio
       attempt < maxAttempts &&
       (!unexpectedEnd || !retriedUnexpectedEnd) &&
       delay !== undefined &&
-      !outputDelivered &&
+      (!outputDelivered || retryAfterText) &&
       !options.signal?.aborted
     ) {
       const delayMs = Math.max(
@@ -689,7 +733,8 @@ export const fetchSSE = async (url: string, options: RequestInit & FetchSSEOptio
       });
       if (await waitForStreamRetry(delayMs, options.signal)) {
         if (unexpectedEnd) retriedUnexpectedEnd = true;
-        await options.recovery.onAttemptReset?.();
+        if (retryAfterText && finish) interruptedText = { error, finish, response };
+        else await options.recovery.onAttemptReset?.();
         continue;
       }
     }
