@@ -150,6 +150,18 @@ const WorkflowCollapse = memo<WorkflowCollapseProps>(
     const isGenerating = useConversationStore(
       messageStateSelectors.isAssistantGroupItemGenerating(assistantMessageId),
     );
+    const isSyncingToolResult = useChatStore((state) =>
+      allTools.some(
+        (tool) =>
+          tool.resultPending &&
+          tool.result_msg_id &&
+          operationSelectors
+            .getOperationsByMessage(tool.result_msg_id)(state)
+            .some(
+              (operation) => operation.type === 'syncToolResult' && operation.status === 'running',
+            ),
+      ),
+    );
     /** Earliest op startTime for this message — anchors the working timer so
      *  it reflects wall-clock since the op began, not since the component mounted. */
     const opStartTime = useChatStore((s) => {
@@ -202,7 +214,12 @@ const WorkflowCollapse = memo<WorkflowCollapseProps>(
       }
     }, [allComplete, allTools.length, streamingInitialLevel, completionInitialLevel]);
 
-    const streaming = !allComplete;
+    const resultSyncInterrupted =
+      !isGenerating &&
+      !isSyncingToolResult &&
+      !pendingInterventionPresent &&
+      allTools.some((tool) => tool.resultPending);
+    const streaming = !allComplete && !resultSyncInterrupted;
     const forceExpanded = streaming && pendingInterventionPresent;
     const isExpanded = forceExpanded || expandLevel !== 'collapsed';
 
@@ -347,6 +364,10 @@ const WorkflowCollapse = memo<WorkflowCollapseProps>(
         </Block>
       );
 
+      if (resultSyncInterrupted) {
+        return wrapInBlock(<Icon color={cssVar.colorWarning} icon={AlertTriangle} />);
+      }
+
       if (streaming) {
         return wrapInBlock(
           pendingInterventionPresent ? (
@@ -489,7 +510,7 @@ const WorkflowCollapse = memo<WorkflowCollapseProps>(
                 whiteSpace: 'nowrap',
               }}
             >
-              {summaryText}
+              {resultSyncInterrupted ? t('messageAction.interrupted') : summaryText}
             </Text>
             {durationText && (
               <span style={{ color: cssVar.colorTextQuaternary, flexShrink: 0 }}>

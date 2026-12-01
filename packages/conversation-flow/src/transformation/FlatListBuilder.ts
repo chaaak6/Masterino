@@ -851,10 +851,16 @@ export class FlatListBuilder {
             if (toolMsg.pluginError) result.error = toolMsg.pluginError;
             if (toolMsg.pluginState) result.state = toolMsg.pluginState;
 
+            const lifecycle = toolMsg.metadata?.toolLifecycle;
+            const resultPending =
+              !toolMsg.toolResultAcknowledged &&
+              !!lifecycle?.intentFingerprint &&
+              !lifecycle.resultFingerprint;
             const toolWithResult: ChatToolPayloadWithResult = {
               ...tool,
               intervention: toolMsg.pluginIntervention,
               result,
+              ...(resultPending && { resultPending }),
               result_msg_id: toolMsg.id,
             };
 

@@ -28,6 +28,27 @@ describe('parse', () => {
       expect(serializeParseResult(result)).toEqual(outputs.assistantGroup.assistantWithTools);
     });
 
+    it.each([
+      [{ intentFingerprint: 'intent' }, true],
+      [
+        { executionAttemptId: 'attempt', intentFingerprint: 'intent', resultFingerprint: 'result' },
+        undefined,
+      ],
+    ])(
+      'distinguishes an empty tool placeholder from an acknowledged empty result',
+      (toolLifecycle, pending) => {
+        const messages = inputs.assistantGroup.assistantWithTools.map((message) =>
+          message.role === 'tool'
+            ? { ...message, content: '', metadata: { toolLifecycle } }
+            : message,
+        );
+        const group = parse(messages).flatList.find((message) => message.role === 'assistantGroup');
+        const tools = group?.children?.find((child) => child.tools?.length)?.tools;
+        expect(tools?.[0]?.resultPending).toBe(pending);
+        expect(tools?.[0]?.result?.content).toBe('');
+      },
+    );
+
     it('should include follow-up messages after assistant chain', () => {
       const result = parse(inputs.assistantChainWithFollowup);
 

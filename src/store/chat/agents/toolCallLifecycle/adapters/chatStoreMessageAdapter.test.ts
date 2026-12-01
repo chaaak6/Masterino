@@ -291,6 +291,7 @@ describe('createChatStoreToolCallMessageAdapter', () => {
     };
 
     await expect(adapter.commitResult(input)).rejects.toThrow('temporary failure');
+    expect(internal_dispatchMessage).not.toHaveBeenCalled();
     await expect(adapter.commitResult(input)).resolves.toBeUndefined();
 
     expect(archiveToolResultViaServer).toHaveBeenCalledTimes(1);

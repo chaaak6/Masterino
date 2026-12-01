@@ -76,10 +76,17 @@ vi.mock('../../../ChatItem/components/ErrorContent', () => ({
   default: ({
     customErrorRender,
     error,
+    onRegenerate,
   }: {
     customErrorRender?: (error: Record<string, unknown>) => ReactNode;
     error?: Record<string, unknown>;
-  }) => <>{customErrorRender ? customErrorRender(error || {}) : error?.message}</>,
+    onRegenerate?: () => void;
+  }) => (
+    <>
+      {onRegenerate && <button type="button">Regenerate message</button>}
+      {customErrorRender ? customErrorRender(error || {}) : error?.message}
+    </>
+  ),
 }));
 
 vi.mock('../../components/ImageFileListViewer', () => ({
@@ -145,4 +152,20 @@ describe('AssistantGroup ContentBlock', () => {
 
     expect(screen.getByText('guide:claude-code:rate_limit')).toBeInTheDocument();
   });
+
+  it.each(['completed', 'unknown'])(
+    'preserves the message and hides regeneration when tool execution is %s',
+    (toolExecution) => {
+      render(
+        <ContentBlock
+          assistantId="assistant-1"
+          content=""
+          error={{ body: { toolExecution }, message: 'Result sync failed', type: 500 }}
+          id="block-1"
+        />,
+      );
+      expect(screen.getByText('Result sync failed')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Regenerate message' })).not.toBeInTheDocument();
+    },
+  );
 });

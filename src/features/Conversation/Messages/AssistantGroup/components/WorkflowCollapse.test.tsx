@@ -98,6 +98,7 @@ vi.mock('react-i18next', () => ({
     t: (key: string, options?: { defaultValue?: string }) =>
       (
         ({
+          'messageAction.interrupted': 'Interrupted',
           'workflow.awaitingConfirmation': 'Awaiting your confirmation',
           'workflow.collapse': 'Collapse',
           'workflow.expandFull': 'Expand fully',
@@ -169,6 +170,17 @@ describe('WorkflowCollapse', () => {
     render(<WorkflowCollapse assistantMessageId="msg-1" blocks={makeBlocks()} />);
 
     expect(getExpandedKeys()).toBe('["workflow"]');
+  });
+
+  it('stops showing work in progress when a tool result is still uncommitted after the run ended', () => {
+    const blocks = makeBlocks({ result: { content: '' }, resultPending: true });
+    const { rerender } = render(<WorkflowCollapse assistantMessageId="msg-1" blocks={blocks} />);
+    expect(screen.getByText('loading')).toBeInTheDocument();
+
+    mockIsGenerating = false;
+    rerender(<WorkflowCollapse assistantMessageId="msg-1" blocks={[...blocks]} />);
+    expect(screen.getByText('Interrupted')).toBeInTheDocument();
+    expect(screen.queryByText('loading')).not.toBeInTheDocument();
   });
 
   it("respects defaultWorkflowExpandLevel='collapsed' while streaming", () => {

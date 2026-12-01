@@ -18,11 +18,12 @@ export const isRetryableToolCallTransportError = (error: unknown): boolean => {
   const name = valueAt(error, 'name');
   if (name === 'AbortError') return false;
 
-  const status = valueAt(valueAt(error, 'data'), 'httpStatus');
+  const cause = valueAt(error, 'cause');
+  const status =
+    valueAt(valueAt(error, 'data'), 'httpStatus') ?? valueAt(cause, 'toolLifecycleHttpStatus');
   if (typeof status === 'number') return RETRYABLE_HTTP_STATUSES.has(status);
 
   const directCode = valueAt(error, 'code');
-  const cause = valueAt(error, 'cause');
   const causeCode = valueAt(cause, 'code');
   if (
     (typeof directCode === 'string' && RETRYABLE_NETWORK_CODES.has(directCode)) ||

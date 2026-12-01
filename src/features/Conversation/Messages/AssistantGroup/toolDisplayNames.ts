@@ -35,7 +35,9 @@ import {
 export const areWorkflowToolsComplete = (tools: ChatToolPayloadWithResult[]): boolean => {
   const collapsible = tools.filter((t) => t.intervention?.status !== 'pending');
   if (collapsible.length === 0) return false;
-  return collapsible.every((t) => t.result != null && t.result.content !== LOADING_FLAT);
+  return collapsible.every(
+    (t) => !t.resultPending && t.result != null && t.result.content !== LOADING_FLAT,
+  );
 };
 
 /** Heuristic: visible content already looks like a deliverable, not a one-line status step. */
@@ -143,7 +145,7 @@ export const getWorkflowCompletionStatus = (
   if (collapsible.length === 0) return 'success';
 
   const completed = collapsible.filter(
-    (t) => t.result != null && t.result.content !== LOADING_FLAT,
+    (t) => !t.resultPending && t.result != null && t.result.content !== LOADING_FLAT,
   );
   if (completed.length === 0) return 'success';
 

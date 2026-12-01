@@ -1,3 +1,4 @@
+import { LOADING_FLAT } from '@lobechat/const';
 import type {
   BuiltinToolResult,
   ChatMessagePluginError,
@@ -90,7 +91,7 @@ export const createChatStoreToolCallMessageAdapter = ({
       if (projectLocally && !preparedLocally.has(messageId)) {
         const optimisticMessage: CreateMessageParams = {
           agentId,
-          content: '',
+          content: LOADING_FLAT,
           groupId,
           parentId: parentMessageId,
           plugin: toolCall,
@@ -207,6 +208,20 @@ export const createChatStoreToolCallMessageAdapter = ({
       }
 
       throwIfAborted(signal);
+      const acknowledgement = await messageService.commitToolResult(
+        {
+          executionAttemptId,
+          id: messageId,
+          result: committedResult,
+        },
+        { signal },
+      );
+      throwIfAborted(signal);
+      if (acknowledgement.id !== messageId) {
+        throw new Error(`Committed tool message ${acknowledgement.id} did not match ${messageId}`);
+      }
+
+      throwIfAborted(signal);
       if (!projectedExecutions.has(executionAttemptId)) {
         get().internal_dispatchMessage(
           {
@@ -216,6 +231,7 @@ export const createChatStoreToolCallMessageAdapter = ({
               content: committedResult.content,
               metadata: committedResult.metadata,
               pluginState: committedResult.state,
+              toolResultAcknowledged: true,
             },
           },
           { operationId },
@@ -234,20 +250,6 @@ export const createChatStoreToolCallMessageAdapter = ({
         }
         throwIfAborted(signal);
         projectedExecutions.add(executionAttemptId);
-      }
-
-      throwIfAborted(signal);
-      const acknowledgement = await messageService.commitToolResult(
-        {
-          executionAttemptId,
-          id: messageId,
-          result: committedResult,
-        },
-        { signal },
-      );
-      throwIfAborted(signal);
-      if (acknowledgement.id !== messageId) {
-        throw new Error(`Committed tool message ${acknowledgement.id} did not match ${messageId}`);
       }
     },
   };
