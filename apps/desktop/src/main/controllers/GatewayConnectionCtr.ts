@@ -367,14 +367,44 @@ export default class GatewayConnectionCtr extends ControllerModule {
       trace.toolCallId,
     ]);
     const recoveryKey = params.recoveryId ? JSON.stringify([key, params.recoveryId]) : undefined;
+    const logExecution =
+      (params.recoveryId || params.apiName === 'runCommand') &&
+      [trace.topicId, trace.operationId, trace.toolCallId, params.recoveryId ?? '-'].every((id) =>
+        /^[\w.:-]{1,160}$/.test(id),
+      );
+    const logHandoff = (
+      event: string,
+      fields?: Record<string, boolean | number | string | undefined>,
+    ) => {
+      if (!logExecution) return;
+      logger.info(
+        '[chat-tool-lifecycle]',
+        JSON.stringify({
+          event,
+          executionAttemptId: params.recoveryId,
+          operationId: trace.operationId,
+          toolCallId: trace.toolCallId,
+          topicId: trace.topicId,
+          ...fields,
+        }),
+      );
+    };
     if (recoveryKey) {
       const recovery = this.recoverableLocalToolCalls.get(recoveryKey);
       if (recovery && recovery.expiresAt > Date.now()) {
-        return params.recoverOnly ? recovery.result.catch(() => unavailable) : recovery.result;
+        if (!params.recoverOnly) return recovery.result;
+        logHandoff('native_recovery_found', { inFlight: recovery.expiresAt === Infinity });
+        return recovery.result.catch(() => {
+          logHandoff('native_recovery_unavailable', { reason: 'execution_rejected' });
+          return unavailable;
+        });
       }
       if (recovery) this.recoverableLocalToolCalls.delete(recoveryKey);
     }
-    if (params.recoverOnly) return unavailable;
+    if (params.recoverOnly) {
+      logHandoff('native_recovery_unavailable', { reason: 'receipt_absent' });
+      return unavailable;
+    }
     const pending = this.pendingLocalToolCalls.get(key);
     if (pending) return pending;
     // Local read cancellation does not apply to file publication or remote gateway calls.
@@ -392,12 +422,27 @@ export default class GatewayConnectionCtr extends ControllerModule {
           120_000,
         )
       : undefined;
+    const startedAt = performance.now();
+    logHandoff('native_started');
     const execution = this.executeLocalToolCallOnce(params, controller?.signal);
     this.pendingLocalToolCalls.set(key, execution);
     const receipt = { expiresAt: Infinity, result: execution };
     if (recoveryKey) this.recoverableLocalToolCalls.set(recoveryKey, receipt);
     try {
       const output = await execution;
+      const state = output.state && typeof output.state === 'object' ? output.state : undefined;
+      logHandoff('native_finished', {
+        elapsedMs: Math.round(performance.now() - startedAt),
+        exitCode:
+          state && 'exitCode' in state && typeof state.exitCode === 'number'
+            ? state.exitCode
+            : undefined,
+        isBackground:
+          state && 'isBackground' in state && typeof state.isBackground === 'boolean'
+            ? state.isBackground
+            : undefined,
+        success: output.success,
+      });
       if (recoveryKey) {
         const retentionMs = GatewayConnectionCtr.localToolReceiptRetentionMs;
         receipt.expiresAt = Date.now() + retentionMs;
@@ -410,6 +455,7 @@ export default class GatewayConnectionCtr extends ControllerModule {
       return output;
     } catch (error) {
       if (recoveryKey) this.recoverableLocalToolCalls.delete(recoveryKey);
+      logHandoff('native_failed', { elapsedMs: Math.round(performance.now() - startedAt) });
       throw error;
     } finally {
       if (timer) clearTimeout(timer);

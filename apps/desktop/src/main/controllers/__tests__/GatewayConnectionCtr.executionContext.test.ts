@@ -39,11 +39,13 @@ vi.mock('execa', () => ({ execa: vi.fn() }));
 vi.mock('fast-glob', () => ({ default: vi.fn() }));
 vi.mock('fflate', () => ({ unzipSync: vi.fn() }));
 
+const { logInfo } = vi.hoisted(() => ({ logInfo: vi.fn() }));
+
 vi.mock('@/utils/logger', () => ({
   createLogger: () => ({
     debug: vi.fn(),
     error: vi.fn(),
-    info: vi.fn(),
+    info: logInfo,
     verbose: vi.fn(),
     warn: vi.fn(),
   }),
@@ -151,6 +153,63 @@ describe('GatewayConnectionCtr execution context boundary', () => {
     expect(handleRunCommand).not.toHaveBeenCalled();
     expect(readFile).not.toHaveBeenCalled();
     expect(resolveExecutionEnv).not.toHaveBeenCalled();
+  });
+
+  it('logs native command dispatch and return with the same tool ID and no command payload', async () => {
+    const trace = {
+      deviceId: 'device-1',
+      operationId: 'op-1',
+      toolCallId: 'call-test',
+      topicId: 'tpc_test',
+    };
+    const command = 'echo private-argv-for-test';
+
+    const result = await makeController().executeLocalToolCall({
+      apiName: 'runCommand',
+      args: { command, cwd: workspace },
+      executionContext: context(),
+      trace,
+    });
+
+    expect(result.success).toBe(true);
+    const entries = logInfo.mock.calls
+      .filter(([prefix]) => prefix === '[chat-tool-lifecycle]')
+      .map(([, value]) => JSON.parse(value));
+    expect(entries).toMatchObject([
+      {
+        event: 'native_started',
+        operationId: trace.operationId,
+        toolCallId: trace.toolCallId,
+        topicId: trace.topicId,
+      },
+      { event: 'native_finished', success: true, toolCallId: trace.toolCallId },
+    ]);
+    expect(JSON.stringify(entries)).not.toContain(command);
+  });
+
+  it('logs a missing native receipt without executing the tool again', async () => {
+    const result = await makeController().executeLocalToolCall({
+      apiName: 'runCommand',
+      args: {},
+      recoverOnly: true,
+      recoveryId: 'attempt-missing',
+      trace: {
+        deviceId: 'device-1',
+        operationId: 'op-1',
+        toolCallId: 'call-missing',
+        topicId: 'tpc_test',
+      },
+    });
+
+    expect(result.content).toBe('LOCAL_TOOL_RECEIPT_UNAVAILABLE');
+    expect(handleRunCommand).not.toHaveBeenCalled();
+    const entry = logInfo.mock.calls.find(([prefix]) => prefix === '[chat-tool-lifecycle]');
+    expect(JSON.parse(entry?.[1] ?? '{}')).toMatchObject({
+      event: 'native_recovery_unavailable',
+      executionAttemptId: 'attempt-missing',
+      reason: 'receipt_absent',
+      toolCallId: 'call-missing',
+    });
   });
 
   it('routes exact-trace cancellation into the running Office reader and removes it after completion', async () => {

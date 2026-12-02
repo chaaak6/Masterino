@@ -3,6 +3,9 @@ import { nanoid } from 'nanoid';
 
 import { markLocalToolRecoveryCancelled } from '@/services/electron/localToolRecovery';
 
+import { logToolHandoff } from './logHandoff';
+import { getToolCallHttpStatus } from './retryPolicy';
+
 export type ToolCallOperationStatus =
   | 'pending'
   | 'running'
@@ -548,6 +551,27 @@ export class ToolCallLifecycle {
         ownedOperationIds.some((operationId) => operations.get(operationId)?.signal.aborted);
       if (cancelled && executionAttemptId) {
         markLocalToolRecoveryCancelled(command.message.messageId, executionAttemptId);
+      }
+      if (
+        !cancelled &&
+        command.toolCall.identifier === 'lobe-local-system' &&
+        error instanceof ToolCallLifecycleError
+      ) {
+        logToolHandoff(
+          'renderer_tool_failed',
+          {
+            executionAttemptId,
+            messageId: command.message.messageId,
+            operationId: command.parentOperationId,
+            toolCallId: command.toolCall.id,
+            topicId: command.context.topicId,
+          },
+          {
+            code: error.code,
+            httpStatus: getToolCallHttpStatus(error.cause),
+            stage: error.phase,
+          },
+        );
       }
       for (const operationId of ownedOperationIds.toReversed()) {
         if (operations.get(operationId)?.status === 'running') {

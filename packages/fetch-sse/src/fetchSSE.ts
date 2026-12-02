@@ -556,14 +556,14 @@ const fetchSSEAttempt = async (url: string, options: RequestInit & FetchSSEOptio
 
     if (response?.ok) {
       const isEventStream = response.headers.get('content-type')?.includes('text/event-stream');
-      if (
+      const endedWithoutTerminal =
         (options.requireTerminalEvent === true ||
           (options.requireTerminalEvent === 'negotiated' &&
             response.headers.get('X-Masterino-Stream-Protocol') === 'terminal-v1')) &&
         isEventStream &&
         !sawTerminalEvent &&
-        finishedType === 'done'
-      ) {
+        finishedType === 'done';
+      if (endedWithoutTerminal) {
         finishedType = 'error';
         await options.onErrorHandle?.({
           message: t('streamInterrupted', {
@@ -592,6 +592,7 @@ const fetchSSEAttempt = async (url: string, options: RequestInit & FetchSSEOptio
       if (requestId && response.headers.get('X-Masterino-Stream-Protocol') === 'terminal-v1') {
         console.info('[model-stream:client]', {
           elapsedMs: Date.now() - fetchStartTime,
+          endReason: endedWithoutTerminal ? 'unexpected_end' : undefined,
           errorType: receivedErrorType,
           finishReason,
           operationId: traceId ?? requestId,

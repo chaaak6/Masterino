@@ -63,6 +63,7 @@ import { sleep } from '@/utils/sleep';
 import { runClientContextCompressionTransaction } from './clientContextCompression';
 import { StreamingHandler } from './StreamingHandler';
 import { createChatStoreToolCallLifecycle } from './toolCallLifecycle';
+import { logToolHandoff } from './toolCallLifecycle/logHandoff';
 import { type StreamChunk } from './types/streaming';
 
 const log = debug('lobe-store:agent-executors');
@@ -331,7 +332,20 @@ export const createAgentExecutors = (context: {
             (message) => message.id === llmPayload.parentMessageId && message.role === 'tool',
           );
           if (parent) {
-            for (const ticket of readLocalToolRecoveryTickets()) {
+            const tickets = readLocalToolRecoveryTickets();
+            if (parent.plugin?.identifier === LocalSystemIdentifier) {
+              logToolHandoff('renderer_continuation_prepared', {
+                assistantMessageId,
+                executionAttemptId:
+                  parent.metadata?.toolLifecycle?.executionAttemptId ??
+                  tickets.find((ticket) => ticket.messageId === parent.id)?.recoveryId,
+                messageId: parent.id,
+                operationId: context.operationId,
+                toolCallId: parent.tool_call_id,
+                topicId: opContext.topicId,
+              });
+            }
+            for (const ticket of tickets) {
               const toolMessage = messages.find((message) => message.id === ticket.messageId);
               if (
                 toolMessage?.role === 'tool' &&

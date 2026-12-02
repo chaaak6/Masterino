@@ -12,6 +12,8 @@ import type { ChatStore } from '@/store/chat/store';
 import { messageMapKey } from '@/store/chat/utils/messageMapKey';
 
 import { createChatStoreToolCallMessageAdapter } from './adapters/chatStoreMessageAdapter';
+import { logToolHandoff } from './logHandoff';
+import { getToolCallHttpStatus } from './retryPolicy';
 
 const recovering = new Set<string>();
 
@@ -88,6 +90,16 @@ export const resumeLocalTools = async (
     type: 'syncToolResult',
   });
   const signal = get().operations[operationId].abortController.signal;
+  const correlate = (message: UIChatMessage) => ({
+    executionAttemptId: byId.get(message.id)?.recoveryId,
+    messageId: message.id,
+    operationId,
+    toolCallId: message.tool_call_id,
+    topicId: context.topicId,
+  });
+  let activeMessage = last;
+  let stage = 'recover-receipt';
+  logToolHandoff('renderer_recovery_started', correlate(last));
   try {
     let awaitingIntervention = false;
     let hasUnavailableReceipt = false;
@@ -96,6 +108,8 @@ export const resumeLocalTools = async (
 
       const ticket = byId.get(message.id);
       const plugin = message.plugin;
+      activeMessage = message;
+      stage = 'recover-receipt';
       if (!ticket || !plugin || !message.tool_call_id) {
         throw new Error('The prepared tool no longer matches its local execution ticket.');
       }
@@ -109,6 +123,7 @@ export const resumeLocalTools = async (
       signal.throwIfAborted();
       if (output.content === 'LOCAL_TOOL_RECEIPT_UNAVAILABLE') {
         hasUnavailableReceipt = true;
+        logToolHandoff('renderer_recovery_unavailable', correlate(message));
         continue;
       }
       const adapter = createChatStoreToolCallMessageAdapter({
@@ -116,6 +131,7 @@ export const resumeLocalTools = async (
         context,
         get,
       });
+      stage = 'sync-result';
       try {
         const disposition = await adapter.commitResult({
           executionAttemptId: ticket.recoveryId,
@@ -138,6 +154,7 @@ export const resumeLocalTools = async (
       }
     }
     if (hasUnavailableReceipt) {
+      stage = 'save-interruption';
       const error = {
         body: { toolExecution: 'unknown' },
         message: 'The local tool was interrupted. Previously saved results are still available.',
@@ -157,6 +174,7 @@ export const resumeLocalTools = async (
       get().completeOperation(operationId);
       return;
     }
+    stage = 'refresh-messages';
     const refreshed = await messageService.getMessages(context);
     signal.throwIfAborted();
     const anotherRun = hasRunningOperation(operationId);
@@ -165,10 +183,13 @@ export const resumeLocalTools = async (
     get().completeOperation(operationId);
     const stopped = siblings.some(({ id }) => byId.get(id)?.cancelled);
     if (!anotherRun && !superseded && !stopped) {
+      activeMessage = siblings.at(-1)!;
+      stage = 'continue-model';
+      logToolHandoff('renderer_recovery_continuing', correlate(activeMessage));
       await get().executeClientAgent({
         context,
         messages: get().messagesMap[key] ?? refreshed,
-        parentMessageId: siblings.at(-1)!.id,
+        parentMessageId: activeMessage.id,
         parentMessageType: 'tool',
       });
     }
@@ -179,6 +200,11 @@ export const resumeLocalTools = async (
         const ticket = byId.get(id);
         if (ticket) markLocalToolRecoveryCancelled(id, ticket.recoveryId);
       }
+    } else {
+      logToolHandoff('renderer_recovery_failed', correlate(activeMessage), {
+        httpStatus: getToolCallHttpStatus(error),
+        stage,
+      });
     }
     get().failOperation(operationId, {
       message: error instanceof Error ? error.message : String(error),

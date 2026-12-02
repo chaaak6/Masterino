@@ -554,10 +554,14 @@ describe('Given a model stream interrupted before completion', () => {
   });
 
   it('Then an unexpected EOF is an error, not successful completion', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
     const finish = vi.fn();
     const error = vi.fn();
+    const response = stream('<html>partial', false);
+    response.headers.set('X-Masterino-Stream-Protocol', 'terminal-v1');
+    response.headers.set('X-Request-ID', 'stream-cut-1');
     await fetchSSE('/test', {
-      fetcher: async () => stream('<html>partial', false),
+      fetcher: async () => response,
       onErrorHandle: error,
       onFinish: finish,
       requireTerminalEvent: true,
@@ -567,6 +571,15 @@ describe('Given a model stream interrupted before completion', () => {
       '<html>partial',
       expect.objectContaining({ type: 'error' }),
     );
+    expect(info).toHaveBeenCalledWith(
+      '[model-stream:client]',
+      expect.objectContaining({
+        endReason: 'unexpected_end',
+        receivedTerminal: 'none',
+        requestId: 'stream-cut-1',
+      }),
+    );
+    expect(JSON.stringify(info.mock.calls)).not.toContain('<html>partial');
   });
 
   it('When an empty interrupted response recovers, Then only success is committed', async () => {

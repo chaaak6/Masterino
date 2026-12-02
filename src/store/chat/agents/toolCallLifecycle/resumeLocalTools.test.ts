@@ -215,6 +215,7 @@ it('continues with an already saved result without sending the command or result
 });
 
 it('ends the run and preserves saved messages when the native process lost its receipt', async () => {
+  const info = vi.spyOn(console, 'info').mockImplementation(() => {});
   const native = vi.spyOn(gatewayConnectionService, 'executeLocalToolCall').mockResolvedValue({
     content: 'LOCAL_TOOL_RECEIPT_UNAVAILABLE',
     success: false,
@@ -228,6 +229,17 @@ it('ends the run and preserves saved messages when the native process lost its r
 
   await resumeLocalTools(() => store, context, [assistant, tool]);
   expect(readLocalToolRecoveryTickets()).toHaveLength(1);
+  expect(info).toHaveBeenCalledWith(
+    '[chat-tool-lifecycle]',
+    expect.objectContaining({
+      event: 'renderer_recovery_failed',
+      executionAttemptId: 'attempt-qa',
+      stage: 'save-interruption',
+      toolCallId: 'call-qa',
+      topicId: context.topicId,
+    }),
+  );
+  expect(JSON.stringify(info.mock.calls)).not.toContain('offline');
   await resumeLocalTools(() => store, context, [assistant, tool]);
   expect(readLocalToolRecoveryTickets()).toHaveLength(0);
 
