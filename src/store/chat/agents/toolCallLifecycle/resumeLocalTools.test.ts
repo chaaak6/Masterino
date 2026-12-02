@@ -248,12 +248,78 @@ it('continues with an already saved result without sending the command or result
   expect(store.executeClientAgent).toHaveBeenCalledOnce();
 });
 
+it.each(['stopped', 'superseded'] as const)(
+  'leaves the %s turn untouched when the native receipt is missing',
+  async (state) => {
+    const native = vi.spyOn(gatewayConnectionService, 'executeLocalToolCall').mockResolvedValue({
+      content: 'LOCAL_TOOL_RECEIPT_UNAVAILABLE',
+      success: false,
+    });
+    const refreshed = [assistant, tool];
+    if (state === 'superseded') {
+      refreshed.push({
+        content: 'next question',
+        createdAt: 2,
+        id: 'next',
+        role: 'user',
+        updatedAt: 2,
+      });
+    }
+    vi.spyOn(messageService, 'getMessages').mockResolvedValue(refreshed);
+    const saveError = vi.spyOn(messageService, 'updateMessageError').mockResolvedValue({
+      success: true,
+    });
+    const store = createStore();
+    rememberTicket();
+    if (state === 'stopped') markLocalToolRecoveryCancelled(tool.id, 'attempt-qa');
+
+    await resumeLocalTools(() => store, context, [assistant, tool]);
+
+    expect(native).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ recoverOnly: true }));
+    expect(saveError).not.toHaveBeenCalled();
+    expect(store.executeClientAgent).not.toHaveBeenCalled();
+    expect(store.failOperation).not.toHaveBeenCalled();
+    expect(store.completeOperation).toHaveBeenCalledOnce();
+    expect(readLocalToolRecoveryTickets()).toHaveLength(0);
+  },
+);
+
+it('continues from a matching server result saved before the native process exited', async () => {
+  vi.spyOn(gatewayConnectionService, 'executeLocalToolCall').mockResolvedValue({
+    content: 'LOCAL_TOOL_RECEIPT_UNAVAILABLE',
+    success: false,
+  });
+  vi.spyOn(messageService, 'getMessages').mockResolvedValue([
+    assistant,
+    {
+      ...tool,
+      content: 'saved on the server',
+      metadata: {
+        toolLifecycle: { executionAttemptId: 'attempt-qa', resultFingerprint: 'confirmed' },
+      },
+    },
+  ]);
+  const saveError = vi.spyOn(messageService, 'updateMessageError').mockResolvedValue({
+    success: true,
+  });
+  const store = createStore();
+  rememberTicket();
+
+  await resumeLocalTools(() => store, context, [assistant, tool]);
+
+  expect(saveError).not.toHaveBeenCalled();
+  expect(commitResult).not.toHaveBeenCalled();
+  expect(store.executeClientAgent).toHaveBeenCalledOnce();
+  expect(readLocalToolRecoveryTickets()).toHaveLength(0);
+});
+
 it('ends the run and preserves saved messages when the native process lost its receipt', async () => {
   const info = vi.spyOn(console, 'info').mockImplementation(() => {});
   const native = vi.spyOn(gatewayConnectionService, 'executeLocalToolCall').mockResolvedValue({
     content: 'LOCAL_TOOL_RECEIPT_UNAVAILABLE',
     success: false,
   });
+  vi.spyOn(messageService, 'getMessages').mockResolvedValue([assistant, tool]);
   const saveError = vi
     .spyOn(messageService, 'updateMessageError')
     .mockRejectedValueOnce(new Error('offline'))

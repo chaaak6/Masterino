@@ -684,7 +684,21 @@ export const fetchSSE = async (url: string, options: RequestInit & FetchSSEOptio
       },
     });
     if (interruptedText) {
-      if (!options.signal?.aborted && !error && finish?.[1].type === 'done' && finish[0].trim()) {
+      const completedTools = finish?.[1].toolCalls;
+      const hasCompleteToolCalls =
+        !!completedTools?.length &&
+        completedTools.every(({ id, function: tool }) => id.trim() && tool.name.trim());
+      const hasVisibleMedia = replacementChunks.some(
+        (chunk) =>
+          (chunk.type === 'base64_image' && chunk.image.data?.trim()) ||
+          (chunk.type === 'content_part' && chunk.partType === 'image' && chunk.content?.trim()),
+      );
+      if (
+        !options.signal?.aborted &&
+        !error &&
+        finish?.[1].type === 'done' &&
+        (finish[0].trim() || hasCompleteToolCalls || hasVisibleMedia)
+      ) {
         await options.recovery?.onAttemptReset?.();
         if (!options.signal?.aborted) {
           options.recovery?.onRecovered?.();

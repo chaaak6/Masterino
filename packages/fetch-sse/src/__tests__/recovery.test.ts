@@ -472,50 +472,92 @@ describe('Given a model stream interrupted before completion', () => {
     },
   );
 
-  it.each(['', ' \n '])(
-    'keeps partial text when the replacement ends with no usable text (%j)',
-    async (text) => {
-      const error = vi.fn();
-      const finish = vi.fn();
-      const reset = vi.fn();
-      const recovered = vi.fn();
-      const replacement = text
-        ? stream(text)
-        : new Response('event: stop\ndata: "stop"\n\n', {
-            headers: { 'Content-Type': 'text/event-stream' },
-          });
-      const fetcher = vi
-        .fn()
-        .mockResolvedValueOnce(stream('first partial', false))
-        .mockResolvedValueOnce(replacement);
-
-      await fetchSSE('/test', {
-        fetcher,
-        onErrorHandle: error,
-        onFinish: finish,
-        recovery: {
-          delayMs: 0,
-          onAttemptReset: reset,
-          onRecovered: recovered,
-          retryPartialText: true,
-        },
-        requireTerminalEvent: true,
-      });
-
-      expect(fetcher).toHaveBeenCalledTimes(2);
-      expect(reset).not.toHaveBeenCalled();
-      expect(recovered).not.toHaveBeenCalled();
-      expect(error).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          body: expect.objectContaining({ reason: 'unexpected_end' }),
-        }),
-      );
-      expect(finish).toHaveBeenCalledExactlyOnceWith(
-        'first partial',
-        expect.objectContaining({ type: 'error' }),
-      );
+  it.each([
+    { label: 'an empty terminal', replay: 'event: stop\ndata: "stop"\n\n' },
+    {
+      label: 'usage only',
+      replay: 'event: usage\ndata: {"totalTokens":1}\n\nevent: stop\ndata: "stop"\n\n',
     },
-  );
+    { label: 'whitespace', replay: 'event: text\ndata: "  "\n\nevent: stop\ndata: "stop"\n\n' },
+  ])('keeps partial text when the replacement only yields $label', async ({ replay }) => {
+    const error = vi.fn();
+    const finish = vi.fn();
+    const reset = vi.fn();
+    const recovered = vi.fn();
+    const replacement = new Response(replay, {
+      headers: { 'Content-Type': 'text/event-stream' },
+    });
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(stream('first partial', false))
+      .mockResolvedValueOnce(replacement);
+
+    await fetchSSE('/test', {
+      fetcher,
+      onErrorHandle: error,
+      onFinish: finish,
+      recovery: {
+        delayMs: 0,
+        onAttemptReset: reset,
+        onRecovered: recovered,
+        retryPartialText: true,
+      },
+      requireTerminalEvent: true,
+    });
+
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(reset).not.toHaveBeenCalled();
+    expect(recovered).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        body: expect.objectContaining({ reason: 'unexpected_end' }),
+      }),
+    );
+    expect(finish).toHaveBeenCalledExactlyOnceWith(
+      'first partial',
+      expect.objectContaining({ type: 'error' }),
+    );
+  });
+
+  it('delivers a completed tool-only replacement exactly once after partial text', async () => {
+    const onAttemptReset = vi.fn();
+    const onErrorHandle = vi.fn();
+    const onFinish = vi.fn();
+    const onMessageHandle = vi.fn();
+    const fetcher = vi
+      .fn()
+      .mockImplementationOnce(async () => stream('first partial', false))
+      .mockResolvedValueOnce(
+        new Response(
+          'event: tool_calls\ndata: [{"id":"tool","index":0,"type":"function","function":{"name":"read","arguments":"{}"}}]\n\n' +
+            'event: stop\ndata: "tool_calls"\n\n',
+          { headers: { 'Content-Type': 'text/event-stream' } },
+        ),
+      );
+
+    await fetchSSE('/test', {
+      fetcher,
+      onErrorHandle,
+      onFinish,
+      onMessageHandle,
+      recovery: { delayMs: 0, onAttemptReset, retryPartialText: true },
+      requireTerminalEvent: true,
+    });
+
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(onErrorHandle).not.toHaveBeenCalled();
+    expect(onAttemptReset).toHaveBeenCalledOnce();
+    expect(
+      onMessageHandle.mock.calls.filter(([chunk]) => chunk.type === 'tool_calls'),
+    ).toHaveLength(1);
+    expect(onFinish).toHaveBeenCalledExactlyOnceWith(
+      '',
+      expect.objectContaining({
+        toolCalls: [expect.objectContaining({ id: 'tool' })],
+        type: 'done',
+      }),
+    );
+  });
 
   it('retains partial text and reports the terminal failure of the replacement request', async () => {
     const error = vi.fn();

@@ -289,14 +289,12 @@ export class AgentStreamClient extends TypedEmitter {
         }
 
         case 'heartbeat_ack': {
-          this.clearRecoveryTimer();
           this.reconnectDelay = INITIAL_RECONNECT_DELAY;
           this.missedHeartbeats = 0;
           break;
         }
 
         case 'agent_event': {
-          this.clearRecoveryTimer();
           this.reconnectDelay = INITIAL_RECONNECT_DELAY;
           const agentEvent: AgentStreamEvent = message.event;
           if (message.id) this.lastEventId = message.id;
@@ -326,7 +324,6 @@ export class AgentStreamClient extends TypedEmitter {
         }
 
         case 'resume_complete': {
-          this.clearRecoveryTimer();
           this.reconnectDelay = INITIAL_RECONNECT_DELAY;
           // Authoritative status from the DO, sent right after resume replay
           // — this is the definitive end-of-replay marker, so
@@ -430,6 +427,7 @@ export class AgentStreamClient extends TypedEmitter {
 
   private scheduleReconnect(): void {
     this.clearReconnectTimer();
+    // Replayed events and individual heartbeats do not reset the recovery deadline.
     // A socket that remained authenticated for a heartbeat interval was not
     // in a rapid reconnect loop. Its next close is a new interruption.
     if (

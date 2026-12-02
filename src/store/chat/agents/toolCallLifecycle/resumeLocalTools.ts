@@ -98,7 +98,7 @@ export const resumeLocalTools = async (
   logToolHandoff('renderer_recovery_started', correlate(last));
   try {
     let awaitingIntervention = false;
-    let hasUnavailableReceipt = false;
+    const unavailableReceipts = new Map<string, string>();
     for (const message of siblings) {
       if (recovered.has(message.id)) continue;
 
@@ -120,7 +120,7 @@ export const resumeLocalTools = async (
       });
       signal.throwIfAborted();
       if (!output.success && output.content === 'LOCAL_TOOL_RECEIPT_UNAVAILABLE') {
-        hasUnavailableReceipt = true;
+        unavailableReceipts.set(message.id, ticket.recoveryId);
         logToolHandoff('renderer_recovery_unavailable', correlate(message));
         continue;
       }
@@ -153,7 +153,41 @@ export const resumeLocalTools = async (
         recovered.add(message.id);
       }
     }
-    if (hasUnavailableReceipt) {
+    if (awaitingIntervention && unavailableReceipts.size === 0) {
+      get().completeOperation(operationId);
+      return;
+    }
+    stage = 'refresh-messages';
+    const refreshed = await messageService.getMessages(context);
+    signal.throwIfAborted();
+    const anotherRun = hasRunningOperation(operationId);
+    const superseded =
+      wasSuperseded(messages) ||
+      wasSuperseded(refreshed) ||
+      wasSuperseded(get().dbMessagesMap[key] ?? []);
+    const stopped =
+      siblings.some(({ id }) => byId.get(id)?.cancelled) ||
+      readLocalToolRecoveryTickets().some(
+        ({ cancelled, messageId, recoveryId }) =>
+          cancelled && siblingIds.has(messageId) && byId.get(messageId)?.recoveryId === recoveryId,
+      );
+
+    // A renderer can start from a stale snapshot after the server already saved
+    // the matching result and the native process has lost its in-memory receipt.
+    for (const message of refreshed) {
+      const attemptId = unavailableReceipts.get(message.id);
+      const receipt = message.metadata?.toolLifecycle;
+      if (attemptId && receipt?.executionAttemptId === attemptId && receipt.resultFingerprint) {
+        unavailableReceipts.delete(message.id);
+        recovered.add(message.id);
+      }
+    }
+    if (unavailableReceipts.size) {
+      if (stopped || superseded || anotherRun) {
+        if (stopped || superseded) forgetBatch();
+        get().completeOperation(operationId);
+        return;
+      }
       stage = 'save-interruption';
       const error = {
         body: { toolExecution: 'unknown' },
@@ -174,14 +208,6 @@ export const resumeLocalTools = async (
       get().completeOperation(operationId);
       return;
     }
-    stage = 'refresh-messages';
-    const refreshed = await messageService.getMessages(context);
-    signal.throwIfAborted();
-    const anotherRun = hasRunningOperation(operationId);
-    const superseded =
-      wasSuperseded(messages) ||
-      wasSuperseded(refreshed) ||
-      wasSuperseded(get().dbMessagesMap[key] ?? []);
     const completeBatch =
       !missingSibling &&
       siblings.every(
@@ -192,7 +218,6 @@ export const resumeLocalTools = async (
       );
     if (!anotherRun && !superseded) get().replaceMessages(refreshed, { context });
     get().completeOperation(operationId);
-    const stopped = siblings.some(({ id }) => byId.get(id)?.cancelled);
     if (!anotherRun && !superseded && !stopped && completeBatch) {
       activeMessage = siblings.at(-1)!;
       stage = 'continue-model';

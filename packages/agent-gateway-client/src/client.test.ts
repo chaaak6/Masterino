@@ -514,6 +514,33 @@ describe('AgentStreamClient', () => {
       expect(client.connectionStatus).toBe('disconnected');
     });
 
+    it.each([
+      { type: 'heartbeat_ack' },
+      { event: { type: 'agent_runtime_start' }, id: 'same-event', type: 'agent_event' },
+      { status: 'running', type: 'resume_complete' },
+    ])('bounds reconnects that receive $type before quickly closing', async (frame) => {
+      const client = createClient();
+      const unavailable = vi.fn();
+      client.on('recovery_exhausted', unavailable);
+      (await connectAndAuth(client)).simulateClose();
+
+      for (let i = 0; i < 44; i++) {
+        await vi.advanceTimersByTimeAsync(1000);
+        const retry = getLatestWs();
+        retry.simulateMessage({ type: 'auth_success' });
+        retry.simulateMessage(frame);
+        retry.simulateClose();
+      }
+      expect(unavailable).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(unavailable).toHaveBeenCalledOnce();
+      expect(client.connectionStatus).toBe('disconnected');
+      const lastSocket = getLatestWs();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(getLatestWs()).toBe(lastSocket);
+    });
+
     it('reconnects an established socket after a missed heartbeat', async () => {
       const client = createClient();
       const unavailable = vi.fn();
