@@ -161,12 +161,17 @@ RUN --mount=type=cache,id=masterino-next-cache,target=/app/.next/cache,sharing=l
         npm run build:docker; \
     fi
 
-# Keep the SPA build and the Next.js build in separate processes on small ACR workers.
+# Run compilation and static generation independently on small ACR workers.
 RUN --mount=type=cache,id=masterino-next-cache,target=/app/.next/cache,sharing=locked \
     --mount=type=cache,id=masterino-build-cache,target=/app/node_modules/.cache,sharing=locked \
     if [ "$MASTERINO_BUILD_LOW_MEMORY" = "true" ]; then \
-        DOCKER=true MALLOC_ARENA_MAX=2 NEXT_TELEMETRY_DISABLED=1 NODE_OPTIONS=--max-old-space-size=3072 \
-            RAYON_NUM_THREADS=2 pnpm exec next build --turbopack; \
+        DOCKER=true MALLOC_ARENA_MAX=2 NEXT_TELEMETRY_DISABLED=1 NODE_OPTIONS=--max-old-space-size=4096 \
+            RAYON_NUM_THREADS=2 pnpm exec next build --webpack --experimental-build-mode compile; \
+    fi
+
+RUN if [ "$MASTERINO_BUILD_LOW_MEMORY" = "true" ]; then \
+        DOCKER=true MALLOC_ARENA_MAX=2 NEXT_TELEMETRY_DISABLED=1 NODE_OPTIONS=--max-old-space-size=2048 \
+            RAYON_NUM_THREADS=2 pnpm exec next build --webpack --experimental-build-mode generate; \
     fi
 
 ## Application image, copy all the files for production
