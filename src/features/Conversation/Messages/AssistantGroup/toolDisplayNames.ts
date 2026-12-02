@@ -35,11 +35,13 @@ import {
 
 export const isToolAwaitingIntervention = (tool: ChatToolPayloadWithResult) =>
   tool.intervention?.status === 'pending' ||
-  !!getRuntimePathConsentRequest({ state: tool.result?.state });
+  (tool.intervention?.status !== 'rejected' &&
+    tool.intervention?.status !== 'aborted' &&
+    !!getRuntimePathConsentRequest({ state: tool.result?.state }));
 
-const isToolResultComplete = (tool: ChatToolPayloadWithResult) =>
-  !tool.resultPending &&
-  !!tool.result &&
+export const isToolResultComplete = (tool?: ChatToolPayloadWithResult) =>
+  !tool?.resultPending &&
+  !!tool?.result &&
   (!!tool.result.error || tool.result.content !== LOADING_FLAT);
 
 export const areWorkflowToolsComplete = (tools: ChatToolPayloadWithResult[]): boolean => {

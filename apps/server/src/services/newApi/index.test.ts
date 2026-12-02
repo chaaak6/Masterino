@@ -1345,6 +1345,17 @@ describe('NewApiService', () => {
       userId: 'current-user',
     });
 
+    const storedRetiredModel = {
+      displayName: 'Saved display name',
+      enabled: false,
+      id: 'deepseek-chat',
+      sort: 98,
+      source: 'remote',
+    };
+    mocks.getModelListByProviderId
+      .mockResolvedValueOnce([storedRetiredModel])
+      .mockResolvedValueOnce([storedRetiredModel]);
+
     const synced = await service.syncModels();
 
     expect(synced.models.map((model: any) => model.id)).toEqual(['glm-5.2']);
@@ -1360,6 +1371,7 @@ describe('NewApiService', () => {
       'newapi',
       expect.arrayContaining([expect.objectContaining({ id: 'gpt-3.5-turbo' })]),
     );
+    expect(mocks.deleteAiModel).not.toHaveBeenCalledWith('deepseek-chat', 'newapi');
     vi.mocked(ModelCatalogRepository.prototype.settings).mockResolvedValue(defaultCatalogSettings);
     expect((await service.syncModels()).models.map((model) => model.id)).toEqual([
       'glm-5.2',

@@ -1,6 +1,5 @@
 import { getBuiltinRender } from '@lobechat/builtin-tools/renders';
 import { getBuiltinStreaming } from '@lobechat/builtin-tools/streamings';
-import { LOADING_FLAT } from '@lobechat/const';
 import { AccordionItem, Flexbox, Skeleton } from '@lobehub/ui';
 import { Divider } from 'antd';
 import isEqual from 'fast-deep-equal';
@@ -14,6 +13,7 @@ import { useToolStore } from '@/store/tool';
 import { toolSelectors } from '@/store/tool/selectors';
 
 import { dataSelectors, useConversationStore } from '../../../store';
+import { isToolResultComplete } from '../toolDisplayNames';
 import Actions from './Actions';
 import Inspectors from './Inspector';
 
@@ -89,8 +89,7 @@ const Tool = memo<GroupToolProps>(({ assistantMessageId, disableEditing, id }) =
   // This tool's own result is the source of truth for completion. The
   // message-level toolCalling flag stays true while sibling tools are still
   // running, so without this guard a finished tool flips back into "loading".
-  const hasFinishedResult =
-    hasError || (!!result && result.content !== LOADING_FLAT && !!result.content);
+  const hasFinishedResult = isToolResultComplete(tool);
   const looksLikeWaitingForToolResult = !hasError && !isArgumentsStreaming && !hasFinishedResult;
   const isToolCallingFallback = looksLikeWaitingForToolResult && isAssistantMessageBusy;
   const isToolCalling = !hasFinishedResult && (isToolCallingFromOperation || isToolCallingFallback);

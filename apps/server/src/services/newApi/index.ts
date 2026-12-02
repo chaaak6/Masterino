@@ -1152,7 +1152,11 @@ export class NewApiService {
       await aiModelModel.batchUpdateAiModels(ModelProvider.NewAPI, modelsToInsert);
 
       for (const existing of existingModels) {
-        if (existing.source === AiModelSourceEnum.Remote && !incomingIds.has(existing.id)) {
+        if (
+          existing.source === AiModelSourceEnum.Remote &&
+          !incomingIds.has(existing.id) &&
+          !excluded.has(existing.id)
+        ) {
           await aiModelModel.delete(existing.id, ModelProvider.NewAPI);
         }
       }

@@ -1,3 +1,4 @@
+import { t } from 'i18next';
 import { localSystemExecutor } from '@lobechat/builtin-tool-local-system/client/executor';
 import type { ChatMessageError, ConversationContext, UIChatMessage } from '@lobechat/types';
 
@@ -17,7 +18,7 @@ import { getToolCallHttpStatus } from './retryPolicy';
 
 const recovering = new Set<string>();
 
-/** Resume the last tool batch for which this window has an execution ticket. */
+/** Resume the last tool batch with an execution ticket on this desktop profile. */
 export const resumeLocalTools = async (
   get: () => ChatStore,
   context: ConversationContext,
@@ -70,19 +71,14 @@ export const resumeLocalTools = async (
         (message.role === 'assistant' && message.parentId && siblingIds.has(message.parentId)),
     );
   };
-  if (wasSuperseded(messages)) {
-    forgetBatch();
-    return;
-  }
-
-  // An incomplete sibling may belong to an approval or to a different runner.
-  if (
-    parent.tools?.some((call) => !siblings.some((message) => message.tool_call_id === call.id)) ||
-    siblings.some(
-      (message) => !message.metadata?.toolLifecycle?.resultFingerprint && !byId.has(message.id),
-    )
-  )
-    return;
+  const missingSibling = parent.tools?.some(
+    (call) => !siblings.some((message) => message.tool_call_id === call.id),
+  );
+  const recovered = new Set(
+    siblings
+      .filter((message) => message.metadata?.toolLifecycle?.resultFingerprint)
+      .map(({ id }) => id),
+  );
 
   recovering.add(key);
   const { operationId } = get().startOperation({
@@ -104,13 +100,15 @@ export const resumeLocalTools = async (
     let awaitingIntervention = false;
     let hasUnavailableReceipt = false;
     for (const message of siblings) {
-      if (message.metadata?.toolLifecycle?.resultFingerprint) continue;
+      if (recovered.has(message.id)) continue;
 
       const ticket = byId.get(message.id);
+      // Other runners and pending approvals may have no native receipt.
+      if (!ticket) continue;
       const plugin = message.plugin;
       activeMessage = message;
       stage = 'recover-receipt';
-      if (!ticket || !plugin || !message.tool_call_id) {
+      if (!plugin || !message.tool_call_id) {
         throw new Error('The prepared tool no longer matches its local execution ticket.');
       }
       const output = await gatewayConnectionService.executeLocalToolCall({
@@ -121,7 +119,7 @@ export const resumeLocalTools = async (
         trace: ticket.trace,
       });
       signal.throwIfAborted();
-      if (output.content === 'LOCAL_TOOL_RECEIPT_UNAVAILABLE') {
+      if (!output.success && output.content === 'LOCAL_TOOL_RECEIPT_UNAVAILABLE') {
         hasUnavailableReceipt = true;
         logToolHandoff('renderer_recovery_unavailable', correlate(message));
         continue;
@@ -142,6 +140,7 @@ export const resumeLocalTools = async (
           toolCall: { ...plugin, id: message.tool_call_id },
         });
         if (disposition === 'awaiting-intervention') awaitingIntervention = true;
+        else recovered.add(message.id);
       } catch (error) {
         // An acknowledgement can be lost with the old renderer. The server's
         // matching attempt takes precedence, including an already archived result.
@@ -151,13 +150,14 @@ export const resumeLocalTools = async (
         const receipt = saved?.metadata?.toolLifecycle;
         if (receipt?.executionAttemptId !== ticket.recoveryId || !receipt.resultFingerprint)
           throw error;
+        recovered.add(message.id);
       }
     }
     if (hasUnavailableReceipt) {
       stage = 'save-interruption';
       const error = {
         body: { toolExecution: 'unknown' },
-        message: 'The local tool was interrupted. Previously saved results are still available.',
+        message: t('localToolInterrupted', { ns: 'error' }),
         type: 'ApplicationRuntimeError' as ChatMessageError['type'],
       };
       get().internal_dispatchMessage(
@@ -178,11 +178,22 @@ export const resumeLocalTools = async (
     const refreshed = await messageService.getMessages(context);
     signal.throwIfAborted();
     const anotherRun = hasRunningOperation(operationId);
-    const superseded = wasSuperseded(refreshed) || wasSuperseded(get().dbMessagesMap[key] ?? []);
+    const superseded =
+      wasSuperseded(messages) ||
+      wasSuperseded(refreshed) ||
+      wasSuperseded(get().dbMessagesMap[key] ?? []);
+    const completeBatch =
+      !missingSibling &&
+      siblings.every(
+        ({ id }) =>
+          recovered.has(id) ||
+          refreshed.find((message) => message.id === id)?.metadata?.toolLifecycle
+            ?.resultFingerprint,
+      );
     if (!anotherRun && !superseded) get().replaceMessages(refreshed, { context });
     get().completeOperation(operationId);
     const stopped = siblings.some(({ id }) => byId.get(id)?.cancelled);
-    if (!anotherRun && !superseded && !stopped) {
+    if (!anotherRun && !superseded && !stopped && completeBatch) {
       activeMessage = siblings.at(-1)!;
       stage = 'continue-model';
       logToolHandoff('renderer_recovery_continuing', correlate(activeMessage));
@@ -191,9 +202,13 @@ export const resumeLocalTools = async (
         messages: get().messagesMap[key] ?? refreshed,
         parentMessageId: activeMessage.id,
         parentMessageType: 'tool',
+        workingModel:
+          parent.model && parent.provider
+            ? { model: parent.model, provider: parent.provider }
+            : undefined,
       });
     }
-    forgetBatch();
+    if (completeBatch || superseded || stopped) forgetBatch();
   } catch (error) {
     if (signal.aborted) {
       for (const { id } of siblings) {

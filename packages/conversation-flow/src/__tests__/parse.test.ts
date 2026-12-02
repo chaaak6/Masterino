@@ -62,6 +62,26 @@ describe('parse', () => {
       expect(serializeParseResult(result)).toEqual(outputs.assistantChainWithFollowup);
     });
 
+    it.each(['rejected', 'aborted'] as const)(
+      'keeps a %s tool terminal even if its prepared intent has no receipt',
+      (status) => {
+        const messages = inputs.assistantGroup.assistantWithTools.map((message) =>
+          message.role === 'tool'
+            ? {
+                ...message,
+                content: '',
+                metadata: { toolLifecycle: { intentFingerprint: 'intent' } },
+                pluginIntervention: { status },
+              }
+            : message,
+        );
+        const group = parse(messages).flatList.find((message) => message.role === 'assistantGroup');
+        const tool = group?.children?.find((child) => child.tools?.length)?.tools?.[0];
+        expect(tool?.intervention?.status).toBe(status);
+        expect(tool?.resultPending).toBeUndefined();
+      },
+    );
+
     it('keeps a persisted tool failure terminal even without a result receipt', () => {
       const messages = inputs.assistantGroup.assistantWithTools.map((message) =>
         message.role === 'tool'

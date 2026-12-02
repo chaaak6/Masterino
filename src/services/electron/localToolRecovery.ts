@@ -1,6 +1,8 @@
 import type { LocalToolCallRequest } from '@lobechat/device-gateway-client';
 import type { ExecutionApprovalMode } from '@lobechat/types';
 
+import { useUserStore } from '@/store/user';
+
 export interface LocalToolRecoveryTicket {
   apiName: string;
   approvalMode?: ExecutionApprovalMode;
@@ -10,13 +12,16 @@ export interface LocalToolRecoveryTicket {
   trace: NonNullable<LocalToolCallRequest['trace']>;
 }
 
-const storageKey = 'masterino:pending-local-tool-recovery';
+const getStorageKey = () => {
+  const userId = useUserStore.getState().user?.id;
+  return userId ? `masterino:pending-local-tool-recovery:${userId}` : undefined;
+};
 
 export const readLocalToolRecoveryTickets = (): LocalToolRecoveryTicket[] => {
   try {
-    const tickets: LocalToolRecoveryTicket[] = JSON.parse(
-      sessionStorage.getItem(storageKey) ?? '[]',
-    );
+    const key = getStorageKey();
+    if (!key) return [];
+    const tickets: LocalToolRecoveryTicket[] = JSON.parse(localStorage.getItem(key) ?? '[]');
     // A ticket can outlive the original renderer. The main process starts its
     // receipt expiry window only after the underlying execution has settled.
     return Array.isArray(tickets) ? tickets.filter((ticket) => ticket?.trace) : [];
@@ -27,7 +32,8 @@ export const readLocalToolRecoveryTickets = (): LocalToolRecoveryTicket[] => {
 
 const writeTickets = (tickets: LocalToolRecoveryTicket[]) => {
   try {
-    sessionStorage.setItem(storageKey, JSON.stringify(tickets));
+    const key = getStorageKey();
+    if (key) localStorage.setItem(key, JSON.stringify(tickets));
   } catch {
     // Storage can be disabled in an isolated renderer. The active tool can still finish normally.
   }

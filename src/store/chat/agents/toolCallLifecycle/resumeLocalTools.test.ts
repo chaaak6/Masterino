@@ -18,6 +18,11 @@ vi.mock('./adapters/chatStoreMessageAdapter', () => ({
   }),
 }));
 
+const { account } = vi.hoisted(() => ({ account: { id: 'qa' } }));
+vi.mock('@/store/user', () => ({
+  useUserStore: { getState: () => ({ user: account }) },
+}));
+
 const commitResult = vi.fn();
 const context = { agentId: 'agent-qa', topicId: 'topic-qa' };
 const plugin: ChatPluginPayload = {
@@ -76,6 +81,7 @@ const rememberTicket = () =>
 afterEach(() => {
   vi.restoreAllMocks();
   commitResult.mockClear();
+  localStorage.clear();
   sessionStorage.clear();
 });
 
@@ -114,19 +120,47 @@ it('syncs a recovered receipt and starts the next model step once', async () => 
   );
 });
 
-it('does not start an old model step when a user has already sent a newer message', async () => {
-  const native = vi.spyOn(gatewayConnectionService, 'executeLocalToolCall');
-  const store = createStore();
-  rememberTicket();
-
-  await resumeLocalTools(() => store, context, [
+it('saves an old result without replacing a newer turn or starting the model', async () => {
+  const native = vi.spyOn(gatewayConnectionService, 'executeLocalToolCall').mockResolvedValue({
+    content: 'local output',
+    success: true,
+  });
+  const messages: UIChatMessage[] = [
     assistant,
     tool,
     { content: 'next question', createdAt: 2, id: 'next', role: 'user', updatedAt: 2 },
-  ]);
+  ];
+  vi.spyOn(messageService, 'getMessages').mockResolvedValue(messages);
+  const store = createStore();
+  rememberTicket();
 
-  expect(native).not.toHaveBeenCalled();
-  expect(commitResult).not.toHaveBeenCalled();
+  await resumeLocalTools(() => store, context, messages);
+
+  expect(native).toHaveBeenCalledOnce();
+  expect(commitResult).toHaveBeenCalledOnce();
+  expect(store.replaceMessages).not.toHaveBeenCalled();
+  expect(store.executeClientAgent).not.toHaveBeenCalled();
+});
+
+it('saves the recoverable result while a sibling still needs approval', async () => {
+  vi.spyOn(gatewayConnectionService, 'executeLocalToolCall').mockResolvedValue({
+    content: 'local output',
+    success: true,
+  });
+  const messages = [
+    { ...assistant, tools: [...assistant.tools!, { ...plugin, id: 'other-call' }] },
+    tool,
+    { ...tool, id: 'other-tool', tool_call_id: 'other-call' },
+  ];
+  vi.spyOn(messageService, 'getMessages').mockResolvedValue(messages);
+  const store = createStore();
+  rememberTicket();
+
+  await resumeLocalTools(() => store, context, messages);
+
+  expect(commitResult).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ messageId: tool.id }),
+  );
   expect(store.executeClientAgent).not.toHaveBeenCalled();
 });
 
@@ -226,6 +260,7 @@ it('ends the run and preserves saved messages when the native process lost its r
     .mockResolvedValueOnce({ success: true });
   const store = createStore();
   rememberTicket();
+  sessionStorage.clear();
 
   await resumeLocalTools(() => store, context, [assistant, tool]);
   expect(readLocalToolRecoveryTickets()).toHaveLength(1);

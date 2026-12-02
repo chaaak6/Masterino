@@ -101,6 +101,20 @@ describe('Workspace Markdown preview', () => {
     expect(document.activeElement).toHaveTextContent('Footnote.');
   });
 
+  it('opens collapsed sections before focusing their heading', () => {
+    const { container } = show(
+      '[Jump](#hidden-heading)\n\n<details><summary>Outer</summary><details><summary>Inner</summary>\n\n## Hidden heading\n\n</details></details>',
+    );
+    const sections = [...container.querySelectorAll('details')];
+    expect(sections).toHaveLength(2);
+    expect(sections.every((section) => !section.open)).toBe(true);
+
+    fireEvent.click(screen.getByRole('link', { name: 'Jump' }));
+
+    expect(sections.every((section) => section.open)).toBe(true);
+    expect(screen.getByRole('heading', { name: 'Hidden heading' })).toHaveFocus();
+  });
+
   it('keeps relative self-links inside the current document instead of reopening its file tab', () => {
     const open = vi.fn();
     show('[Jump](./README.md#intro)\n\n## Intro', open);

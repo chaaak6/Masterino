@@ -852,12 +852,15 @@ export class FlatListBuilder {
             if (toolMsg.pluginState) result.state = toolMsg.pluginState;
 
             const lifecycle = toolMsg.metadata?.toolLifecycle;
+            const interventionStatus = toolMsg.pluginIntervention?.status;
             const resultPending =
-              toolMsg.toolResultAcknowledged === false ||
-              (!toolMsg.toolResultAcknowledged &&
-                !result.error &&
-                !!lifecycle?.intentFingerprint &&
-                !lifecycle.resultFingerprint);
+              interventionStatus !== 'rejected' &&
+              interventionStatus !== 'aborted' &&
+              (toolMsg.toolResultAcknowledged === false ||
+                (!toolMsg.toolResultAcknowledged &&
+                  !result.error &&
+                  !!lifecycle?.intentFingerprint &&
+                  !lifecycle.resultFingerprint));
             const toolWithResult: ChatToolPayloadWithResult = {
               ...tool,
               intervention: toolMsg.pluginIntervention,

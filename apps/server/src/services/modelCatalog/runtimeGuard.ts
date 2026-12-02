@@ -5,6 +5,7 @@ import { ModelProvider } from 'model-bank';
 import type { LobeChatDatabase } from '@/database/type';
 import { NewApiService } from '@/server/services/newApi';
 
+import { getExcludedAihubModelIds } from './availability';
 import { ModelCatalogRepository } from './repository';
 
 const modelCallMethods = new Set([
@@ -32,11 +33,7 @@ export const withCurrentModelAccess = (
       return async (payload: { model?: string }, ...args: unknown[]) => {
         if (!payload.model) return value.apply(target, [payload, ...args]);
         const settings = await new ModelCatalogRepository(db).settings();
-        if (
-          settings.availability?.some(
-            ({ modelId, retired }) => retired && modelId === payload.model,
-          )
-        )
+        if (getExcludedAihubModelIds(settings).has(payload.model))
           throw new TRPCError({
             code: 'FORBIDDEN',
             message: '该 Aihub 模型已下架，请选择其他模型。',

@@ -267,6 +267,12 @@ const WorkspaceMarkdown = memo<WorkspaceMarkdownProps>(
       setNotice(target ? undefined : 'heading');
       if (!target) return;
 
+      let details = target.parentElement?.closest('details');
+      while (details) {
+        details.open = true;
+        details = details.parentElement?.closest('details');
+      }
+
       target.tabIndex = -1;
       target.focus({ preventScroll: true });
       target.scrollIntoView?.({ block: 'nearest' });
