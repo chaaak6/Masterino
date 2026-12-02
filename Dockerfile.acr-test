@@ -153,8 +153,9 @@ RUN --mount=type=cache,id=masterino-next-cache,target=/app/.next/cache,sharing=l
     --mount=type=cache,id=masterino-build-cache,target=/app/node_modules/.cache,sharing=locked \
     pnpm run build:spa && pnpm run build:spa:mobile && pnpm run build:spa:auth && \
     pnpm run build:spa:copy && \
+    (cat /sys/fs/cgroup/memory.max 2>/dev/null || true) && \
     NEXT_TELEMETRY_DISABLED=1 RAYON_NUM_THREADS=2 UV_THREADPOOL_SIZE=2 \
-    NODE_OPTIONS=--max-old-space-size=3840 DOCKER=true pnpm exec next build --webpack
+    NODE_OPTIONS=--max-old-space-size=6656 DOCKER=true pnpm exec next build --webpack
 
 ## Application image, copy all the files for production
 FROM ${BASE_REGISTRY}/busybox:1.37 AS app
