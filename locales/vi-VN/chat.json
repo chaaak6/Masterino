@@ -1122,6 +1122,7 @@
   "workingPanel.localFile.error": "Không thể tải tệp này",
   "workingPanel.localFile.preview.headingNotFound": "Không tìm thấy tiêu đề",
   "workingPanel.localFile.preview.imageUnavailable": "Không thể tải hình ảnh",
+  "workingPanel.localFile.preview.openExternalSeparately": "Hãy mở riêng tệp được liên kết để cấp quyền truy cập.",
   "workingPanel.localFile.preview.openVideo": "Mở bằng trình phát của hệ thống",
   "workingPanel.localFile.preview.openVideoError": "Không thể mở video này",
   "workingPanel.localFile.preview.raw": "Thô",
