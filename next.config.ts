@@ -33,4 +33,12 @@ if (process.env.NODE_ENV === 'development' && process.env.MASTERINO_DEV_ENV === 
   };
 }
 
+if (process.env.MASTERINO_BUILD_LOW_MEMORY === 'true') {
+  nextConfig.experimental = {
+    ...nextConfig.experimental,
+    cpus: 2,
+    turbopackMemoryLimit: 2.5 * 1024 * 1024 * 1024,
+  };
+}
+
 export default nextConfig;
