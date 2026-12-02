@@ -42,6 +42,19 @@ test('retires an upstream model in both manual and silent refresh, then restores
   await expect(modelOption).toHaveCount(0);
   await expect(client.getByRole('button', { name: 'bdd-chat', exact: true })).toBeVisible();
 
+  try {
+    await request.post(`${backend}/bdd/state`, {
+      data: { environmentExcluded: ['bdd-vision'] },
+    });
+    await page.reload();
+    await expect(row).toContainText('已下架');
+    await expect(row).toContainText('环境配置排除');
+    await expect(row.getByRole('button', { name: '恢复同步', exact: true })).toBeDisabled();
+  } finally {
+    await request.post(`${backend}/bdd/state`, { data: { environmentExcluded: [] } });
+  }
+
+  await page.reload();
   await row.getByRole('button', { name: '恢复同步', exact: true }).click();
   const restore = page.getByRole('dialog', { name: '恢复模型同步' });
   await restore.getByRole('textbox', { name: '变更原因' }).fill('验证恢复同步');

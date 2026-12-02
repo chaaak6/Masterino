@@ -20,6 +20,29 @@ afterEach(() => {
   vi.useRealTimers();
 });
 describe('silent refresh scheduling and races', () => {
+  it('keeps the prior revision for an overtaken result without reporting a failure', async () => {
+    const check = vi
+      .fn()
+      .mockResolvedValueOnce({ status: 'unchanged', revision: 'current', stale: false })
+      .mockResolvedValueOnce({ status: 'changed', revision: 'overtaken', models: [], stale: false })
+      .mockResolvedValue({ status: 'unchanged', revision: 'current', stale: false });
+    const controller = new SilentModelRefreshController({
+      check,
+      apply: () => 'superseded',
+      clear: () => {},
+    });
+    stop = controller.start();
+    await vi.advanceTimersByTimeAsync(1001);
+
+    controller.requestCheck('retry');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(getCatalogCheckStatus()).toBe('idle');
+
+    controller.requestCheck('retry');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(check).toHaveBeenNthCalledWith(3, 'current', expect.any(AbortSignal));
+  });
+
   it('discards a late response when a manual refresh starts', async () => {
     let resolve!: (value: any) => void;
     const sink = { apply: () => {}, clear: () => {} };

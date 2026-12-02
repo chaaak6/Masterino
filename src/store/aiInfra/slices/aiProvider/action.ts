@@ -214,13 +214,14 @@ const buildProviderModelLists = async (
     providerId: string,
   ) => Promise<ProviderModelListItem[]>,
 ) => {
-  return Promise.all(
+  const groups = await Promise.all(
     providers.map(async (provider) => ({
       ...provider,
       children: await collector(enabledAiModels, provider.id),
       name: provider.name || provider.id,
     })),
   );
+  return groups.filter(({ id, children }) => id !== 'newapi' || children.length > 0);
 };
 
 /**
@@ -330,7 +331,7 @@ export class AiProviderActionImpl {
     userId: string,
     signal?: AbortSignal,
     availabilityVersion = 0,
-  ): Promise<boolean> => {
+  ): Promise<boolean | 'superseded'> => {
     const current = this.#get();
     const providers = current.enabledAiProviders ?? [];
     const enabled = mergeSilentCatalogModels(current.enabledAiModels ?? [], models);
@@ -339,12 +340,8 @@ export class AiProviderActionImpl {
       buildImageProviderModelLists(providers, enabled),
       buildVideoProviderModelLists(providers, enabled),
     ]);
-    if (
-      signal?.aborted ||
-      useUserStore.getState().user?.id !== userId ||
-      availabilityVersion < (this.#get().aihubAvailabilityVersion ?? 0)
-    )
-      return false;
+    if (signal?.aborted || useUserStore.getState().user?.id !== userId) return false;
+    if (availabilityVersion < (this.#get().aihubAvailabilityVersion ?? 0)) return 'superseded';
     this.#set(
       {
         aihubAvailabilityVersion: availabilityVersion,

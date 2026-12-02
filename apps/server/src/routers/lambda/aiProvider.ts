@@ -143,6 +143,18 @@ export const aiProviderRouter = router({
         state.enabledAiModels,
         catalogSettings,
       );
+      const aihubModelTypes = new Set(
+        models
+          .filter((model) => model.providerId === ModelProvider.NewAPI)
+          .map((model) => model.type),
+      );
+      const providersForType = (
+        providers: AiProviderRuntimeState['enabledAiProviders'],
+        type: 'chat' | 'image' | 'video',
+      ) =>
+        providers.filter(
+          (provider) => provider.id !== ModelProvider.NewAPI || aihubModelTypes.has(type),
+        );
       return {
         ...state,
         aihubAvailabilityVersion: catalogSettings.availabilityVersion ?? 0,
@@ -157,6 +169,9 @@ export const aiProviderRouter = router({
                 },
               },
         ),
+        enabledChatAiProviders: providersForType(state.enabledChatAiProviders, 'chat'),
+        enabledImageAiProviders: providersForType(state.enabledImageAiProviders, 'image'),
+        enabledVideoAiProviders: providersForType(state.enabledVideoAiProviders, 'video'),
       };
     }),
 

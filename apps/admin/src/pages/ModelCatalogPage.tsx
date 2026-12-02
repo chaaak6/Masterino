@@ -254,10 +254,15 @@ export default function ModelCatalogPage() {
                   },
                   {
                     title: 'Masterino 状态',
-                    render: (_, row) => {
-                      if (row.environmentExcluded) return <Tag>环境配置排除</Tag>;
-                      return row.availability?.retired ? <Tag color="red">已下架</Tag> : '未下架';
-                    },
+                    render: (_, row) =>
+                      row.availability?.retired || row.environmentExcluded ? (
+                        <Space wrap>
+                          {row.availability?.retired && <Tag color="red">已下架</Tag>}
+                          {row.environmentExcluded && <Tag>环境配置排除</Tag>}
+                        </Space>
+                      ) : (
+                        '未下架'
+                      ),
                   },
                   {
                     title: '上下文',

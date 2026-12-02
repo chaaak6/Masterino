@@ -64,3 +64,29 @@ it('rejects a retired model even when published descriptions are disabled', asyn
   await (guarded as any).chat({ model: 'model-b' });
   expect(chat).toHaveBeenCalledTimes(1);
 });
+
+it.each([
+  { deploymentEnabled: 'false', settingsEnabled: true },
+  { deploymentEnabled: 'true', settingsEnabled: false },
+])(
+  'preserves live calls for environment-only exclusions when either directory switch is off (%o)',
+  async ({ deploymentEnabled, settingsEnabled }) => {
+    vi.stubEnv('MASTERINO_MODEL_CATALOG_ENABLED', deploymentEnabled);
+    vi.stubEnv('AIHUB_HIDDEN_MODELS', 'model-a');
+    vi.spyOn(ModelCatalogRepository.prototype, 'settings').mockResolvedValue({
+      enabled: settingsEnabled,
+      generation: 'test',
+      silentRefreshEnabled: true,
+    });
+    const chat = vi.fn(async () => ({ ok: true }));
+    const guarded = withCurrentModelAccess(
+      { chat } as unknown as ModelRuntime,
+      {} as LobeChatDatabase,
+      'user',
+      'newapi',
+    );
+
+    await expect(guarded.chat({ model: 'model-a', messages: [] })).resolves.toEqual({ ok: true });
+    expect(chat).toHaveBeenCalledTimes(1);
+  },
+);

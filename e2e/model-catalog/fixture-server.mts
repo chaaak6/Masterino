@@ -103,6 +103,7 @@ const server = createServer(async (req, res) => {
     accessible = initialModels;
     bridgeOffline = false;
     empty = false;
+    delete process.env.AIHUB_HIDDEN_MODELS;
     calls.length = 0;
     return send(res, { ok: true });
   }
@@ -152,6 +153,9 @@ const server = createServer(async (req, res) => {
       if (patch.accessible) accessible = patch.accessible;
       if (patch.bridgeOffline !== undefined) bridgeOffline = patch.bridgeOffline;
       if (patch.empty !== undefined) empty = patch.empty;
+      if (patch.environmentExcluded) {
+        process.env.AIHUB_HIDDEN_MODELS = patch.environmentExcluded.join(',');
+      }
     }
     return send(res, { accessible, bridgeOffline, calls });
   }

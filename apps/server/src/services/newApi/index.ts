@@ -1,4 +1,4 @@
-import { DEFAULT_MODEL } from '@lobechat/business-const';
+import { DEFAULT_MODEL, getAihubHiddenModelIds } from '@lobechat/business-const';
 import {
   filterAiProviderChatEligibleModels,
   getModelCatalogFromSettings,
@@ -1390,7 +1390,7 @@ export class NewApiService {
       user_id: binding.newApiUserId,
       name: getManagedTokenName(),
     });
-    if (!ids.includes(modelId))
+    if (!ids.includes(modelId) || getAihubHiddenModelIds().includes(modelId))
       throw new TRPCError({
         code: 'FORBIDDEN',
         message: 'Aihub model is no longer available to this user',

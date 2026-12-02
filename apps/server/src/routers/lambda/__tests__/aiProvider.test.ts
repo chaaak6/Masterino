@@ -214,12 +214,12 @@ describe('aiProviderRouter', () => {
       expect(mockGetState).toHaveBeenCalledWith(KeyVaultsGateKeeper.getUserKeyVaults);
     });
 
-    it('drops a retired Aihub model from the initial runtime list even with descriptions disabled', async () => {
+    it('drops a retired model and its now-empty Aihub category even with descriptions disabled', async () => {
       vi.mocked(ModelCatalogRepository.prototype.settings).mockResolvedValue({
         ...defaultCatalogSettings,
         availability: [
           {
-            modelId: 'old-chat',
+            modelId: 'old-image',
             retired: true,
             updatedAt: '2026-11-27T00:00:00Z',
             updatedBy: 'admin',
@@ -228,18 +228,26 @@ describe('aiProviderRouter', () => {
         ],
         availabilityVersion: 1,
       });
-      const retired = { id: 'old-chat', enabled: true, providerId: 'newapi', type: 'chat' };
-      const stillEnabled = { ...retired, id: 'new-chat' };
+      const retired = { id: 'old-image', enabled: true, providerId: 'newapi', type: 'image' };
+      const stillEnabled = { ...retired, id: 'new-chat', type: 'chat' };
       const otherProvider = { ...retired, providerId: 'custom' };
+      const aihub = { id: 'newapi', name: 'Aihub' };
+      const custom = { id: 'custom', name: 'Custom' };
       vi.mocked(AiInfraRepos).prototype.getAiProviderRuntimeState = vi.fn().mockResolvedValue({
         ...mockRuntimeState,
         enabledAiModels: [retired, stillEnabled, otherProvider],
+        enabledAiProviders: [aihub, custom],
+        enabledChatAiProviders: [aihub],
+        enabledImageAiProviders: [aihub, custom],
       });
 
       const caller = aiProviderRouter.createCaller(createMockContext());
       const result = await caller.getAiProviderRuntimeState({});
       expect(result.aihubAvailabilityVersion).toBe(1);
       expect(result.enabledAiModels).toEqual([stillEnabled, otherProvider]);
+      expect(result.enabledAiProviders).toEqual([aihub, custom]);
+      expect(result.enabledChatAiProviders).toEqual([aihub]);
+      expect(result.enabledImageAiProviders).toEqual([custom]);
     });
   });
 
