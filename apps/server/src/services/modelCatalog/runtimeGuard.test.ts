@@ -69,7 +69,7 @@ it.each([
   { deploymentEnabled: 'false', settingsEnabled: true },
   { deploymentEnabled: 'true', settingsEnabled: false },
 ])(
-  'preserves live calls for environment-only exclusions when either directory switch is off (%o)',
+  'rejects an environment-excluded model when either directory switch is off (%o)',
   async ({ deploymentEnabled, settingsEnabled }) => {
     vi.stubEnv('MASTERINO_MODEL_CATALOG_ENABLED', deploymentEnabled);
     vi.stubEnv('AIHUB_HIDDEN_MODELS', 'model-a');
@@ -86,7 +86,11 @@ it.each([
       'newapi',
     );
 
-    await expect(guarded.chat({ model: 'model-a', messages: [] })).resolves.toEqual({ ok: true });
-    expect(chat).toHaveBeenCalledTimes(1);
+    await expect(guarded.chat({ model: 'model-a', messages: [] })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(chat).not.toHaveBeenCalled();
+    await expect(guarded.chat({ model: 'model-b', messages: [] })).resolves.toEqual({ ok: true });
+    expect(chat).toHaveBeenCalledOnce();
   },
 );

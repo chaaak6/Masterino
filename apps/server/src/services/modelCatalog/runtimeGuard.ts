@@ -1,3 +1,4 @@
+import { isAihubModelHidden } from '@lobechat/business-const';
 import type { ModelRuntime } from '@lobechat/model-runtime';
 import { TRPCError } from '@trpc/server';
 import { ModelProvider } from 'model-bank';
@@ -31,6 +32,11 @@ export const withCurrentModelAccess = (
       if (!modelCallMethods.has(String(property))) return value.bind(target);
       return async (payload: { model?: string }, ...args: unknown[]) => {
         if (!payload.model) return value.apply(target, [payload, ...args]);
+        if (isAihubModelHidden(payload.model))
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'Aihub model is unavailable',
+          });
         const settings = await new ModelCatalogRepository(db).settings();
         if (
           settings.availability?.some(

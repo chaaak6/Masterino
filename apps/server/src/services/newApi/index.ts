@@ -45,7 +45,10 @@ import {
 } from '@/database/schemas';
 import type { LobeChatDatabase } from '@/database/type';
 import { KeyVaultsGateKeeper } from '@/server/modules/KeyVaultsEncrypt';
-import { getExcludedAihubModelIds } from '@/server/services/modelCatalog/availability';
+import {
+  getExcludedAihubModelIds,
+  getRetiredAihubModelIds,
+} from '@/server/services/modelCatalog/availability';
 import { ModelCatalogRepository } from '@/server/services/modelCatalog/repository';
 
 import { NewApiBridgeClient, NewApiBridgeError } from './bridgeClient';
@@ -1126,6 +1129,7 @@ export class NewApiService {
     const catalog = new ModelCatalogRepository(this.db);
     const reconcile = async (database: LobeChatDatabase, settings: ModelCatalogSettings) => {
       const excluded = getExcludedAihubModelIds(settings);
+      const retired = new Set(getRetiredAihubModelIds(settings));
       const aiModelModel = new AiModelModel(database, this.userId);
       const existingModels = await aiModelModel.getModelListByProviderId(ModelProvider.NewAPI);
       const existingById = new Map(existingModels.map((model) => [model.id, model]));
@@ -1155,7 +1159,7 @@ export class NewApiService {
         if (
           existing.source === AiModelSourceEnum.Remote &&
           !incomingIds.has(existing.id) &&
-          !excluded.has(existing.id)
+          !retired.has(existing.id)
         ) {
           await aiModelModel.delete(existing.id, ModelProvider.NewAPI);
         }

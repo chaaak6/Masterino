@@ -1353,10 +1353,11 @@ describe('NewApiService', () => {
       source: 'remote',
     };
     mocks.getModelListByProviderId
-      .mockResolvedValueOnce([storedRetiredModel])
+      .mockResolvedValueOnce([storedRetiredModel, { id: 'glm-5.1', source: 'remote' }])
       .mockResolvedValueOnce([storedRetiredModel]);
 
     const synced = await service.syncModels();
+    expect(mocks.deleteAiModel).toHaveBeenCalledExactlyOnceWith('glm-5.1', 'newapi');
 
     expect(synced.models.map((model: any) => model.id)).toEqual(['glm-5.2']);
     expect(synced.defaultModel).toBe('glm-5.2');
