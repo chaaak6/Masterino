@@ -75,6 +75,16 @@ const decodePathSegment = (segment: string): string => {
 
 const toSlashPath = (filePath: string): string => filePath.replaceAll('\\', '/');
 
+export const isSameMarkdownDocument = (target: string | undefined, current: string): boolean => {
+  if (!target) return false;
+  if (target === current) return true;
+  const path = toSlashPath(current);
+  return (
+    (/^[a-z]:\//i.test(path) || path.startsWith('//')) &&
+    toSlashPath(target).toLowerCase() === path.toLowerCase()
+  );
+};
+
 const fromSlashPath = (filePath: string, sourcePath: string): string => {
   const usesWindowsSeparator = sourcePath.includes('\\') && !sourcePath.includes('/');
   return usesWindowsSeparator ? filePath.replaceAll('/', '\\') : filePath;

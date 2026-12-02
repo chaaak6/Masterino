@@ -125,6 +125,39 @@ describe('Workspace Markdown preview', () => {
     expect(open).not.toHaveBeenCalled();
   });
 
+  it('returns to the start of the current document for a self-link without a fragment', () => {
+    const open = vi.fn();
+    const { container } = show('## Intro\n\n[Back to start](./README.md)', open);
+    fireEvent.click(screen.getByText('Back to start'));
+    expect(container.firstElementChild).toHaveFocus();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it.each(['C:\\ws\\README.md', '\\\\server\\share\\README.md'])(
+    'keeps a Windows Markdown self-link with a different case in the current preview (%s)',
+    (filePath) => {
+      const open = vi.fn();
+      render(
+        <WorkspaceMarkdown
+          content={'[Jump](ReadMe.md#intro)\n\n## Intro'}
+          filePath={filePath}
+          workingDirectory={filePath.slice(0, filePath.lastIndexOf('\\'))}
+          onOpenFile={open}
+        />,
+      );
+      fireEvent.click(screen.getByText('Jump'));
+      expect(screen.getByRole('heading', { name: 'Intro' })).toHaveFocus();
+      expect(open).not.toHaveBeenCalled();
+    },
+  );
+
+  it('shows a visible status when the target needs its own authorization', () => {
+    const open = vi.fn(() => false);
+    show('[Another file](other.md)', open);
+    fireEvent.click(screen.getByText('Another file'));
+    expect(screen.getByRole('status')).toBeVisible();
+  });
+
   it('loads protocol-relative images and follows protocol-relative links over HTTPS', () => {
     const open = vi.fn();
     show('![Badge](//cdn.example.com/badge.png) · [Docs](//cdn.example.com/docs)', open);
@@ -179,6 +212,25 @@ describe('Workspace Markdown preview', () => {
         'video[src="https://example.com/movie.mp4"], source[src="https://example.com/movie.mp4"]',
       ),
     ).not.toBeNull();
+  });
+
+  it('uses a direct video source child for a restricted local preview or an HTTPS video', () => {
+    const open = vi.fn();
+    const { container } = show(
+      [
+        '<video controls><source src="assets/demo.mp4" type="video/mp4"></video>',
+        '<video controls><source src="https://example.com/movie.mp4" type="video/mp4"></video>',
+      ].join('\n\n'),
+      open,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /demo\.mp4/ }));
+    expect(open).toHaveBeenCalledExactlyOnceWith({
+      deviceId: 'test-device',
+      filePath: '/workspace/docs/assets/demo.mp4',
+      workingDirectory: '/workspace',
+    });
+    expect(container.querySelector('video[src="https://example.com/movie.mp4"]')).not.toBeNull();
   });
 
   it('renders folding and ordinary Markdown while limiting raw HTML and local paths', () => {

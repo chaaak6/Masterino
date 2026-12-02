@@ -1262,6 +1262,8 @@ export default {
   'workingPanel.localFile.error': "Couldn't load this file",
   'workingPanel.localFile.preview.headingNotFound': 'Heading not found',
   'workingPanel.localFile.preview.imageUnavailable': 'Image unavailable',
+  'workingPanel.localFile.preview.openExternalSeparately':
+    'Open the linked file separately to authorize access.',
   'workingPanel.localFile.preview.openVideo': 'Open in system player',
   'workingPanel.localFile.preview.openVideoError': 'Could not open this video',
   'workingPanel.localFile.preview.raw': 'Raw',

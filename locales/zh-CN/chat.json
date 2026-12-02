@@ -1122,6 +1122,7 @@
   "workingPanel.localFile.error": "无法加载此文件",
   "workingPanel.localFile.preview.headingNotFound": "找不到该章节",
   "workingPanel.localFile.preview.imageUnavailable": "无法加载图片",
+  "workingPanel.localFile.preview.openExternalSeparately": "请单独打开链接指向的文件并授权访问。",
   "workingPanel.localFile.preview.openVideo": "用系统播放器打开",
   "workingPanel.localFile.preview.openVideoError": "无法打开此视频",
   "workingPanel.localFile.preview.raw": "原文",

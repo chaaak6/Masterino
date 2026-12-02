@@ -17,6 +17,32 @@ const schema: NonNullable<Parameters<typeof rehypeSanitize>[0]> = {
   tagNames: [...(defaultSchema.tagNames ?? []), 'details', 'summary', 'video'],
 };
 
+const isVideoSource = (child: ElementContent): child is Element =>
+  child.type === 'element' &&
+  child.tagName === 'source' &&
+  typeof child.properties.src === 'string' &&
+  child.properties.src.trim().length > 0;
+
+// Raw inline Markdown can emit <video> and its first <source> as siblings.
+// Either form is promoted before sanitizing and uses the same video[src] rules.
+const normalizeVideoSources = () => (tree: Root) => {
+  visit(tree, 'element', (node, index, parent) => {
+    if (node.tagName !== 'video' || node.properties.src) return;
+    const directSource = node.children.find(isVideoSource);
+    const next =
+      !directSource &&
+      typeof index === 'number' &&
+      parent?.type === 'element' &&
+      parent.tagName === 'p'
+        ? parent.children
+            .slice(index + 1)
+            .find((child) => child.type !== 'text' || child.value.trim())
+        : undefined;
+    const source = directSource ?? (next && isVideoSource(next) ? next : undefined);
+    if (source) node.properties.src = source.properties.src;
+  });
+};
+
 const alertMarker = /^(\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\])[\t ]+(?=\S)/;
 
 // The built-in alert renderer expects a marker followed by a newline.
@@ -53,6 +79,7 @@ const prepareDocument = () => (tree: Root) => {
 // Run before the UI library's alert and KaTeX plugins, which generate their own markup.
 export const workspaceMarkdownPlugins = [
   rehypeRaw,
+  normalizeVideoSources,
   [rehypeSanitize, schema],
   prepareDocument,
 ] satisfies NonNullable<MarkdownProps['rehypePluginsAhead']>;

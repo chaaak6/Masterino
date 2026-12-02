@@ -13,7 +13,11 @@ import { localFileKeys } from '@/libs/swr/keys';
 import { type LocalFilePreview, projectFileService } from '@/services/projectFile';
 import { useChatStore } from '@/store/chat';
 import { chatPortalSelectors } from '@/store/chat/selectors';
-import { createLocalFileTabId } from '@/store/chat/slices/portal/helpers';
+import {
+  createLocalFileTabId,
+  getLocalFileTabId,
+  isMarkdownPreviewPath,
+} from '@/store/chat/slices/portal/helpers';
 import type { OpenLocalFileEntry } from '@/store/chat/slices/portal/initialState';
 import {
   parseSkillMarkdownFrontmatter,
@@ -61,8 +65,6 @@ const ImagePreview = memo<ImagePreviewProps>(({ blob, filename }) => {
 ImagePreview.displayName = 'ImagePreview';
 
 // ============== TextPreviewPane ==============
-
-const MARKDOWN_EXTS = new Set(['md', 'mdx', 'markdown']);
 
 const frontmatterStyles = createStaticStyles(({ css }) => ({
   card: css`
@@ -124,6 +126,7 @@ const NO_TOPIC_KEY = '__no_topic__';
 
 interface TextPreviewPaneProps {
   activeTopicId?: string | null;
+  allowExternalFilePreview?: boolean;
   content: string;
   contentType?: string;
   deviceId?: string;
@@ -140,6 +143,7 @@ interface TextPreviewPaneProps {
 const TextPreviewPane = memo<TextPreviewPaneProps>(
   ({
     activeTopicId,
+    allowExternalFilePreview,
     content,
     contentType,
     deviceId,
@@ -153,7 +157,7 @@ const TextPreviewPane = memo<TextPreviewPaneProps>(
     workingDirectory,
   }) => {
     const { t } = useTranslation('chat');
-    const isMarkdown = useMemo(() => MARKDOWN_EXTS.has(ext.toLowerCase()), [ext]);
+    const isMarkdown = isMarkdownPreviewPath(filePath);
     const isHtml = useMemo(
       () => isHtmlFile({ fileType: contentType, path: filePath }),
       [contentType, filePath],
@@ -232,9 +236,20 @@ const TextPreviewPane = memo<TextPreviewPaneProps>(
       ComponentProps<typeof WorkspaceMarkdown>['onOpenFile']
     >(
       ({ fragment, ...target }) => {
+        if (allowExternalFilePreview) {
+          const targetId = createLocalFileTabId(target);
+          const authorized = useChatStore
+            .getState()
+            .openLocalFiles.some(
+              (entry) => entry.allowExternalFilePreview && getLocalFileTabId(entry) === targetId,
+            );
+          if (!authorized) return false;
+          openLocalFile({ ...target, allowExternalFilePreview: true, markdownFragment: fragment });
+          return;
+        }
         openLocalFile({ ...target, markdownFragment: fragment, workspaceOnly: true });
       },
-      [openLocalFile],
+      [allowExternalFilePreview, openLocalFile],
     );
 
     const [modeByScope, setModeByScope] = useState<Record<string, TextPreviewMode>>({});
@@ -442,6 +457,7 @@ const ActiveFileView = memo<ActiveFileViewProps>(({ activeTopicId, file }) => {
   return (
     <TextPreviewPane
       activeTopicId={activeTopicId}
+      allowExternalFilePreview={allowExternalFilePreview}
       content={preview.content}
       contentType={preview.contentType}
       deviceId={deviceId}

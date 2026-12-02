@@ -14,7 +14,11 @@ import {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { resolveMarkdownNetworkUrl, resolveMarkdownRelativeAssetPath } from './Body.helpers';
+import {
+  isSameMarkdownDocument,
+  resolveMarkdownNetworkUrl,
+  resolveMarkdownRelativeAssetPath,
+} from './Body.helpers';
 import MarkdownImage from './MarkdownImage';
 import { workspaceMarkdownPlugins } from './workspaceMarkdownPlugins';
 
@@ -31,7 +35,7 @@ interface WorkspaceMarkdownProps {
   filePath: string;
   navigation?: { fragment: string; id: string };
   onNavigationHandled?: (requestId: string) => void;
-  onOpenFile: (target: WorkspaceFileLink) => void;
+  onOpenFile: (target: WorkspaceFileLink) => boolean | void;
   workingDirectory: string;
 }
 
@@ -40,7 +44,7 @@ interface WorkspaceDocument {
   filePath: string;
   goToFragment: (fragment: string) => void;
   onOpenFile: WorkspaceMarkdownProps['onOpenFile'];
-  setNotice: (notice: 'file' | 'heading' | undefined) => void;
+  setNotice: (notice: 'external' | 'file' | 'heading' | undefined) => void;
   workingDirectory: string;
 }
 
@@ -129,8 +133,7 @@ const WorkspaceLink = ({
     src: href,
     workingDirectory,
   });
-  const sameDocument = target === filePath;
-  if (href.startsWith('#') || (sameDocument && fragment)) {
+  if (href.startsWith('#') || isSameMarkdownDocument(target, filePath)) {
     return (
       <a
         {...props}
@@ -156,15 +159,13 @@ const WorkspaceLink = ({
           setNotice('file');
           return;
         }
-        setNotice(undefined);
-        if (!sameDocument) {
-          onOpenFile({
-            deviceId,
-            filePath: target,
-            ...(fragment ? { fragment } : {}),
-            workingDirectory,
-          });
-        }
+        const opened = onOpenFile({
+          deviceId,
+          filePath: target,
+          ...(fragment ? { fragment } : {}),
+          workingDirectory,
+        });
+        setNotice(opened === false ? 'external' : undefined);
       }}
     >
       {children}
@@ -201,8 +202,8 @@ const WorkspaceVideoLink = ({
   return (
     <WorkspaceFileAction
       onClick={() => {
-        setNotice(undefined);
-        onOpenFile({ deviceId, filePath: target, workingDirectory });
+        const opened = onOpenFile({ deviceId, filePath: target, workingDirectory });
+        setNotice(opened === false ? 'external' : undefined);
       }}
     >
       {t('workingPanel.files.open')} {target.split(/[\\/]/).at(-1)}
@@ -260,9 +261,15 @@ const WorkspaceMarkdown = memo<WorkspaceMarkdownProps>(
   }) => {
     const { t } = useTranslation('chat');
     const root = useRef<HTMLDivElement>(null);
-    const [notice, setNotice] = useState<'file' | 'heading'>();
+    const [notice, setNotice] = useState<'external' | 'file' | 'heading'>();
 
     const goToFragment = useCallback((fragment: string) => {
+      if (!fragment) {
+        setNotice(undefined);
+        root.current?.focus({ preventScroll: true });
+        root.current?.scrollIntoView?.({ block: 'start' });
+        return;
+      }
       const target = findFragment(root.current, fragment);
       setNotice(target ? undefined : 'heading');
       if (!target) return;
@@ -291,7 +298,7 @@ const WorkspaceMarkdown = memo<WorkspaceMarkdownProps>(
     );
 
     return (
-      <div ref={root}>
+      <div ref={root} tabIndex={-1}>
         {notice && (
           <div
             role="status"
@@ -304,9 +311,11 @@ const WorkspaceMarkdown = memo<WorkspaceMarkdownProps>(
             }}
           >
             {t(
-              notice === 'file'
-                ? 'workingPanel.localFile.error'
-                : 'workingPanel.localFile.preview.headingNotFound',
+              {
+                external: 'workingPanel.localFile.preview.openExternalSeparately',
+                file: 'workingPanel.localFile.error',
+                heading: 'workingPanel.localFile.preview.headingNotFound',
+              }[notice],
             )}
           </div>
         )}
