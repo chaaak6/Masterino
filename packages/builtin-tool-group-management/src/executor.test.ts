@@ -275,6 +275,30 @@ describe('GroupManagementExecutor', () => {
     });
   });
 
+  it('rejects supervisor self-delegation for member tasks before scheduling execution', async () => {
+    const registerAfterCompletion = vi.fn();
+    const ctx = createMockContext(
+      {
+        triggerBroadcast: vi.fn(),
+        triggerDelegate: vi.fn(),
+        triggerExecuteTask: vi.fn(),
+        triggerExecuteTasks: vi.fn(),
+        triggerSpeak: vi.fn(),
+      },
+      'supervisor-agent',
+      registerAfterCompletion,
+    );
+    const task = { agentId: 'supervisor-agent', instruction: 'Do something', title: 'Task' };
+
+    await expect(groupManagementExecutor.executeAgentTask(task, ctx)).resolves.toMatchObject({
+      success: false,
+    });
+    await expect(
+      groupManagementExecutor.executeAgentTasks({ tasks: [task] }, ctx),
+    ).resolves.toMatchObject({ success: false });
+    expect(registerAfterCompletion).not.toHaveBeenCalled();
+  });
+
   describe('executeAgentTask', () => {
     beforeEach(() => {
       vi.clearAllMocks();

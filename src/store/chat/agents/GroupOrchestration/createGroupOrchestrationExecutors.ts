@@ -897,14 +897,18 @@ export const createGroupOrchestrationExecutors = (
           resultContent,
         );
         if (taskMessageId && !localThreadId) {
-          const deleted = await messageService.removeMessage(taskMessageId).catch((failure) => {
-            log('Failed to remove task placeholder: %O', failure);
-          });
-          if (deleted?.success) {
-            get().internal_dispatchMessage(
-              { id: taskMessageId, type: 'deleteMessage' },
-              messageOperation,
-            );
+          if (cancelled) {
+            const deleted = await messageService.removeMessage(taskMessageId).catch((failure) => {
+              log('Failed to remove task placeholder: %O', failure);
+            });
+            if (deleted?.success) {
+              get().internal_dispatchMessage(
+                { id: taskMessageId, type: 'deleteMessage' },
+                messageOperation,
+              );
+            } else {
+              await saveTaskCreationFailure(taskMessageId, resultContent, state.operationId);
+            }
           } else {
             await saveTaskCreationFailure(taskMessageId, resultContent, state.operationId);
           }

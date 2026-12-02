@@ -196,6 +196,57 @@ describe('ConversationControl actions', () => {
     },
   );
 
+  it('keeps a paused member approval on its client runtime after project settings change', async () => {
+    const context: ConversationContext = {
+      agentId: TEST_IDS.SESSION_ID,
+      groupId: 'group-task',
+      scope: 'thread',
+      threadId: 'member-thread',
+      topicId: TEST_IDS.TOPIC_ID,
+    };
+    const toolMessage = createMockMessage({
+      id: 'member-tool',
+      plugin: {
+        apiName: 'readFile',
+        arguments: '{}',
+        identifier: 'local-system',
+        type: 'default',
+      },
+      role: 'tool',
+      tool_call_id: 'member-call',
+    });
+    useChatStore.setState({ dbMessagesMap: { [messageMapKey(context)]: [toolMessage] } });
+    const state = useChatStore.getState();
+    const saveDecision = vi
+      .spyOn(state, 'optimisticUpdateMessagePlugin')
+      .mockResolvedValue(undefined);
+    const resume = vi.spyOn(state, 'executeClientAgent').mockResolvedValue(undefined);
+    vi.spyOn(state, 'internal_createAgentState').mockReturnValue({
+      agentConfig: createMockResolvedAgentConfig(),
+      context: { phase: 'init' } as any,
+      state: {} as any,
+    });
+    const abort = new AbortController();
+    const task = trackLocalTaskApproval(context, 'member-op', abort.signal, {
+      onTimeout: vi.fn(),
+      timeout: 1000,
+    });
+    task.report({ status: 'waiting_for_human' });
+    const reroute = vi.spyOn(topicExecutionIntent, 'resolvePendingTopicExecutionIntent');
+
+    try {
+      await state.approveToolCalling(toolMessage.id, 'assistant-group', context);
+      expect(reroute).not.toHaveBeenCalled();
+      expect(saveDecision).toHaveBeenCalledOnce();
+      expect(resume).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ context, parentMessageId: toolMessage.id }),
+      );
+    } finally {
+      abort.abort();
+      task.dispose();
+    }
+  });
+
   it.each(['approve', 'submit', 'skip', 'cancel', 'reject', 'rejectAndContinue'] as const)(
     'settles a local group task on %s even if persistence fails',
     async (decision) => {

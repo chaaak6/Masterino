@@ -128,6 +128,13 @@ class GroupManagementExecutor extends BaseExecutor<typeof GroupManagementApiName
   ): Promise<BuiltinToolResult> => {
     const { agentId, instruction, timeout, title, skipCallSupervisor, runInClient } = params;
 
+    if (agentId === ctx.agentId) {
+      return {
+        content: 'Select a group member other than the supervisor for this task.',
+        success: false,
+      };
+    }
+
     // Register afterCompletion callback to trigger async task execution after AgentRuntime completes
     // This follows the same pattern as speak/broadcast - trigger mode, not blocking
     if (ctx.groupOrchestration && ctx.agentId && ctx.registerAfterCompletion) {
@@ -164,6 +171,13 @@ class GroupManagementExecutor extends BaseExecutor<typeof GroupManagementApiName
     params: ExecuteTasksParams,
     ctx: BuiltinToolContext,
   ): Promise<BuiltinToolResult> => {
+    if (params.tasks.some(({ agentId }) => agentId === ctx.agentId)) {
+      return {
+        content: 'Select a group member other than the supervisor for this task.',
+        success: false,
+      };
+    }
+
     // Register afterCompletion callback to trigger parallel task execution after AgentRuntime completes
     // This follows the same pattern as executeAgentTask - trigger mode, not blocking
     if (ctx.groupOrchestration && ctx.agentId && ctx.registerAfterCompletion) {
