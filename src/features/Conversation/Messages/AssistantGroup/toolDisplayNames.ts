@@ -3,6 +3,7 @@ import { type ChatToolPayloadWithResult } from '@lobechat/types';
 import { t } from 'i18next';
 
 import { LOADING_FLAT } from '@/const/message';
+import { getRuntimePathConsentRequest } from '@/helpers/executionContext/pathConsent';
 import { type AssistantContentBlock } from '@/types/index';
 
 import {
@@ -32,10 +33,19 @@ import {
   WORKFLOW_TRUNCATE_WORD_BOUNDARY_MIN_RATIO,
 } from './constants';
 
+export const isToolAwaitingIntervention = (tool: ChatToolPayloadWithResult) =>
+  tool.intervention?.status === 'pending' ||
+  !!getRuntimePathConsentRequest({ state: tool.result?.state });
+
+const isToolResultComplete = (tool: ChatToolPayloadWithResult) =>
+  !tool.resultPending &&
+  !!tool.result &&
+  (!!tool.result.error || tool.result.content !== LOADING_FLAT);
+
 export const areWorkflowToolsComplete = (tools: ChatToolPayloadWithResult[]): boolean => {
-  const collapsible = tools.filter((t) => t.intervention?.status !== 'pending');
+  const collapsible = tools.filter((tool) => !isToolAwaitingIntervention(tool));
   if (collapsible.length === 0) return false;
-  return collapsible.every((t) => t.result != null && t.result.content !== LOADING_FLAT);
+  return collapsible.every(isToolResultComplete);
 };
 
 /** Heuristic: visible content already looks like a deliverable, not a one-line status step. */
@@ -139,12 +149,10 @@ export const hasToolError = (tools: ChatToolPayloadWithResult[]): boolean => {
 export const getWorkflowCompletionStatus = (
   tools: ChatToolPayloadWithResult[],
 ): 'success' | 'partial' | 'error' => {
-  const collapsible = tools.filter((t) => t.intervention?.status !== 'pending');
+  const collapsible = tools.filter((tool) => !isToolAwaitingIntervention(tool));
   if (collapsible.length === 0) return 'success';
 
-  const completed = collapsible.filter(
-    (t) => t.result != null && t.result.content !== LOADING_FLAT,
-  );
+  const completed = collapsible.filter(isToolResultComplete);
   if (completed.length === 0) return 'success';
 
   const errorCount = completed.filter((t) => t.result?.error).length;

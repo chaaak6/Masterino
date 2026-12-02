@@ -1,12 +1,23 @@
+import type * as LobeChatConst from '@lobechat/const';
 import type { UIChatMessage } from '@lobechat/types';
 import { act, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { useClientDataSWRWithSync } from '@/libs/swr';
 import { messageService } from '@/services/message';
+import { resumeLocalTools } from '@/store/chat/agents/toolCallLifecycle/resumeLocalTools';
 
 import { createStore } from '../../index';
 import { dataSelectors } from './selectors';
+
+vi.mock('@lobechat/const', async (importOriginal) => ({
+  ...(await importOriginal<typeof LobeChatConst>()),
+  isDesktop: true,
+}));
+
+vi.mock('@/store/chat/agents/toolCallLifecycle/resumeLocalTools', () => ({
+  resumeLocalTools: vi.fn(),
+}));
 
 // Mock conversation-flow parse function
 vi.mock('@lobechat/conversation-flow', () => ({
@@ -538,6 +549,21 @@ describe('DataSlice', () => {
   describe('useFetchMessages', () => {
     beforeEach(() => {
       vi.clearAllMocks();
+    });
+
+    it('reconciles interrupted local tool executions after the mounted chat loads', async () => {
+      const context = { agentId: 'test-session', topicId: 'test-topic' };
+      const messages: UIChatMessage[] = [
+        { content: '', createdAt: 1, id: 'tool', role: 'tool', updatedAt: 1 },
+      ];
+      vi.mocked(messageService.getMessages).mockResolvedValue(messages);
+      const store = createStore({ context });
+
+      store.getState().useFetchMessages(context);
+
+      await waitFor(() =>
+        expect(resumeLocalTools).toHaveBeenCalledWith(expect.any(Function), context, messages),
+      );
     });
 
     it('should pass threadId to messageService.getMessages', async () => {

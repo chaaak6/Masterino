@@ -51,24 +51,32 @@ const ContentBlock = memo<ContentBlockProps>(
     }, [assistantId, continueGeneration, deleteMessage, id]);
 
     if (error && (content === LOADING_FLAT || !content)) {
-      return (
+      const keepToolMessage =
+        error.body?.toolExecution === 'completed' || error.body?.toolExecution === 'unknown';
+      const regenerate = keepToolMessage ? undefined : handleRegenerate;
+      const errorCard = (
         <ErrorContent
           id={id}
           customErrorRender={(alertError) => (
-            <ErrorMessageExtra
-              data={{ error, id }}
-              error={alertError}
-              onRegenerate={handleRegenerate}
-            />
+            <ErrorMessageExtra data={{ error, id }} error={alertError} onRegenerate={regenerate} />
           )}
           error={
-            errorContent && error && (content === LOADING_FLAT || !content)
-              ? errorContent
-              : undefined
+            errorContent && (keepToolMessage ? { ...errorContent, closable: false } : errorContent)
           }
-          onRegenerate={handleRegenerate}
+          onRegenerate={regenerate}
         />
       );
+      if (keepToolMessage && hasTools) {
+        return (
+          <Flexbox gap={8} id={domId ?? id}>
+            <SafeBoundary variant="alert">
+              <Tools disableEditing={disableEditing} messageId={id} />
+            </SafeBoundary>
+            {errorCard}
+          </Flexbox>
+        );
+      }
+      return errorCard;
     }
 
     return (

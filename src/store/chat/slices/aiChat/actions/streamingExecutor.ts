@@ -27,6 +27,7 @@ import {
   buildTaskListPrompt,
 } from '@lobechat/prompts';
 import {
+  type ChatMessageError,
   type ConversationContext,
   type ExecutionContext,
   type MessageMetadata,
@@ -65,6 +66,7 @@ import { aiModelSelectors } from '@/store/aiInfra/selectors';
 import { getAiInfraStoreState } from '@/store/aiInfra/store';
 import { createAgentExecutors } from '@/store/chat/agents/createAgentExecutors';
 import { getLocalTaskApproval } from '@/store/chat/agents/GroupOrchestration/localTaskApproval';
+import { ToolCallLifecycleError } from '@/store/chat/agents/toolCallLifecycle/ToolCallLifecycle';
 import { emitClientAgentSignalSourceEvent } from '@/store/chat/slices/aiChat/actions/agentSignalBridge';
 import { type ChatStore } from '@/store/chat/store';
 import { notifyDesktopHumanApprovalRequired } from '@/store/chat/utils/desktopNotification';
@@ -812,10 +814,8 @@ export class StreamingExecutorActionImpl {
       // Create a new array to avoid modifying the original messages
       const messages = [...originalMessages];
 
-      // ===========================================
-      // Step 1: Create Agent State (resolves config once)
-      // ===========================================
-      // agentConfig already has isSubAgent filtering applied and is passed to callLLM executor
+      // ====================================      // Step 1: Create Agent State (resolves config once)
+      // ====================================      // agentConfig already has isSubAgent filtering applied and is passed to callLLM executor
       const { isSignedIn, user } = getUserStoreState();
       let prepared:
         | { agentConfig: ResolvedAgentConfig; executionContext: ExecutionContext }
@@ -1061,10 +1061,8 @@ export class StreamingExecutorActionImpl {
           })
         ).skills;
       this.#get().updateOperationMetadata(operationId, { operationSkills });
-      // ===========================================
-      // Step 2: Create and Execute Agent Runtime
-      // ===========================================
-      log('[executeClientAgent] Creating agent runtime with config', modelRuntimeConfig);
+      // ====================================      // Step 2: Create and Execute Agent Runtime
+      // ====================================      log('[executeClientAgent] Creating agent runtime with config', modelRuntimeConfig);
 
       const modelCatalogSnapshot =
         (initialAgentState.metadata?.modelCatalogSnapshot as ModelCatalogSnapshot | undefined) ??
@@ -1242,27 +1240,54 @@ export class StreamingExecutorActionImpl {
 
             case 'error': {
               log('[executeClientAgent] Received error event: %o', event.error);
-              // Find the assistant message to update error
-              const currentMessages = this.#get().messagesMap[messageKey] || [];
-              const assistantMessage = currentMessages.findLast((m) => m.role === 'assistant');
-              if (assistantMessage) {
-                // Error reporting is a secondary server-side projection. Never await it here:
-                // a transport that neither resolves nor rejects must not keep the local runtime
-                // operation in `running` forever.
-                void Promise.resolve()
-                  .then(() =>
-                    messageService.updateMessageError(assistantMessage.id, event.error, {
-                      agentId,
-                      groupId,
-                      topicId,
-                    }),
-                  )
-                  .catch((error) => {
-                    log('[executeClientAgent] Failed to persist runtime error: %o', error);
-                  });
-              }
-              const finalMessages = this.#get().messagesMap[messageKey] || [];
-              this.#get().replaceMessages(finalMessages, { context });
+              const rawMessages = this.#get().dbMessagesMap[messageKey] || [];
+              const anchorIndex = rawMessages.findIndex(
+                (message) => message.id === parentMessageId,
+              );
+              const anchor = rawMessages[anchorIndex];
+              const assistantMessage =
+                rawMessages
+                  .slice(Math.max(0, anchorIndex))
+                  .findLast((message) => message.role === 'assistant') ??
+                (anchor?.role === 'tool'
+                  ? rawMessages.find(
+                      (message) => message.id === anchor.parentId && message.role === 'assistant',
+                    )
+                  : undefined);
+              if (!assistantMessage || assistantMessage.error) break;
+
+              const error: ChatMessageError =
+                event.error?.type !== undefined
+                  ? event.error
+                  : {
+                      body: {
+                        name: event.error?.name,
+                        ...(event.error instanceof ToolCallLifecycleError && {
+                          code: event.error.code,
+                          toolExecution: event.error.execution,
+                        }),
+                      },
+                      message: event.error?.message ?? String(event.error),
+                      type: 'ApplicationRuntimeError' as ChatMessageError['type'],
+                    };
+              this.#get().internal_dispatchMessage(
+                { id: assistantMessage.id, type: 'updateMessage', value: { error } },
+                { operationId },
+              );
+
+              // Reporting is independent of the local run's terminal state.
+              void Promise.resolve()
+                .then(() =>
+                  messageService.updateMessageError(assistantMessage.id, error, {
+                    agentId,
+                    groupId,
+                    threadId,
+                    topicId,
+                  }),
+                )
+                .catch((error) => {
+                  log('[executeClientAgent] Failed to persist runtime error: %o', error);
+                });
               break;
             }
           }

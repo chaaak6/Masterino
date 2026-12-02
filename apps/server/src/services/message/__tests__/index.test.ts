@@ -57,17 +57,32 @@ describe('MessageService', () => {
           toolCallId: 'call-1',
           type: 'builtin',
         },
+        topicId: 'tpc_test',
       };
       vi.mocked(mockMessageModel.ensureToolMessage).mockResolvedValue({
         disposition: 'existing',
         id: input.id,
       });
 
-      const result = await messageService.ensureToolMessage(input);
+      const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+      try {
+        const result = await messageService.ensureToolMessage(input);
 
-      expect(mockMessageModel.ensureToolMessage).toHaveBeenCalledWith(input);
-      expect(mockMessageModel.query).not.toHaveBeenCalled();
-      expect(result).toEqual({ disposition: 'existing', id: input.id });
+        expect(mockMessageModel.ensureToolMessage).toHaveBeenCalledWith(input);
+        expect(mockMessageModel.query).not.toHaveBeenCalled();
+        expect(result).toEqual({ disposition: 'existing', id: input.id });
+        const prepared = info.mock.calls.find(([prefix]) => prefix === '[chat-tool-lifecycle] %s');
+        expect(JSON.parse(prepared?.[1] ?? '{}')).toMatchObject({
+          disposition: 'existing',
+          event: 'prepared',
+          messageId: input.id,
+          toolCallId: input.toolCall.toolCallId,
+          topicId: input.topicId,
+        });
+        expect(prepared?.[1]).not.toContain('pwd');
+      } finally {
+        info.mockRestore();
+      }
     });
   });
 
@@ -91,11 +106,55 @@ describe('MessageService', () => {
       expect(result).toEqual({ disposition: 'committed', id: input.id });
     });
 
+    it('logs the queryable tool IDs before and after committing without logging the output', async () => {
+      const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+      try {
+        vi.mocked(mockMessageModel.commitToolResult).mockImplementation(async () => {
+          expect(info).toHaveBeenCalledWith(
+            '[chat-tool-lifecycle] %s',
+            expect.stringContaining('"event":"commit_started"'),
+          );
+          return { disposition: 'committed', id: input.id };
+        });
+
+        await messageService.commitToolResult(input);
+
+        const entries = info.mock.calls
+          .filter(([prefix]) => prefix === '[chat-tool-lifecycle] %s')
+          .map(([, value]) => JSON.parse(value));
+        expect(entries).toMatchObject([
+          {
+            event: 'commit_started',
+            executionAttemptId: input.executionAttemptId,
+            messageId: input.id,
+          },
+          { event: 'commit_finished', disposition: 'committed', messageId: input.id },
+        ]);
+        expect(JSON.stringify(entries)).not.toContain(input.result.content);
+      } finally {
+        info.mockRestore();
+      }
+    });
+
     it('propagates storage errors so the client lifecycle can retry', async () => {
       const storageError = Object.assign(new Error('database unavailable'), { code: '57P01' });
       vi.mocked(mockMessageModel.commitToolResult).mockRejectedValue(storageError);
 
-      await expect(messageService.commitToolResult(input)).rejects.toBe(storageError);
+      const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+      try {
+        await expect(messageService.commitToolResult(input)).rejects.toBe(storageError);
+        const failure = info.mock.calls.find(([, value]) =>
+          value?.includes('"event":"commit_failed"'),
+        );
+        expect(JSON.parse(failure?.[1] ?? '{}')).toMatchObject({
+          executionAttemptId: input.executionAttemptId,
+          messageId: input.id,
+          sqlState: '57P01',
+        });
+        expect(failure?.[1]).not.toContain(storageError.message);
+      } finally {
+        info.mockRestore();
+      }
     });
   });
 

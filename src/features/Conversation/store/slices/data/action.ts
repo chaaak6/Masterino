@@ -1,3 +1,4 @@
+import { isDesktop } from '@lobechat/const';
 import { parse } from '@lobechat/conversation-flow';
 import { type ConversationContext, type UIChatMessage } from '@lobechat/types';
 import debug from 'debug';
@@ -261,6 +262,11 @@ export const dataSlice: StateCreator<
           // Call onMessagesChange callback with the request context (not current context)
           // This ensures data is stored to the correct topic even if user switched topics
           get().onMessagesChange?.(mergedMessages, context);
+          if (isDesktop && storeContextKey === contextKey) {
+            void import('@/store/chat/agents/toolCallLifecycle/resumeLocalTools').then(
+              ({ resumeLocalTools }) => resumeLocalTools(getChatStoreState, context, data),
+            );
+          }
         },
       },
     );

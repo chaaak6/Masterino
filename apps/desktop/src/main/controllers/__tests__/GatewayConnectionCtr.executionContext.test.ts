@@ -39,11 +39,13 @@ vi.mock('execa', () => ({ execa: vi.fn() }));
 vi.mock('fast-glob', () => ({ default: vi.fn() }));
 vi.mock('fflate', () => ({ unzipSync: vi.fn() }));
 
+const { logInfo } = vi.hoisted(() => ({ logInfo: vi.fn() }));
+
 vi.mock('@/utils/logger', () => ({
   createLogger: () => ({
     debug: vi.fn(),
     error: vi.fn(),
-    info: vi.fn(),
+    info: logInfo,
     verbose: vi.fn(),
     warn: vi.fn(),
   }),
@@ -151,6 +153,63 @@ describe('GatewayConnectionCtr execution context boundary', () => {
     expect(handleRunCommand).not.toHaveBeenCalled();
     expect(readFile).not.toHaveBeenCalled();
     expect(resolveExecutionEnv).not.toHaveBeenCalled();
+  });
+
+  it('logs native command dispatch and return with the same tool ID and no command payload', async () => {
+    const trace = {
+      deviceId: 'device-1',
+      operationId: 'op-1',
+      toolCallId: 'call-test',
+      topicId: 'tpc_test',
+    };
+    const command = 'echo private-argv-for-test';
+
+    const result = await makeController().executeLocalToolCall({
+      apiName: 'runCommand',
+      args: { command, cwd: workspace },
+      executionContext: context(),
+      trace,
+    });
+
+    expect(result.success).toBe(true);
+    const entries = logInfo.mock.calls
+      .filter(([prefix]) => prefix === '[chat-tool-lifecycle]')
+      .map(([, value]) => JSON.parse(value));
+    expect(entries).toMatchObject([
+      {
+        event: 'native_started',
+        operationId: trace.operationId,
+        toolCallId: trace.toolCallId,
+        topicId: trace.topicId,
+      },
+      { event: 'native_finished', success: true, toolCallId: trace.toolCallId },
+    ]);
+    expect(JSON.stringify(entries)).not.toContain(command);
+  });
+
+  it('logs a missing native receipt without executing the tool again', async () => {
+    const result = await makeController().executeLocalToolCall({
+      apiName: 'runCommand',
+      args: {},
+      recoverOnly: true,
+      recoveryId: 'attempt-missing',
+      trace: {
+        deviceId: 'device-1',
+        operationId: 'op-1',
+        toolCallId: 'call-missing',
+        topicId: 'tpc_test',
+      },
+    });
+
+    expect(result.content).toBe('LOCAL_TOOL_RECEIPT_UNAVAILABLE');
+    expect(handleRunCommand).not.toHaveBeenCalled();
+    const entry = logInfo.mock.calls.find(([prefix]) => prefix === '[chat-tool-lifecycle]');
+    expect(JSON.parse(entry?.[1] ?? '{}')).toMatchObject({
+      event: 'native_recovery_unavailable',
+      executionAttemptId: 'attempt-missing',
+      reason: 'receipt_absent',
+      toolCallId: 'call-missing',
+    });
   });
 
   it('routes exact-trace cancellation into the running Office reader and removes it after completion', async () => {
@@ -496,6 +555,137 @@ describe('GatewayConnectionCtr execution context boundary', () => {
     } finally {
       clock.mockRestore();
     }
+  });
+
+  it('reattaches to an in-flight renderer command and then replays its result without executing again', async () => {
+    const controller = makeController();
+    const request = {
+      apiName: 'runCommand',
+      args: { command: 'printf recovered' },
+      executionContext: context(),
+      trace: {
+        deviceId: 'device-1',
+        operationId: 'op',
+        toolCallId: 'call',
+        topicId: 'topic-reload',
+      },
+      recoveryId: 'attempt-reload',
+    };
+    const first = controller.executeLocalToolCall(request);
+    const readReceipt = { ...request, args: {}, recoverOnly: true } as const;
+    const resumed = await controller.executeLocalToolCall(readReceipt);
+    expect(resumed).toEqual(await first);
+    expect(await controller.executeLocalToolCall(readReceipt)).toEqual(resumed);
+    expect(handleRunCommand).toHaveBeenCalledTimes(1);
+
+    const missing = await controller.executeLocalToolCall({
+      ...readReceipt,
+      recoveryId: 'missing',
+    });
+    expect(missing).toMatchObject({ content: 'LOCAL_TOOL_RECEIPT_UNAVAILABLE', success: false });
+    expect(handleRunCommand).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports an unavailable receipt if the native dispatch rejects, including during reattachment', async () => {
+    const controller = makeController();
+    const error = new Error('workspace could not be prepared');
+    const prepareScratch = vi.spyOn(controller as any, 'executeDeviceRpc').mockRejectedValue(error);
+    const request = {
+      apiName: 'runCommand',
+      args: { command: 'pwd' },
+      executionContext: { accessRoots: [] },
+      recoveryId: 'attempt-rejected',
+      trace: {
+        deviceId: 'device-1',
+        operationId: 'op',
+        toolCallId: 'call',
+        topicId: 'topic-rejected',
+      },
+    };
+    const readReceipt = { ...request, args: {}, recoverOnly: true } as const;
+    const unavailable = { content: 'LOCAL_TOOL_RECEIPT_UNAVAILABLE', success: false };
+
+    const original = expect(controller.executeLocalToolCall(request)).rejects.toBe(error);
+    const reattach = expect(controller.executeLocalToolCall(readReceipt)).resolves.toEqual(
+      unavailable,
+    );
+    await Promise.all([original, reattach]);
+    await expect(controller.executeLocalToolCall(readReceipt)).resolves.toEqual(unavailable);
+    expect(prepareScratch).toHaveBeenCalledTimes(1);
+    expect(handleRunCommand).not.toHaveBeenCalled();
+  });
+
+  it('keeps unexpired receipts available under execution load in other topics', async () => {
+    const controller = makeController();
+    const request = {
+      apiName: 'runCommand',
+      args: { command: 'pwd' },
+      executionContext: context(),
+      recoveryId: 'attempt-pressure',
+      trace: {
+        deviceId: 'device-1',
+        operationId: 'op',
+        toolCallId: 'call',
+        topicId: 'topic-reload',
+      },
+    };
+    const readReceipt = { ...request, args: {}, recoverOnly: true } as const;
+    const result = await controller.executeLocalToolCall(request);
+
+    for (let index = 0; index < 128; index++) {
+      await controller.executeLocalToolCall({
+        ...request,
+        trace: { ...request.trace, topicId: `other-topic-${index}` },
+      });
+    }
+    expect(await controller.executeLocalToolCall(readReceipt)).toEqual(result);
+    expect(handleRunCommand).toHaveBeenCalledTimes(129);
+  });
+
+  it('starts the receipt expiry window after a long-running native command finishes', async () => {
+    const controller = makeController();
+    const request = {
+      apiName: 'runCommand',
+      args: { command: 'pwd' },
+      executionContext: context(),
+      recoveryId: 'attempt-long-run',
+      trace: {
+        deviceId: 'device-1',
+        operationId: 'op',
+        toolCallId: 'call',
+        topicId: 'topic-reload',
+      },
+    };
+    const readReceipt = { ...request, args: {}, recoverOnly: true } as const;
+    let finish!: (result: Awaited<ReturnType<typeof handleRunCommand>>) => void;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    handleRunCommand.mockImplementationOnce(() => {
+      markStarted();
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    });
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    const original = controller.executeLocalToolCall(request);
+    await started;
+    clock.mockReturnValue(start + 60 * 60_000);
+
+    const resumed = controller.executeLocalToolCall(readReceipt);
+    finish({ success: true, stdout: 'ok' });
+    expect(await resumed).toEqual(await original);
+    clock.mockReturnValue(start + 89 * 60_000);
+    expect(await controller.executeLocalToolCall(readReceipt)).toEqual(await original);
+
+    clock.mockReturnValue(start + 90 * 60_000);
+    expect(await controller.executeLocalToolCall(readReceipt)).toEqual({
+      content: 'LOCAL_TOOL_RECEIPT_UNAVAILABLE',
+      success: false,
+    });
+    expect(handleRunCommand).toHaveBeenCalledTimes(1);
   });
 
   it('executes a standalone renderer tool call through the main-process boundary', async () => {
