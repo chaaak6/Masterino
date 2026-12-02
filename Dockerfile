@@ -161,17 +161,12 @@ RUN --mount=type=cache,id=masterino-next-cache,target=/app/.next/cache,sharing=l
         npm run build:docker; \
     fi
 
-# Run compilation and static generation independently on small ACR workers.
+# The low-memory Next.js build frees each compiler worker before starting the next.
 RUN --mount=type=cache,id=masterino-next-cache,target=/app/.next/cache,sharing=locked \
     --mount=type=cache,id=masterino-build-cache,target=/app/node_modules/.cache,sharing=locked \
     if [ "$MASTERINO_BUILD_LOW_MEMORY" = "true" ]; then \
         DOCKER=true MALLOC_ARENA_MAX=2 NEXT_TELEMETRY_DISABLED=1 NODE_OPTIONS=--max-old-space-size=4096 \
-            RAYON_NUM_THREADS=2 pnpm exec next build --webpack --experimental-build-mode compile; \
-    fi
-
-RUN if [ "$MASTERINO_BUILD_LOW_MEMORY" = "true" ]; then \
-        DOCKER=true MALLOC_ARENA_MAX=2 NEXT_TELEMETRY_DISABLED=1 NODE_OPTIONS=--max-old-space-size=2048 \
-            RAYON_NUM_THREADS=2 pnpm exec next build --webpack --experimental-build-mode generate; \
+            RAYON_NUM_THREADS=2 pnpm exec next build --webpack; \
     fi
 
 ## Application image, copy all the files for production
