@@ -61,7 +61,6 @@
   "import.importConfigFile.title": "导入遇到了问题",
   "import.incompatible.description": "该文件由更高版本导出。请升级到最新版后再导入",
   "import.incompatible.title": "版本不兼容",
-  "localToolInterrupted": "本地工具执行已中断。之前保存的结果仍可查看。",
   "loginRequired.desc": "将为你跳转到登录页。登录后即可继续",
   "loginRequired.title": "需要登录后继续",
   "notFound.backHome": "返回首页",

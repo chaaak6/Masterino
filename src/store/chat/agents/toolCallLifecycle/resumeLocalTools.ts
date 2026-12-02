@@ -157,7 +157,7 @@ export const resumeLocalTools = async (
       stage = 'save-interruption';
       const error = {
         body: { toolExecution: 'unknown' },
-        message: t('localToolInterrupted', { ns: 'error' }),
+        message: t('messageAction.interrupted', { ns: 'chat' }),
         type: 'ApplicationRuntimeError' as ChatMessageError['type'],
       };
       get().internal_dispatchMessage(

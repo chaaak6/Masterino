@@ -1,6 +1,4 @@
 export default {
-  'localToolInterrupted':
-    'The local tool was interrupted. Previously saved results are still available.',
   'streamResultSyncFailed':
     'Generation finished, but the saved results could not be refreshed. Reopen this topic to sync them.',
   'streamInterrupted': 'The connection ended before generation completed. Please retry.',
