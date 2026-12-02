@@ -544,6 +544,7 @@ describe('Given a model stream interrupted before completion', () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
     expect(reset).not.toHaveBeenCalled();
     expect(error).toHaveBeenCalledExactlyOnceWith({
+      body: { streamRecoveryFailed: true },
       message: 'Quota exhausted',
       type: 'QuotaLimitReached',
     });

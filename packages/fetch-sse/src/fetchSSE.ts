@@ -699,7 +699,11 @@ export const fetchSSE = async (url: string, options: RequestInit & FetchSSEOptio
           type: 'abort',
         });
       } else {
-        await options.onErrorHandle?.(error ?? interruptedText.error);
+        await options.onErrorHandle?.(
+          error
+            ? { ...error, body: { ...error.body, streamRecoveryFailed: true } }
+            : interruptedText.error,
+        );
         await options.onFinish?.(...interruptedText.finish);
       }
       return interruptedText.response;

@@ -50,34 +50,27 @@ const ContentBlock = memo<ContentBlockProps>(
       continueGeneration(assistantId);
     }, [assistantId, continueGeneration, deleteMessage, id]);
 
-    if (error && (content === LOADING_FLAT || !content)) {
-      const keepToolMessage =
-        error.body?.toolExecution === 'completed' || error.body?.toolExecution === 'unknown';
-      const regenerate = keepToolMessage ? undefined : handleRegenerate;
-      const errorCard = (
+    const recoveryFailed = error?.body?.streamRecoveryFailed === true;
+    const keepToolMessage =
+      error?.body?.toolExecution === 'completed' || error?.body?.toolExecution === 'unknown';
+    const regenerate = keepToolMessage || recoveryFailed ? undefined : handleRegenerate;
+    const errorCard =
+      error && (!hasContent || recoveryFailed) ? (
         <ErrorContent
           id={id}
           customErrorRender={(alertError) => (
             <ErrorMessageExtra data={{ error, id }} error={alertError} onRegenerate={regenerate} />
           )}
           error={
-            errorContent && (keepToolMessage ? { ...errorContent, closable: false } : errorContent)
+            errorContent &&
+            (keepToolMessage || recoveryFailed
+              ? { ...errorContent, closable: false }
+              : errorContent)
           }
           onRegenerate={regenerate}
         />
-      );
-      if (keepToolMessage && hasTools) {
-        return (
-          <Flexbox gap={8} id={domId ?? id}>
-            <SafeBoundary variant="alert">
-              <Tools disableEditing={disableEditing} messageId={id} />
-            </SafeBoundary>
-            {errorCard}
-          </Flexbox>
-        );
-      }
-      return errorCard;
-    }
+      ) : null;
+    if (errorCard && !hasContent && !(keepToolMessage && hasTools)) return errorCard;
 
     return (
       <Flexbox gap={8} id={domId ?? id}>
@@ -109,6 +102,7 @@ const ContentBlock = memo<ContentBlockProps>(
             <Tools disableEditing={disableEditing} messageId={id} />
           </SafeBoundary>
         )}
+        {errorCard}
       </Flexbox>
     );
   },

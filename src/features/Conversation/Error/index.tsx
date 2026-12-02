@@ -37,6 +37,14 @@ interface ErrorMessageData {
 const getRawErrorMessage = (error?: ChatMessageError | null) => {
   if (!error) return;
 
+  if (
+    error.body?.streamRecoveryFailed === true &&
+    typeof error.body.message === 'string' &&
+    error.body.message.trim()
+  ) {
+    return error.body.message;
+  }
+
   if (typeof error.message === 'string' && error.message.trim()) {
     return error.message;
   }

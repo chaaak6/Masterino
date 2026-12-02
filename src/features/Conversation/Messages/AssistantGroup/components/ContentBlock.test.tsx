@@ -153,6 +153,25 @@ describe('AssistantGroup ContentBlock', () => {
     expect(screen.getByText('guide:claude-code:rate_limit')).toBeInTheDocument();
   });
 
+  it('shows the replay failure alongside the retained answer', () => {
+    render(
+      <ContentBlock
+        assistantId="assistant-1"
+        content="first partial answer"
+        error={{
+          body: { message: 'Model rejected the replay', streamRecoveryFailed: true },
+          message: 'Bad request',
+          type: 'BadRequest',
+        }}
+        id="block-1"
+      />,
+    );
+
+    expect(screen.getByText('message content')).toBeInTheDocument();
+    expect(screen.getByText('Model rejected the replay')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Regenerate message' })).not.toBeInTheDocument();
+  });
+
   it.each(['completed', 'unknown'])(
     'preserves the message and hides regeneration when tool execution is %s',
     (toolExecution) => {
