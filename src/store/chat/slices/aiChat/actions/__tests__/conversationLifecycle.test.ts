@@ -1353,6 +1353,29 @@ describe('ConversationLifecycle actions', () => {
         expect(onSendReady).not.toHaveBeenCalled();
       });
 
+      it('keeps the draft when device identity is lost after checking the topic intent', async () => {
+        mockConstEnv.isDesktop = true;
+        mockGatewayConnectionService.getDeviceInfo
+          .mockResolvedValueOnce({ deviceId: 'device-local', identityVerified: true })
+          .mockResolvedValueOnce({ deviceId: 'unknown', identityVerified: false });
+        const sendMessageInServer = mockClientMessagePersistence();
+        const onSendReady = vi.fn(() => true);
+
+        await expect(
+          useChatStore.getState().sendMessage({
+            context: { ...createTestContext(), groupId: 'group-1', topicId: undefined },
+            message: TEST_CONTENT.USER_MESSAGE,
+            onSendReady,
+          }),
+        ).resolves.toBeUndefined();
+
+        expect(antdMessage.error).toHaveBeenCalledWith(
+          new DesktopDeviceIdentityUnavailableError().message,
+        );
+        expect(sendMessageInServer).not.toHaveBeenCalled();
+        expect(onSendReady).not.toHaveBeenCalled();
+      });
+
       it('uses the gateway for a desktop group topic bound to a different device', async () => {
         mockConstEnv.isDesktop = true;
         useProjectWorkspaceStore.setState({

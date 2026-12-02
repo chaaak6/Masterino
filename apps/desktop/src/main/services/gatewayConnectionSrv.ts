@@ -133,6 +133,12 @@ interface RpcHandler {
   (method: string, params: unknown): Promise<unknown>;
 }
 
+interface VerifiedGatewayCredential {
+  serverUrl: string;
+  token: string;
+  userId: string;
+}
+
 interface DeviceRegistrar {
   (info: {
     deviceId: string;
@@ -160,7 +166,8 @@ export default class GatewayConnectionService extends ServiceModule {
 
   private identitySource: IdentitySource | null = null;
   private identityUserId: string | null = null;
-  private authenticatedGatewayIdentity?: { client: GatewayClient; token: string; userId: string };
+  private authenticatedGatewayIdentity?: VerifiedGatewayCredential & { client: GatewayClient };
+  private verifiedRoutingCredential?: VerifiedGatewayCredential;
 
   private tokenProvider: (() => Promise<string | null>) | null = null;
   private serverUrlProvider: (() => Promise<string | null | undefined>) | null = null;
@@ -241,9 +248,8 @@ export default class GatewayConnectionService extends ServiceModule {
   // ─── Device ID ───
 
   /**
-   * Ensure a stored fallback id exists. Pre-login this doubles as the device id
-   * shown by `getDeviceInfo`; once a userId is available `resolveDeviceIdentity`
-   * replaces it with a stable machine-derived id.
+   * Ensure a stored connection fallback exists. Routing uses the stable id
+   * from `resolveDeviceIdentity` once the signed-in user is known.
    */
   loadOrCreateDeviceId() {
     const stored = this.app.storeManager.get('gatewayDeviceId') as string | undefined;
@@ -312,11 +318,21 @@ export default class GatewayConnectionService extends ServiceModule {
   async getDeviceInfo() {
     // Routing needs the same user-scoped identity even before the socket connects.
     // The provider reads the local credential store and does not refresh the token.
-    const token = await this.tokenProvider?.();
+    const [token, serverUrl] = await Promise.all([
+      this.tokenProvider?.(),
+      this.serverUrlProvider?.(),
+    ]);
     const identity = this.authenticatedGatewayIdentity;
-    const socketUserId = identity?.client === this.client ? identity?.userId : undefined;
-    const gatewayUserId = identity?.token === token ? socketUserId : undefined;
-    const userId = token && (this.extractUserIdFromToken(token) ?? gatewayUserId);
+    const socketUserId =
+      identity?.client === this.client && identity?.serverUrl === serverUrl
+        ? identity?.userId
+        : undefined;
+    const credential = this.verifiedRoutingCredential;
+    if (credential && (credential.token !== token || credential.serverUrl !== serverUrl)) {
+      this.verifiedRoutingCredential = undefined;
+    }
+    const userId =
+      token && (this.extractUserIdFromToken(token) ?? this.verifiedRoutingCredential?.userId);
     const verifiedUserId = socketUserId && socketUserId !== userId ? undefined : userId;
     if (verifiedUserId && this.identityUserId !== verifiedUserId) {
       this.resolveDeviceIdentity(verifiedUserId);
@@ -324,8 +340,7 @@ export default class GatewayConnectionService extends ServiceModule {
 
     return {
       description: this.getDeviceDescription(),
-      deviceId:
-        !verifiedUserId && this.identityUserId ? this.getConnectionId() : this.getDeviceId(),
+      deviceId: verifiedUserId ? this.getDeviceId() : 'unknown',
       hostname: os.hostname(),
       identityVerified: Boolean(verifiedUserId),
       name: this.getDeviceName(),
@@ -357,10 +372,14 @@ export default class GatewayConnectionService extends ServiceModule {
     if (this.status === 'connected' || this.status === 'connecting') {
       const identity = this.authenticatedGatewayIdentity;
       if (!identity) return { success: true };
-      const token = await this.tokenProvider?.();
+      const [token, serverUrl] = await Promise.all([
+        this.tokenProvider?.(),
+        this.serverUrlProvider?.(),
+      ]);
       if (
-        token === identity.token ||
-        (token && this.extractUserIdFromToken(token) === identity.userId)
+        serverUrl === identity.serverUrl &&
+        (token === identity.token ||
+          (token && this.extractUserIdFromToken(token) === identity.userId))
       ) {
         return { success: true };
       }
@@ -383,10 +402,9 @@ export default class GatewayConnectionService extends ServiceModule {
     return { success: true };
   }
 
-  private async doConnect(verifiedIdentity?: {
-    token: string;
-    userId: string;
-  }): Promise<{ error?: string; success: boolean; superseded?: true }> {
+  private async doConnect(
+    verifiedIdentity?: VerifiedGatewayCredential,
+  ): Promise<{ error?: string; success: boolean; superseded?: true }> {
     if (this.app.isQuiting) return { success: false, error: 'Application is shutting down' };
     // Clean up any existing client
     this.authenticatedGatewayIdentity = undefined;
@@ -420,7 +438,10 @@ export default class GatewayConnectionService extends ServiceModule {
     }
 
     const gatewayUrl = this.getGatewayUrl();
-    const verifiedUserId = verifiedIdentity?.token === token ? verifiedIdentity.userId : undefined;
+    const verifiedUserId =
+      verifiedIdentity?.token === token && verifiedIdentity.serverUrl === serverUrl
+        ? verifiedIdentity.userId
+        : undefined;
     const userId = this.extractUserIdFromToken(token) ?? verifiedUserId;
     logger.info(
       `Connecting to device gateway: ${gatewayUrl}, identityAvailable: ${Boolean(userId)}`,
@@ -459,6 +480,7 @@ export default class GatewayConnectionService extends ServiceModule {
       if (initialConnectPending) return;
       void this.handleReauthenticatedClient(
         client,
+        serverUrl,
         token,
         reauthenticatedUserId,
         expectedAuthenticatedUserId,
@@ -493,12 +515,13 @@ export default class GatewayConnectionService extends ServiceModule {
       await client.disconnect();
       if (this.client !== client) return supersededConnection;
       this.client = null;
-      return this.doConnect({ token, userId: authenticatedUserId });
+      return this.doConnect({ serverUrl, token, userId: authenticatedUserId });
     }
 
     if (authenticatedUserId) {
       const identity = this.resolveDeviceIdentity(authenticatedUserId);
-      this.authenticatedGatewayIdentity = { client, token, userId: authenticatedUserId };
+      this.verifiedRoutingCredential = { serverUrl, token, userId: authenticatedUserId };
+      this.authenticatedGatewayIdentity = { ...this.verifiedRoutingCredential, client };
       await this.deviceRegistrar?.({
         deviceId: identity.deviceId,
         hostname: os.hostname(),
@@ -517,6 +540,7 @@ export default class GatewayConnectionService extends ServiceModule {
 
   private async handleReauthenticatedClient(
     client: GatewayClient,
+    serverUrl: string,
     token: string,
     authenticatedUserId: string | undefined,
     expectedUserId: string | undefined,
@@ -541,11 +565,12 @@ export default class GatewayConnectionService extends ServiceModule {
         this.failConnection('AUTH_FAILED', 'Authenticated device identity changed', false);
         return;
       }
-      await this.doConnect({ token, userId: authenticatedUserId });
+      await this.doConnect({ serverUrl, token, userId: authenticatedUserId });
       return;
     }
 
-    this.authenticatedGatewayIdentity = { client, token, userId: authenticatedUserId };
+    this.verifiedRoutingCredential = { serverUrl, token, userId: authenticatedUserId };
+    this.authenticatedGatewayIdentity = { ...this.verifiedRoutingCredential, client };
     await this.deviceRegistrar?.({
       deviceId: identity.deviceId,
       hostname: os.hostname(),
@@ -606,6 +631,7 @@ export default class GatewayConnectionService extends ServiceModule {
     client.on('auth_expired', () => {
       if (client !== this.client) return;
       this.authenticatedGatewayIdentity = undefined;
+      this.verifiedRoutingCredential = undefined;
       logger.warn('Received auth_expired, will reconnect with refreshed token');
       this.handleAuthExpired();
     });
@@ -623,6 +649,7 @@ export default class GatewayConnectionService extends ServiceModule {
   private recoverAuthentication(client: GatewayClient, reason: string) {
     if (client !== this.client || this.authRecoveryPromise) return;
     this.authenticatedGatewayIdentity = undefined;
+    this.verifiedRoutingCredential = undefined;
 
     this.authRecoveryPromise = (async () => {
       if (this.authRefreshAttempted || !this.tokenRefresher) {

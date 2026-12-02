@@ -66,6 +66,7 @@ import {
   getProjectWorkspaceStoreState,
   resolvePendingTopicExecutionIntent,
 } from '@/store/projectWorkspace';
+import { ProjectDeviceMismatchError } from '@/store/projectWorkspace/topicExecutionIntent';
 import { pageAgentRuntime } from '@/store/tool/slices/builtin/executors/lobe-page-agent';
 import { type StoreSetter } from '@/store/types';
 import { useUserMemoryStore } from '@/store/userMemory';
@@ -492,6 +493,7 @@ export class ConversationLifecycleActionImpl {
       ? projectWorkspaceState.topicStatesById[context.topicId]
       : undefined;
     let pendingExecution;
+    let runtimeType: Awaited<ReturnType<typeof selectConversationRuntime>>;
     try {
       pendingExecution = await resolvePendingTopicExecutionIntent({
         agentId,
@@ -501,30 +503,35 @@ export class ConversationLifecycleActionImpl {
         topicSnapshot: existingTopic?.metadata?.executionSnapshot ?? topicWorkspaceState?.snapshot,
         topicMetadata: existingTopic?.metadata,
       });
+      const executionTarget = pendingExecution?.intent.target;
+      runtimeType = await selectConversationRuntime({
+        boundDeviceId:
+          pendingExecution?.intent.targetDeviceId ??
+          (isDesktop && context.groupId && executionTarget === 'local'
+            ? undefined
+            : agentConfig?.agencyConfig?.boundDeviceId),
+        executionTarget,
+        groupId: context.groupId,
+        hasSelectedLocalMcp: selectedTools.some((tool) =>
+          isDeviceLocalMcpIdentifier(tool.identifier),
+        ),
+        heterogeneousProvider,
+        isGatewayMode: this.#get().isGatewayModeEnabled(agentId),
+        // Callers that need to pin the runtime (e.g. task topics that were
+        // started server-side via runTask) pass `forceRuntime` to override
+        // the agent's local/cloud preference.
+        parentRuntime: forceRuntime,
+      });
     } catch (error) {
-      if (!(error instanceof DesktopDeviceIdentityUnavailableError)) throw error;
-      antdMessage.error(error.message);
+      if (error instanceof DesktopDeviceIdentityUnavailableError) {
+        antdMessage.error(error.message);
+      } else if (error instanceof ProjectDeviceMismatchError) {
+        antdMessage.error(t('workspaceRuntime.otherDeviceProject', { ns: 'chat' }));
+      } else {
+        throw error;
+      }
       return;
     }
-    const executionTarget = pendingExecution?.intent.target;
-    let runtimeType = await selectConversationRuntime({
-      boundDeviceId:
-        pendingExecution?.intent.targetDeviceId ??
-        (isDesktop && context.groupId && executionTarget === 'local'
-          ? undefined
-          : agentConfig?.agencyConfig?.boundDeviceId),
-      executionTarget,
-      groupId: context.groupId,
-      hasSelectedLocalMcp: selectedTools.some((tool) =>
-        isDeviceLocalMcpIdentifier(tool.identifier),
-      ),
-      heterogeneousProvider,
-      isGatewayMode: this.#get().isGatewayModeEnabled(agentId),
-      // Callers that need to pin the runtime (e.g. task topics that were
-      // started server-side via runTask) pass `forceRuntime` to override
-      // the agent's local/cloud preference.
-      parentRuntime: forceRuntime,
-    });
     const draftIntent = pendingExecution?.draftKey
       ? projectWorkspaceState.draftByConversationKey[pendingExecution.draftKey]
       : undefined;

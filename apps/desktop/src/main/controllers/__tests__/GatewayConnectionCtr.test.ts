@@ -1500,7 +1500,7 @@ describe('GatewayConnectionCtr', () => {
       expect(MockGatewayClient.lastInstance).toBeNull();
     });
 
-    it('only reports an opaque credential as verified while it matches the authenticated socket', async () => {
+    it('reuses the stable device only for the same verified opaque credential and server', async () => {
       const getAccessToken = vi.mocked(mockRemoteServerConfigCtr.getAccessToken);
       getAccessToken.mockResolvedValue('opaque-token-first-account');
       vi.mocked(mockRemoteServerConfigCtr.isRemoteServerConfigured).mockResolvedValue(false);
@@ -1525,9 +1525,24 @@ describe('GatewayConnectionCtr', () => {
         identityVerified: true,
       });
 
+      const verifiedDeviceId = MockGatewayClient.lastOptions.deviceId;
+      await ctr.disconnect();
+      expect(await ctr.getDeviceInfo()).toMatchObject({
+        deviceId: verifiedDeviceId,
+        identityVerified: true,
+      });
+
+      vi.mocked(mockRemoteServerConfigCtr.getRemoteServerUrl).mockResolvedValueOnce(
+        'https://different-server.example.com',
+      );
+      expect(await ctr.getDeviceInfo()).toMatchObject({
+        deviceId: 'unknown',
+        identityVerified: false,
+      });
+
       getAccessToken.mockResolvedValue('opaque-token-second-account');
       expect(await ctr.getDeviceInfo()).toMatchObject({
-        deviceId: 'stored-connection-id',
+        deviceId: 'unknown',
         identityVerified: false,
       });
     });
@@ -1550,7 +1565,7 @@ describe('GatewayConnectionCtr', () => {
 
       getAccessToken.mockResolvedValue(tokenFor('second-user'));
       expect(await ctr.getDeviceInfo()).toMatchObject({
-        deviceId: 'stored-connection-id',
+        deviceId: 'unknown',
         identityVerified: false,
       });
       expect(mockGatewayConnectionSrv.getDeviceId()).toBe(oldClient.currentDeviceId);
@@ -1617,7 +1632,7 @@ describe('GatewayConnectionCtr', () => {
       const info = await ctr.getDeviceInfo();
       expect(info).toEqual({
         description: '',
-        deviceId: 'my-device',
+        deviceId: 'unknown',
         hostname: 'mock-hostname',
         identityVerified: false,
         name: 'mock-hostname',
