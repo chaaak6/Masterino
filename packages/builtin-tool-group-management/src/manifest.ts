@@ -112,7 +112,7 @@ export const GroupManagementManifest: BuiltinToolManifest = {
           skipCallSupervisor: {
             default: false,
             description:
-              'If true, the orchestration will end after the task completes, without calling the supervisor again. Use this when the task is the final action needed.',
+              'Keep false when the user asks for a summary or the supervisor needs the task result. Set true only to end the turn after the member task completes.',
             type: 'boolean',
           },
         },
@@ -158,7 +158,7 @@ export const GroupManagementManifest: BuiltinToolManifest = {
           skipCallSupervisor: {
             default: false,
             description:
-              'If true, the orchestration will end after all tasks complete, without calling the supervisor again.',
+              'Keep false when the user asks for a summary or the supervisor needs the task results. Set true only to end the turn after all member tasks complete.',
             type: 'boolean',
           },
         },

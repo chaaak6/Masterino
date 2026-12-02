@@ -161,7 +161,7 @@ describe('AssistantGroup ContentBlock', () => {
         error={{
           body: { message: 'Model rejected the replay', streamRecoveryFailed: true },
           message: 'Bad request',
-          type: 'BadRequest',
+          type: 400,
         }}
         id="block-1"
       />,
