@@ -86,6 +86,12 @@ const styles = createStaticStyles(({ css, cssVar }) => ({
   `,
 }));
 
+const noticeLabels = {
+  external: 'workingPanel.localFile.preview.openExternalSeparately',
+  file: 'workingPanel.localFile.error',
+  heading: 'workingPanel.localFile.preview.headingNotFound',
+} as const;
+
 const findFragment = (container: HTMLDivElement | null, fragment: string) =>
   container &&
   Array.from(container.querySelectorAll<HTMLElement>('[data-workspace-heading], [id]')).find(
@@ -310,13 +316,7 @@ const WorkspaceMarkdown = memo<WorkspaceMarkdownProps>(
               zIndex: 1,
             }}
           >
-            {t(
-              {
-                external: 'workingPanel.localFile.preview.openExternalSeparately',
-                file: 'workingPanel.localFile.error',
-                heading: 'workingPanel.localFile.preview.headingNotFound',
-              }[notice],
-            )}
+            {t(noticeLabels[notice])}
           </div>
         )}
         <WorkspaceDocumentContext value={document}>

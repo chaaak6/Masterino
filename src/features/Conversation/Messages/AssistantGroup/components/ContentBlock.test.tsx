@@ -185,7 +185,7 @@ describe('AssistantGroup ContentBlock', () => {
         error={{
           body: { code, toolExecution: 'completed' },
           message: 'Unable to transform response from server',
-          type: 'ToolCallLifecycleError',
+          type: 'AgentRuntimeError',
         }}
         tools={[
           {
