@@ -4,6 +4,7 @@ import { type AssistantContentBlock } from '@/types/index';
 
 import { POST_TOOL_FINAL_ANSWER_SCORE_THRESHOLD } from './constants';
 import {
+  areWorkflowToolsComplete,
   getPostToolAnswerSplitIndex,
   getToolDisplayName,
   getWorkflowStreamingHeadlineState,
@@ -15,6 +16,19 @@ import {
 
 const blk = (p: Partial<AssistantContentBlock> & { id: string }): AssistantContentBlock =>
   ({ content: '', ...p }) as AssistantContentBlock;
+
+it('waits for a prepared tool result and accepts an acknowledged empty result', () => {
+  const tool = {
+    apiName: 'runCommand',
+    arguments: '{}',
+    id: 'call-1',
+    identifier: 'lobe-local-system',
+    result: { content: '', id: 'tool-message' },
+    type: 'builtin' as const,
+  };
+  expect(areWorkflowToolsComplete([{ ...tool, resultPending: true }])).toBe(false);
+  expect(areWorkflowToolsComplete([tool])).toBe(true);
+});
 
 describe('rejected tool summary', () => {
   it('does not claim a rejected command ran', () => {

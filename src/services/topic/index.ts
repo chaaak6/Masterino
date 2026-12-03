@@ -1,7 +1,7 @@
 import { INBOX_SESSION_ID } from '@/const/session';
 import { isDesktop } from '@/const/version';
 import { lambdaClient } from '@/libs/trpc/client';
-import { gatewayConnectionService } from '@/services/electron/gatewayConnection';
+import { resolveDesktopDeviceId } from '@/store/electron/deviceIdentity';
 import { type BatchTaskResult } from '@/types/service';
 import {
   type ChatTopic,
@@ -21,7 +21,7 @@ type UpdateTopicMetadataInput = Omit<Partial<ChatTopicMetadata>, 'onboardingSess
 export class TopicService {
   private async desktopScope(): Promise<{ localDeviceId: string } | undefined> {
     if (!isDesktop) return undefined;
-    const deviceId = (await gatewayConnectionService.getDeviceInfo())?.deviceId;
+    const deviceId = await resolveDesktopDeviceId();
     if (!deviceId) throw new Error('Local device identity is unavailable');
     return { localDeviceId: deviceId };
   }

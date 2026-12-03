@@ -57,6 +57,7 @@ const rootCovers = (
   deviceId: string,
   now: number,
 ): boolean => {
+  if (!root.modes.includes(mode)) return false;
   if (root.deviceId && root.deviceId !== deviceId) return false;
   if (root.expiresAt) {
     const expiresAt = Date.parse(root.expiresAt);

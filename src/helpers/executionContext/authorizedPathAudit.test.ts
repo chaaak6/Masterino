@@ -38,7 +38,7 @@ describe('arePathsCoveredByExecutionContext', () => {
     ).toBe(true);
   });
 
-  it('lets a topic grant cover a later write on the same path', () => {
+  it('does not treat a read-only topic grant as write authority', () => {
     expect(
       arePathsCoveredByExecutionContext({
         apiName: 'writeFile',
@@ -46,7 +46,7 @@ describe('arePathsCoveredByExecutionContext', () => {
         paths: ['/private/tmp/shared/note.txt'],
         resolveAgainstScope: '/workspace/project',
       }),
-    ).toBe(true);
+    ).toBe(false);
   });
 
   it('does not turn a direct-message attachment into write authority', () => {

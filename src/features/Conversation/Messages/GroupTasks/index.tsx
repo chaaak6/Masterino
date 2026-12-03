@@ -132,7 +132,7 @@ const GroupTasksMessage = memo<GroupTasksMessageProps>(({ id }) => {
       message=""
       placement="left"
       time={createdAt}
-      titleAddon={<Tag>{t('task.groupTasks', { count: tasks.length })}</Tag>}
+      titleAddon={<Tag>{t('task.batchTasks', { count: tasks.length })}</Tag>}
     >
       <Flexbox gap={8} width={'100%'}>
         {tasks.map((task) => (

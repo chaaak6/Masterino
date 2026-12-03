@@ -3,6 +3,7 @@ import { type ChatToolPayload } from '@lobechat/types';
 import { type Mock } from 'vitest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { LOADING_FLAT } from '@/const/message';
 import { messageService } from '@/services/message';
 import { type OperationCancelContext } from '@/store/chat/slices/operation/types';
 
@@ -168,7 +169,7 @@ describe('call_tool executor', () => {
     expect(result.events).not.toContainEqual(
       expect.objectContaining({ type: 'human_approve_required' }),
     );
-      expect(mockStore.preservePausedExecutionContext).not.toHaveBeenCalled();
+    expect(mockStore.preservePausedExecutionContext).not.toHaveBeenCalled();
   });
 
   it('still parks a credential path card in auto-approve mode', async () => {
@@ -376,7 +377,7 @@ describe('call_tool executor', () => {
       expect(mockStore.optimisticCreateMessage).toHaveBeenCalledWith(
         expect.objectContaining({
           agentId: 'sess_123',
-          content: '',
+          content: LOADING_FLAT,
           groupId: 'group_789',
           parentId: 'msg_parent_123',
           plugin: toolCall,
@@ -387,6 +388,7 @@ describe('call_tool executor', () => {
         }),
         expect.objectContaining({
           operationId: expect.any(String),
+          tempMessageId: expect.any(String),
         }),
       );
     });

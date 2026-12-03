@@ -67,6 +67,7 @@ const AssistantMessage = memo<AssistantMessageProps>(
     const errorContent = useErrorContent(error);
 
     const isInterruptedStream =
+      error?.body?.streamRecoveryFailed === true ||
       error?.type === 'upstream_timeout' ||
       error?.body?.reason === 'unexpected_end' ||
       error?.type === 'UnknownChatFetchError';
@@ -142,7 +143,9 @@ const AssistantMessage = memo<AssistantMessageProps>(
         }
         error={
           errorContent && error && (message === LOADING_FLAT || !message || shouldForceShowError)
-            ? errorContent
+            ? error.body?.streamRecoveryFailed === true
+              ? { ...errorContent, closable: false }
+              : errorContent
             : undefined
         }
         messageExtra={

@@ -8,9 +8,14 @@ import {
   type UIChatMessage,
   type UpdateMessageParams,
 } from '@lobechat/types';
-import { createTimingHelpers, getDurationMs } from '@lobechat/utils';
+import { createTimingHelpers, createTimingRequestId, getDurationMs } from '@lobechat/utils';
 
-import { MessageModel } from '@/database/models/message';
+import {
+  MessageModel,
+  ToolMessageIntentConflictError,
+  ToolResultCommitConflictError,
+  ToolResultCommitTargetError,
+} from '@/database/models/message';
 import { CompressionRepository } from '@/database/repositories/compression';
 import type { LobeChatDatabase } from '@/database/type';
 
@@ -40,6 +45,13 @@ const logMessageTiming = (
 
 const createModelTiming = (options: QueryOptions | undefined, prefix: string) =>
   createPrefixedTimingContext(toTimingContext(options), prefix);
+
+const logIdentifier = (value?: string | null) =>
+  value && /^[\w.:-]{1,160}$/.test(value) ? value : undefined;
+
+const logToolLifecycle = (event: string, fields: Record<string, string | number | undefined>) => {
+  console.info('[chat-tool-lifecycle] %s', JSON.stringify({ event, ...fields }));
+};
 
 interface CreateMessageResult {
   id: string;
@@ -171,12 +183,66 @@ export class MessageService {
    * This deliberately returns a minimal acknowledgement instead of re-querying the topic.
    */
   async ensureToolMessage(input: EnsureToolMessageInput): Promise<EnsureToolMessageResult> {
-    return this.messageModel.ensureToolMessage(input);
+    const correlation = {
+      messageId: logIdentifier(input.id),
+      parentMessageId: logIdentifier(input.parentMessageId),
+      toolCallId: logIdentifier(input.toolCall.toolCallId),
+      topicId: logIdentifier(input.topicId),
+    };
+    try {
+      const result = await this.messageModel.ensureToolMessage(input);
+      logToolLifecycle('prepared', { ...correlation, disposition: result.disposition });
+      return result;
+    } catch (error) {
+      logToolLifecycle('prepare_failed', {
+        ...correlation,
+        reason: error instanceof ToolMessageIntentConflictError ? 'conflict' : 'storage_error',
+      });
+      throw error;
+    }
   }
 
   /** Persist a local tool result without the legacy topic re-query or error swallowing. */
   async commitToolResult(input: CommitToolResultInput): Promise<CommitToolResultResult> {
-    return this.messageModel.commitToolResult(input);
+    const correlation = {
+      executionAttemptId: logIdentifier(input.executionAttemptId),
+      messageId: logIdentifier(input.id),
+      requestId: createTimingRequestId(),
+    };
+    const startedAt = Date.now();
+    logToolLifecycle('commit_started', correlation);
+    try {
+      const result = await this.messageModel.commitToolResult(input);
+      logToolLifecycle('commit_finished', {
+        ...correlation,
+        disposition: result.disposition,
+        elapsedMs: getDurationMs(startedAt),
+      });
+      return result;
+    } catch (error) {
+      const cause = error instanceof Error ? (error.cause ?? error) : error;
+      const sqlState =
+        cause &&
+        typeof cause === 'object' &&
+        'code' in cause &&
+        typeof cause.code === 'string' &&
+        /^[A-Z0-9]{5}$/.test(cause.code)
+          ? cause.code
+          : undefined;
+      const reason =
+        error instanceof ToolResultCommitConflictError
+          ? 'conflict'
+          : error instanceof ToolResultCommitTargetError
+            ? error.reason
+            : 'storage_error';
+      logToolLifecycle('commit_failed', {
+        ...correlation,
+        elapsedMs: getDurationMs(startedAt),
+        reason,
+        sqlState,
+      });
+      throw error;
+    }
   }
 
   /**
