@@ -79,12 +79,13 @@ vi.mock('../../../ChatItem/components/ErrorContent', () => ({
     onRegenerate,
   }: {
     customErrorRender?: (error: Record<string, unknown>) => ReactNode;
-    error?: Record<string, unknown>;
+    error?: { extra?: ReactNode; message?: ReactNode };
     onRegenerate?: () => void;
   }) => (
     <>
       {onRegenerate && <button type="button">Regenerate message</button>}
       {customErrorRender ? customErrorRender(error || {}) : error?.message}
+      {!customErrorRender && error?.extra}
     </>
   ),
 }));
@@ -169,6 +170,39 @@ describe('AssistantGroup ContentBlock', () => {
 
     expect(screen.getByText('message content')).toBeInTheDocument();
     expect(screen.getByText('Model rejected the replay')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Regenerate message' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { code: 'RESULT_SYNC_FAILED', content: '' },
+    { code: 'RESULT_SYNC_RETRY_EXHAUSTED', content: 'I will check the local file.' },
+  ])('shows a recoverable writeback error for $code', ({ code, content }) => {
+    render(
+      <ContentBlock
+        assistantId="assistant-1"
+        content={content}
+        id="block-1"
+        error={{
+          body: { code, toolExecution: 'completed' },
+          message: 'Unable to transform response from server',
+          type: 'ToolCallLifecycleError',
+        }}
+        tools={[
+          {
+            apiName: 'runCommand',
+            arguments: '{}',
+            id: 'call-1',
+            identifier: 'lobe-local-system',
+            type: 'builtin',
+          },
+        ]}
+      />,
+    );
+
+    expect(screen.getByText('toolResultSyncFailed')).toBeInTheDocument();
+    expect(screen.getByText(/Unable to transform response from server/).tagName).toBe('PRE');
+    expect(screen.getByText('tools')).toBeInTheDocument();
+    if (content) expect(screen.getByText('message content')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Regenerate message' })).not.toBeInTheDocument();
   });
 

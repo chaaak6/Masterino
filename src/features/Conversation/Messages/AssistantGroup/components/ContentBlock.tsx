@@ -55,7 +55,7 @@ const ContentBlock = memo<ContentBlockProps>(
       error?.body?.toolExecution === 'completed' || error?.body?.toolExecution === 'unknown';
     const regenerate = keepToolMessage || recoveryFailed ? undefined : handleRegenerate;
     const errorCard =
-      error && (!hasContent || recoveryFailed) ? (
+      error && (!hasContent || keepToolMessage || recoveryFailed) ? (
         <ErrorContent
           id={id}
           customErrorRender={(alertError) => (

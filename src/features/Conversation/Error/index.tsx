@@ -34,6 +34,14 @@ interface ErrorMessageData {
   id: string;
 }
 
+const isCompletedToolResultSyncError = (error?: ChatMessageError | null) => {
+  const code = error?.body?.code;
+  return (
+    error?.body?.toolExecution === 'completed' &&
+    (code === 'RESULT_SYNC_FAILED' || code === 'RESULT_SYNC_RETRY_EXHAUSTED')
+  );
+};
+
 const getRawErrorMessage = (error?: ChatMessageError | null) => {
   if (!error) return;
 
@@ -230,6 +238,10 @@ export const useErrorContent = (error: any) => {
   return useMemo<AlertProps | undefined>(() => {
     if (!error) return;
     const messageError = error;
+    if (isCompletedToolResultSyncError(messageError)) {
+      return { message: t('toolResultSyncFailed'), type: 'secondary' };
+    }
+
     const rawErrorMessage = getRawErrorMessage(messageError);
 
     if (!messageError.type) {
@@ -271,10 +283,14 @@ const ErrorMessageExtra = memo<ErrorExtraProps>(({ error: alertError, data, onRe
   const { allowed: canCreate } = usePermission('create_content');
   const sessionErrorBody = error?.body;
   const rawErrorMessage = getRawErrorMessage(error);
+  const showToolResultSyncError = isCompletedToolResultSyncError(error);
   const message =
-    error?.type === AgentRuntimeErrorType.UpstreamTotalTimeout
+    showToolResultSyncError || error?.type === AgentRuntimeErrorType.UpstreamTotalTimeout
       ? alertError?.message || rawErrorMessage
       : rawErrorMessage || alertError?.message;
+  const errorDetails = showToolResultSyncError
+    ? { ...sessionErrorBody, message: rawErrorMessage }
+    : sessionErrorBody;
 
   const storeApi = useConversationStoreApi();
   const regenerateAssistantMessage = useConversationStore((s) => s.regenerateAssistantMessage);
@@ -403,14 +419,14 @@ const ErrorMessageExtra = memo<ErrorExtraProps>(({ error: alertError, data, onRe
       error={{
         ...alertError,
         ...(message ? { message } : {}),
-        extra: data.error?.body ? (
+        extra: errorDetails ? (
           <Highlighter
             actionIconSize={'small'}
             language={'json'}
             padding={8}
             variant={'borderless'}
           >
-            {JSON.stringify(data.error?.body, null, 2)}
+            {JSON.stringify(errorDetails, null, 2)}
           </Highlighter>
         ) : undefined,
       }}
