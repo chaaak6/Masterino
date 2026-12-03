@@ -102,3 +102,22 @@
 定向测试共 858 项通过，包括主工程 640 项、SSE 53 项、WebSocket 41 项、桌面主进程 106 项、群组工具 18 项。补齐翻译后的 [Test CI](https://github.com/chaaak6/Masterino/actions/runs/46835225464)、[主要语言契约](https://github.com/chaaak6/Masterino/actions/runs/46835223865) 和 [测试桌面构建](https://github.com/chaaak6/Masterino/actions/runs/46835223722) 均通过。
 
 C3 先用 `topicId` 查找 `toolCallId`，再用 `executionAttemptId` 对齐 Electron 的 `native_started` / `native_finished`、测试 Pod 的 `prepared` / `commit_started` / `commit_finished`、DevTools 的 `renderer_recovery_started` / `renderer_recovery_continuing` / `renderer_continuation_prepared`。模型续答有独立的请求 ID。C6、C7 和带工具指令的截流均以模型请求 ID 对齐 `unexpected_end`。
+
+## 12 月 3 日对话中断复验
+
+复用同一个 Electron 测试配置和已部署的 `masterino-test` 主服务。故障夹具只拦截指定测试话题。修复涉及客户端错误显示和会话投影。
+
+| 用例 | 复验证据 |
+| --- | --- |
+| C1 正常问答、手动工具、空输出 | 普通消息正确回复。手动批准的计数命令写回后续答。批准 `true` 后，无输出工具也自动续答。 |
+| C2 执行中重载 | 在 21 秒命令进行中用菜单重载。主进程找回同一执行，计数一行，测试库有一个保存结果和一条续答。另一次 35 秒命令按终端工具现有的 30 秒规则转为后台会话，模型等待后续工具审批。 |
+| C3 200 回执交付前重载 | 拦截一次真实 HTTP 200 后重载，结果写回请求只提交一次。续答可见，计数一行，测试库只有一条写回结果和一条续答。Electron、服务端、DevTools 的执行、写回、续答事件均已对齐。 |
+| C4 三类 502 | HTML、普通 JSON、无 Content-Type 的 502 都成功重试到 HTTP 200。三次均见到最终答复，三个计数文件各一行。 |
+| C5 持续 409 | 修复后明确显示工具已执行、结果未能保存和同一应用内重新打开对话的恢复办法。原始异常放在详情。撤掉 409，同一进程重进原话题后写回并续答，错误卡消失，计数一行。 |
+| C6、C7 正文补发 | 完整补发前后各一次请求，刷新后仍只见完整答复。空补发保留首段，明确失败时同时显示首段和真实失败原因。请求日志记录 `unexpected_end`。 |
+| C8 停止及新消息 | 停止后重载，旧工具结果保存，无后续回复。暂扣恢复写回时发送新消息，新问题正常回复，旧回合未续答。修复已经写回的旧工具组残留错误卡。 |
+| C9 完整退出 | 命令执行后阻断写回并退出进程。重开同一话题，历史仍在，显示「已中断」并退出等待。服务端没有结果指纹或续答，主进程记录 `receipt_absent`，计数一行。 |
+
+macOS 测试窗口多次在重载后暂未绘制页面。打开 DevTools 并切回原窗口可看到已恢复的对话。另一次空闲对话重载自行恢复。窗口空白的触发原因仍待确认，相关会话写回与续答已通过日志和测试库独立核对。
+
+会话错误显示及工具生命周期 76 项测试、会话解析与投影 151 项测试均通过。主要语言契约也通过。

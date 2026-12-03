@@ -925,20 +925,18 @@ export class FlatListBuilder {
       } as AssistantContentBlock;
 
       const errorCode = assistant.error?.body?.code;
+      // A saved result clears the writeback error even when a stop or a new turn
+      // prevents the model from continuing this assistant chain.
       const recoveredSyncError =
         (errorCode === 'RESULT_SYNC_FAILED' || errorCode === 'RESULT_SYNC_RETRY_EXHAUSTED') &&
         toolsWithResults.length > 0 &&
         toolsWithResults.every((tool) => {
           const message = toolMap.get(tool.id);
           return !!(
-            message?.metadata?.toolLifecycle?.resultFingerprint || message?.toolResultAcknowledged
+            !tool.resultPending &&
+            (message?.metadata?.toolLifecycle?.resultFingerprint || message?.toolResultAcknowledged)
           );
-        }) &&
-        assistantChain.some((next) =>
-          toolsWithResults.some(
-            (tool) => !!tool.result_msg_id && next.parentId === tool.result_msg_id,
-          ),
-        );
+        });
       if (assistant.error && !recoveredSyncError) childBlock.error = assistant.error;
       if (assistant.fileList && assistant.fileList.length > 0)
         childBlock.fileList = assistant.fileList;

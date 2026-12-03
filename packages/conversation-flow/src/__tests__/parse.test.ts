@@ -99,9 +99,13 @@ describe('parse', () => {
       expect(tool?.result?.error).toMatchObject({ message: 'execution failed' });
     });
 
-    it.each([false, true])(
-      'clears a stale sync error only after the tool round resumes (%s)',
-      (resumed) => {
+    it.each([
+      { acknowledged: true, resumed: false },
+      { acknowledged: true, resumed: true },
+      { acknowledged: false, resumed: false },
+    ])(
+      'clears a stale sync error once all results are acknowledged ($acknowledged, $resumed)',
+      ({ acknowledged, resumed }) => {
         const syncError = {
           body: { code: 'RESULT_SYNC_FAILED' },
           message: 'previous sync failure',
@@ -111,7 +115,7 @@ describe('parse', () => {
           .filter((message) => resumed || Number(message.id.slice(4)) <= 104)
           .map((message) => {
             if (message.id === 'msg-102') return { ...message, error: syncError };
-            if (message.id === 'msg-103' || message.id === 'msg-104') {
+            if (message.id === 'msg-103' || (acknowledged && message.id === 'msg-104')) {
               return { ...message, metadata: { toolLifecycle: { resultFingerprint: 'result' } } };
             }
             return message;
@@ -119,7 +123,7 @@ describe('parse', () => {
         const group = parse(messages).flatList.find((message) => message.role === 'assistantGroup');
         const toolBlock = group?.children?.find((child) => child.id === 'msg-102');
         expect(toolBlock?.tools).toHaveLength(2);
-        expect(toolBlock?.error).toEqual(resumed ? undefined : syncError);
+        expect(toolBlock?.error).toEqual(acknowledged ? undefined : syncError);
       },
     );
 
