@@ -16,6 +16,8 @@ export default {
   'contextBudget.actionFailed':
     'That recovery action did not finish. Some of its changes may already be applied — check the conversation, then retry or pick another option.',
   'contextBudget.actionsLabel': 'Recovery actions',
+  'contextBudget.desc.CONFIGURATION_TOO_LARGE':
+    'The system instructions and tool definitions exceed this model’s context window. Switch to a model with a larger context window to continue.',
   'contextBudget.desc.NO_CANDIDATES':
     'The conversation still exceeds the context window, and there is no earlier history that can be summarized. Your messages are unchanged.',
   'contextBudget.desc.RETRY_EXHAUSTED':
@@ -23,7 +25,7 @@ export default {
   'contextBudget.desc.SUMMARY_FAILED':
     'The summary could not be generated. Your original messages were not replaced and are still in place.',
   'contextBudget.desc.TAIL_TOO_LARGE':
-    "Your newest message or attachment alone exceeds the model's context window, so compressing earlier history cannot help.",
+    'The part of this request that must be kept exceeds the model’s context window. Compressing earlier messages cannot free enough space.',
   'contextBudget.diagnostics.attempt': 'Compression attempt',
   'contextBudget.diagnostics.attemptValue': '{{attempt}} of {{limit}}',
   'contextBudget.diagnostics.dominantSources': 'Dominant sources',
@@ -56,10 +58,12 @@ export default {
   'contextBudget.source.text': 'Message text',
   'contextBudget.source.toolResult': 'Tool result',
   'contextBudget.source.tools': 'Tool definitions',
+  'contextBudget.title.CONFIGURATION_TOO_LARGE':
+    'Assistant configuration exceeds the context window',
   'contextBudget.title.NO_CANDIDATES': 'Nothing left to compress',
   'contextBudget.title.RETRY_EXHAUSTED': 'Automatic recovery stopped',
   'contextBudget.title.SUMMARY_FAILED': 'Context summary failed',
-  'contextBudget.title.TAIL_TOO_LARGE': 'Latest message is too large for the context window',
+  'contextBudget.title.TAIL_TOO_LARGE': 'This request exceeds the context window',
   'contextBudget.toolResultPlaceholder': '[Tool result removed to reduce context size]',
   'desktopDeviceIdentityUnavailable': 'Unable to verify this desktop’s device identity',
   'error.backHome': 'Back to Home',

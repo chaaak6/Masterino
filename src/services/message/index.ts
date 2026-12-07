@@ -54,8 +54,11 @@ export class MessageService {
     return lambdaClient.message.commitToolResult.mutate(input, options);
   };
 
-  getMessages = async (params: MessageQueryContext): Promise<UIChatMessage[]> => {
-    const data = await lambdaClient.message.getMessages.query(params);
+  getMessages = async (
+    params: MessageQueryContext & { current?: number; pageSize?: number },
+    options?: { signal?: AbortSignal },
+  ): Promise<UIChatMessage[]> => {
+    const data = await lambdaClient.message.getMessages.query(params, options);
 
     return data as unknown as UIChatMessage[];
   };

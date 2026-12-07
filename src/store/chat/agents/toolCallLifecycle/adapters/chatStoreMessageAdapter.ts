@@ -255,7 +255,11 @@ export const createChatStoreToolCallMessageAdapter = ({
         {
           id: messageId,
           type: 'updateMessage',
-          value: { ...projection, toolResultAcknowledged: true },
+          value: {
+            ...projection,
+            ...(pluginError && { pluginError }),
+            toolResultAcknowledged: true,
+          },
         },
         { operationId },
       );

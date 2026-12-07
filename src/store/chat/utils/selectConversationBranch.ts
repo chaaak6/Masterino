@@ -8,9 +8,21 @@ import type { UIChatMessage } from '@lobechat/types';
 export const selectConversationBranch = (
   messages: UIChatMessage[],
   anchorId: string,
-): UIChatMessage[] => {
+): { messages: UIChatMessage[]; missingParentId?: string } => {
   const byId = new Map(messages.map((message) => [message.id, message]));
   const groups = messages.filter((message) => message.role === 'compressedGroup');
+  const covered = new Set<string>();
+  for (const group of groups) {
+    for (const entry of group.compressedMessages ?? []) {
+      covered.add(entry.id);
+      for (const tool of entry.tools ?? []) if (tool.result_msg_id) covered.add(tool.result_msg_id);
+      for (const child of entry.children ?? []) {
+        covered.add(child.id);
+        for (const tool of child.tools ?? [])
+          if (tool.result_msg_id) covered.add(tool.result_msg_id);
+      }
+    }
+  }
   const toolsByAssistant = new Map<string, UIChatMessage[]>();
   for (const entry of messages) {
     if (entry.role !== 'tool' || !entry.parentId) continue;
@@ -24,7 +36,7 @@ export const selectConversationBranch = (
   const visited = new Set<string>();
   while (id && !visited.has(id)) {
     visited.add(id);
-    const row = byId.get(id);
+    const row: UIChatMessage | undefined = covered.has(id) ? undefined : byId.get(id);
     if (row) {
       if (row.role !== 'tool' || byId.get(row.parentId ?? '')?.role !== 'assistant') {
         segments.push([row, ...(toolsByAssistant.get(row.id) ?? [])]);
@@ -46,18 +58,19 @@ export const selectConversationBranch = (
     if ('lastMessageId' in group && parentId === group.lastMessageId) {
       segments.push([group]);
     } else {
-      if (last.id !== parentId && last.children) {
+      if (last.children) {
         const childIndex = last.children.findIndex(
           (child) =>
             child.id === parentId || child.tools?.some((tool) => tool.result_msg_id === parentId),
         );
-        prefix[end] = { ...last, children: last.children.slice(0, childIndex + 1) };
+        if (childIndex >= 0)
+          prefix[end] = { ...last, children: last.children.slice(0, childIndex + 1) };
       }
       segments.push(prefix);
     }
     id = history[0]?.parentId;
   }
-  return segments.reverse().flat();
+  return { messages: segments.reverse().flat(), missingParentId: id };
 };
 
 const containsMessage = (message: UIChatMessage, id: string): boolean =>

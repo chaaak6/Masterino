@@ -205,9 +205,9 @@ describe('ConversationLifecycle actions', () => {
       ]);
     });
 
-    it.each([false, true])(
-      'starts an explicit insertion on the saved branch (compressed ancestor: %s)',
-      async (compressed) => {
+    it.each(['raw', 'compressed', 'missing ancestors', 'missing pair'])(
+      'starts an explicit insertion on the saved branch (%s)',
+      async (scenario) => {
         const { result } = renderHook(() => useChatStore());
         const context = { ...createTestContext(), topicId: TEST_IDS.TOPIC_ID };
         const question = createMockMessage({
@@ -253,13 +253,31 @@ describe('ConversationLifecycle actions', () => {
           lastMessageId: otherAnswer.id,
           role: 'compressedGroup' as const,
         };
+        const ancestors =
+          scenario === 'compressed' ? [group] : [question, parent, other, otherAnswer];
+        if (scenario === 'missing ancestors') {
+          act(() =>
+            useChatStore.setState({ dbMessagesMap: { [messageMapKey(context)]: ancestors } }),
+          );
+        }
+        const fullPage = [
+          ...ancestors,
+          ...Array.from({ length: 1000 - ancestors.length }, (_, index) =>
+            createMockMessage({ id: `other-${index}`, parentId: otherAnswer.id, role: 'user' }),
+          ),
+        ];
+        const fetchPage = vi
+          .spyOn(messageService, 'getMessages')
+          .mockResolvedValueOnce(fullPage)
+          .mockResolvedValueOnce([user, assistant]);
         vi.spyOn(aiChatService, 'sendMessageInServer').mockResolvedValue({
           assistantMessageId: assistant.id,
-          messages: [
-            ...(compressed ? [group] : [question, parent, other, otherAnswer]),
-            user,
-            assistant,
-          ],
+          messages:
+            scenario === 'missing pair'
+              ? fullPage
+              : scenario === 'missing ancestors'
+                ? [user, assistant]
+                : [...ancestors, user, assistant],
           topicId: context.topicId,
           userMessageId: user.id,
         } as Awaited<ReturnType<typeof aiChatService.sendMessageInServer>>);
@@ -274,6 +292,9 @@ describe('ConversationLifecycle actions', () => {
           user.id,
           assistant.id,
         ]);
+        expect(fetchPage.mock.calls.map(([params]) => params.current)).toEqual(
+          scenario === 'missing pair' ? [0, 1] : [],
+        );
       },
     );
     describe('validation', () => {

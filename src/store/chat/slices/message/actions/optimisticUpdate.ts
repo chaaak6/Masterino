@@ -20,6 +20,7 @@ import {
 } from '@/services/electron/localAttachmentService';
 import { messageService } from '@/services/message';
 import { type ChatStore } from '@/store/chat/store';
+import { messageMapKey } from '@/store/chat/utils/messageMapKey';
 import { type StoreSetter } from '@/store/types';
 
 import { dbMessageSelectors } from '../selectors';
@@ -29,6 +30,8 @@ import { dbMessageSelectors } from '../selectors';
  */
 export interface OptimisticUpdateContext {
   operationId?: string;
+  /** Keep a loaded branch when the mutation only returns the first page. */
+  preserveLoadedMessages?: boolean;
   /** Pre-generated temp message ID (used when ID needs to be known before creation) */
   tempMessageId?: string;
 }
@@ -200,6 +203,18 @@ export class MessageOptimisticUpdateActionImpl {
     );
 
     if (result && result.success && result.messages) {
+      const local = this.#get().dbMessagesMap[messageMapKey(ctx)] ?? [];
+      if (
+        !result.messages.some((message) => message.id === id) &&
+        local.some((row) => row.id === id)
+      ) {
+        // The write was acknowledged. Its first-page response cannot replace a later page.
+        internal_dispatchMessage(
+          { id, type: 'updateMessage', value: { ...extra, content } },
+          context,
+        );
+        return;
+      }
       replaceMessages(result.messages, { action: 'optimisticUpdateMessageContent', context: ctx });
     } else {
       await refreshMessages();
@@ -234,7 +249,7 @@ export class MessageOptimisticUpdateActionImpl {
     const result = await messageService.updateMessageMetadata(id, metadata, ctx);
 
     if (result?.success && result.messages) {
-      replaceMessages(result.messages, { context: ctx });
+      if (!context?.preserveLoadedMessages) replaceMessages(result.messages, { context: ctx });
     } else {
       await refreshMessages();
     }

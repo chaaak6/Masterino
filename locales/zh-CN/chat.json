@@ -341,6 +341,7 @@
   "input.warpWithKey": "按 <key/> 换行",
   "inputQueue.delete": "删除",
   "inputQueue.edit": "编辑",
+  "inputQueue.loadBranchError": "消息已保存，但无法加载该分支的历史。请刷新会话后重试回复。",
   "inputQueue.sendNow": "立即发送（中断当前运行）",
   "intentUnderstanding.title": "正在理解你的意图…",
   "inviteMembers": "邀请成员",

@@ -706,6 +706,37 @@ describe('chatMessage actions', () => {
       );
     });
 
+    it('keeps a displayed assistant reply when the acknowledged snapshot omits its page', async () => {
+      const { result } = renderHook(() => useChatStore());
+      const context = { agentId: 'session-id', topicId: 'topic-id' };
+      const original = {
+        content: 'earlier message',
+        createdAt: 1,
+        id: 'old',
+        role: 'user' as const,
+        updatedAt: 1,
+      };
+      const assistant = {
+        content: '',
+        createdAt: 2,
+        id: 'later-assistant',
+        parentId: original.id,
+        role: 'assistant' as const,
+        updatedAt: 2,
+      };
+      vi.spyOn(messageService, 'updateMessage').mockResolvedValue({
+        messages: [original],
+        success: true,
+      });
+      await act(async () => {
+        result.current.replaceMessages([original, assistant], { context });
+        await result.current.optimisticUpdateMessageContent(assistant.id, 'Saved reply');
+      });
+
+      const rows = Object.values(result.current.dbMessagesMap).flat();
+      expect(rows.find(({ id }) => id === assistant.id)?.content).toBe('Saved reply');
+    });
+
     it('should replace messages after updating content', async () => {
       const { result } = renderHook(() => useChatStore());
       const messageId = 'message-id';

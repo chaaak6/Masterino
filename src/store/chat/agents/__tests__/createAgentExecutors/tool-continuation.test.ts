@@ -45,9 +45,19 @@ it.each<{
   compression?: 'threshold' | 'final-preflight' | 'provider-error';
   explicitBranch?: boolean;
   queuedFollowUp?: boolean;
+  dropAssistant?: boolean;
+  dropAfterCompression?: boolean;
   snapshot: string;
 }>([
   { callCount: 1, snapshot: 'before tool creation' },
+  { callCount: 1, dropAssistant: true, snapshot: 'before assistant creation' },
+  {
+    callCount: 1,
+    compression: 'final-preflight',
+    dropAfterCompression: true,
+    explicitBranch: true,
+    snapshot: 'after compression without the confirmed tool',
+  },
   { callCount: 1, snapshot: 'with a pending tool message' },
   { callCount: 2, snapshot: 'before parallel tool creation' },
   { callCount: 1, explicitBranch: true, snapshot: 'on the sibling branch' },
@@ -63,7 +73,15 @@ it.each<{
   },
 ])(
   'keeps committed results ($compression, queued: $queuedFollowUp) when a snapshot $snapshot arrives',
-  async ({ callCount, compression, explicitBranch, queuedFollowUp, snapshot }) => {
+  async ({
+    callCount,
+    compression,
+    dropAfterCompression,
+    dropAssistant,
+    explicitBranch,
+    queuedFollowUp,
+    snapshot,
+  }) => {
     vi.spyOn(agentService, 'queryAgents').mockResolvedValue([]);
     vi.spyOn(getAgentStoreState(), 'ensureAgentDocuments').mockResolvedValue([]);
 
@@ -152,6 +170,7 @@ it.each<{
           summaryRequests.push(payload.messages!);
           await options?.onMessageHandle?.({ text: summaryText, type: 'text' });
         } else if (++providerCalls === 1) {
+          if (dropAssistant) query.replaceMessages(rendererMessages, { context });
           await options.onMessageHandle?.({
             isAnimationActives: [false],
             tool_calls: calls,
@@ -166,6 +185,16 @@ it.each<{
           });
           await options.onFinish?.('', { type: 'error' });
         } else {
+          if (dropAfterCompression) {
+            query.replaceMessages(
+              persistedThroughCommit
+                .filter(({ role }) => role !== 'tool')
+                .concat(
+                  store.dbMessagesMap[messageKey].filter(({ id }) => id === 'msg_assistant_2'),
+                ),
+              { context },
+            );
+          }
           await options.onFinish?.('The command finished.', { type: 'stop' });
         }
         return new Response();
@@ -275,6 +304,9 @@ it.each<{
       { payload: { model: 'gpt-4', provider: 'openai' }, phase: 'user_input' },
     );
     expect(firstStep.nextContext?.phase).toBe('llm_result');
+    expect(firstStep.newState.messages.find(({ id }) => id === 'msg_assistant_1')?.tools).toEqual(
+      expect.arrayContaining(calls.map(({ id }) => expect.objectContaining({ id }))),
+    );
     expect(firstStep.newState.messages.some(({ id }) => id === sibling.id)).toBe(false);
 
     const toolStepPromise = runtime.step(firstStep.newState, firstStep.nextContext);
@@ -353,6 +385,15 @@ it.each<{
     expect(nextMessages.some(({ content }) => content === sibling.content)).toBe(false);
     const nextToolMessages = nextMessages.filter((message) => message.role === 'tool');
     expect(nextToolMessages).toEqual(expectedResults);
+    for (const { id } of calls) {
+      const callIndex = nextMessages.findIndex(
+        (message) =>
+          message.role === 'assistant' && message.tool_calls?.some((call) => call.id === id),
+      );
+      const resultIndex = nextMessages.findIndex(({ tool_call_id }) => tool_call_id === id);
+      expect(callIndex).toBeGreaterThanOrEqual(0);
+      expect(callIndex).toBeLessThan(resultIndex);
+    }
     expect([...committedContent.values()].toSorted()).toEqual(
       calls.map(({ id }) => `Saved output: ${toolOutput(id)}`).toSorted(),
     );

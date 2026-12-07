@@ -25,6 +25,7 @@ import type {
   SendMessageServerResponse,
   UIChatMessage,
 } from '@lobechat/types';
+import { ChatErrorType } from '@lobechat/types';
 import { nanoid } from '@lobechat/utils';
 import { TRPCClientError } from '@trpc/client';
 import { t } from 'i18next';
@@ -1170,24 +1171,19 @@ export class ConversationLifecycleActionImpl {
           : persistedMessages,
       };
 
+      if (explicitParentId) {
+        const cachedMessages = this.#get().dbMessagesMap[finalMessageKey] ?? [];
+        data.messages = mergePartialPersistedMessages(
+          cachedMessages.filter(({ id }) => !id.startsWith('tmp_')),
+          data.messages,
+          [tempId, tempAssistantId],
+        );
+      }
+
       this.#get().replaceMessages(data.messages, {
         context: finalContext,
         action: 'sendMessage/serverResponse',
       });
-
-      if (explicitParentId && data.messages.some(({ id }) => id === explicitParentId)) {
-        const siblings = data.messages.filter(
-          (entry) => entry.parentId === explicitParentId && entry.role !== 'tool',
-        );
-        const branchIndex = siblings.findIndex(({ id }) => id === data?.userMessageId);
-        if (siblings.length > 1 && branchIndex >= 0) {
-          await this.#get()
-            .switchMessageBranch(explicitParentId, branchIndex, { operationId })
-            .catch((error) =>
-              console.error('[sendMessage] Failed to select inserted branch', error),
-            );
-        }
-      }
 
       if (data.isCreateNewTopic && data.topicId) {
         if (context.isolatedTopic) {
@@ -1354,13 +1350,86 @@ export class ConversationLifecycleActionImpl {
             parentOperationId: operationId,
           });
         } else {
-          const runMessages = explicitParentId
-            ? selectConversationBranch(data.messages, data.assistantMessageId)
-            : displayMessageSelectors.getDisplayMessagesByKey(messageMapKey(execContext))(
-                this.#get(),
+          let runMessages: UIChatMessage[];
+          if (explicitParentId) {
+            const { assistantMessageId, userMessageId } = data;
+            const getBranch = (messages: UIChatMessage[]) => {
+              const branch = selectConversationBranch(messages, assistantMessageId);
+              const user = branch.messages.find(({ id }) => id === userMessageId);
+              const assistant = branch.messages.at(-1);
+              return !branch.missingParentId &&
+                user?.parentId === explicitParentId &&
+                assistant?.id === assistantMessageId &&
+                assistant.parentId === userMessageId
+                ? branch.messages
+                : undefined;
+            };
+            let branch = getBranch(data.messages);
+            let fetched = false;
+            const pageSize = 1000;
+            try {
+              for (let current = 0; !branch; current++) {
+                const page = await messageService.getMessages(
+                  {
+                    agentId: execContext.agentId,
+                    current,
+                    groupId: execContext.groupId ?? undefined,
+                    pageSize,
+                    threadId: execContext.threadId,
+                    topicId: execContext.topicId,
+                  },
+                  { signal: abortController.signal },
+                );
+                fetched = true;
+                data.messages = attachSendTimeMetadataToUserMessage(
+                  mergePartialPersistedMessages(data.messages, page, []).sort(
+                    (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+                  ),
+                  data.userMessageId,
+                  userMessageMetadata,
+                );
+                branch = getBranch(data.messages);
+                if (page.length < pageSize) break;
+              }
+            } catch (error) {
+              if (isAbortError(error, abortController)) return;
+              console.error('[sendMessage] Failed to load inserted branch', error);
+            }
+            if (fetched) this.#get().replaceMessages(data.messages, { context: execContext });
+            if (!branch) {
+              const message = t('inputQueue.loadBranchError', { ns: 'chat' });
+              antdMessage.error(message);
+              await this.#get().optimisticUpdateMessageError(
+                data.assistantMessageId,
+                { message, type: ChatErrorType.UnknownChatFetchError },
+                { operationId },
               );
-          if (explicitParentId && !runMessages.some(({ id }) => id === data.userMessageId)) {
-            throw new Error('Cannot load the inserted message in its conversation branch');
+              return {
+                assistantMessageId: data.assistantMessageId,
+                userMessageId: data.userMessageId,
+              };
+            }
+            if (data.messages.some(({ id }) => id === explicitParentId)) {
+              const siblings = data.messages.filter(
+                (entry) => entry.parentId === explicitParentId && entry.role !== 'tool',
+              );
+              const branchIndex = siblings.findIndex(({ id }) => id === userMessageId);
+              if (siblings.length > 1 && branchIndex >= 0) {
+                await this.#get()
+                  .switchMessageBranch(explicitParentId, branchIndex, {
+                    operationId,
+                    preserveLoadedMessages: fetched,
+                  })
+                  .catch((error) =>
+                    console.error('[sendMessage] Failed to select inserted branch', error),
+                  );
+              }
+            }
+            runMessages = branch;
+          } else {
+            runMessages = displayMessageSelectors.getDisplayMessagesByKey(
+              messageMapKey(execContext),
+            )(this.#get());
           }
 
           // When agents are @mentioned, inject a slim callAgent-only manifest

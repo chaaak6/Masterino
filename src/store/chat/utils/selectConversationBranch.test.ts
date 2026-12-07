@@ -1,0 +1,34 @@
+import type { UIChatMessage } from '@lobechat/types';
+import { expect, it } from 'vitest';
+
+import { selectConversationBranch } from './selectConversationBranch';
+
+it('cuts a compressed assistant group at its first block even when they share an ID', () => {
+  const row = (id: string, role: UIChatMessage['role'], parentId?: string): UIChatMessage => ({
+    content: id,
+    createdAt: 0,
+    id,
+    parentId,
+    role,
+    updatedAt: 0,
+  });
+  const question = row('question', 'user');
+  const group: UIChatMessage = {
+    ...row('assistant-one', 'assistantGroup', question.id),
+    children: [
+      { content: 'before fork', id: 'assistant-one' },
+      { content: 'after fork', id: 'assistant-two' },
+    ],
+  };
+  const compressed: UIChatMessage = {
+    ...row('summary', 'compressedGroup'),
+    compressedMessages: [question, group, row('later-user', 'user', 'assistant-two')],
+  };
+  const user = row('inserted', 'user', 'assistant-one');
+  const answer = row('reply', 'assistant', user.id);
+  const branch = selectConversationBranch([compressed, user, answer], answer.id);
+
+  expect(branch.missingParentId).toBeUndefined();
+  expect(branch.messages.map(({ id }) => id)).toEqual([question.id, group.id, user.id, answer.id]);
+  expect(branch.messages[1].children).toEqual([group.children?.[0]]);
+});
