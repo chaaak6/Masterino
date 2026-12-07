@@ -74,7 +74,7 @@ export const createChatStoreToolCallMessageAdapter = ({
 }: CreateMessageAdapterInput): MessagePort => {
   const preparedLocally = new Set<string>();
   const projectedExecutions = new Set<string>();
-  const committedResults = new Map<string, BuiltinToolResult>();
+  const committedResults = new Map<string, BuiltinToolResult & { content: string }>();
 
   return {
     ensurePrepared: async ({
@@ -210,22 +210,25 @@ export const createChatStoreToolCallMessageAdapter = ({
       }
 
       throwIfAborted(signal);
+      const projection = {
+        content: committedResult.content,
+        metadata: committedResult.metadata,
+        pluginState: committedResult.state,
+      };
+      const pluginError = toPluginError(committedResult);
       if (!projectedExecutions.has(executionAttemptId)) {
         get().internal_dispatchMessage(
           {
             id: messageId,
             type: 'updateMessage',
             value: {
-              content: committedResult.content,
-              metadata: committedResult.metadata,
-              pluginState: committedResult.state,
+              ...projection,
               toolResultAcknowledged: false,
             },
           },
           { operationId },
         );
         throwIfAborted(signal);
-        const pluginError = toPluginError(committedResult);
         if (pluginError) {
           get().internal_dispatchMessage(
             {
@@ -249,9 +252,14 @@ export const createChatStoreToolCallMessageAdapter = ({
         throw new Error(`Committed tool message ${acknowledgement.id} did not match ${messageId}`);
       }
       get().internal_dispatchMessage(
-        { id: messageId, type: 'updateMessage', value: { toolResultAcknowledged: true } },
+        {
+          id: messageId,
+          type: 'updateMessage',
+          value: { ...projection, toolResultAcknowledged: true },
+        },
         { operationId },
       );
+      return { ...projection, pluginError };
     },
   };
 };

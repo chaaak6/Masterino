@@ -300,7 +300,10 @@ describe('createChatStoreToolCallMessageAdapter', () => {
       }),
       { operationId: input.operationId },
     );
-    await expect(adapter.commitResult(input)).resolves.toBeUndefined();
+    await expect(adapter.commitResult(input)).resolves.toMatchObject({
+      content: 'archived result',
+      pluginState: { value: 1 },
+    });
 
     expect(archiveToolResultViaServer).toHaveBeenCalledTimes(1);
     expect(internal_dispatchMessage).toHaveBeenCalledTimes(2);

@@ -1,4 +1,9 @@
-import type { BuiltinToolResult, ChatToolPayload, ConversationContext } from '@lobechat/types';
+import type {
+  BuiltinToolResult,
+  ChatToolPayload,
+  ConversationContext,
+  UIChatMessage,
+} from '@lobechat/types';
 import { nanoid } from 'nanoid';
 
 import { markLocalToolRecoveryCancelled } from '@/services/electron/localToolRecovery';
@@ -38,7 +43,13 @@ export interface ToolCallCommand {
   toolCall: ChatToolPayload;
 }
 
+type CommittedToolResult = Pick<
+  UIChatMessage,
+  'content' | 'metadata' | 'pluginError' | 'pluginState'
+>;
+
 export interface ToolCallReceipt {
+  committedResult?: CommittedToolResult;
   executionAttemptId: string;
   executionTimeMs: number;
   messageId: string;
@@ -95,7 +106,7 @@ export interface ToolCallLifecycleDependencies {
       result: BuiltinToolResult;
       signal: AbortSignal;
       toolCall: ChatToolPayload;
-    }) => Promise<void | 'awaiting-intervention'>;
+    }) => Promise<CommittedToolResult | 'awaiting-intervention'>;
     ensurePrepared: (input: {
       context: ToolCallCommand['context'];
       messageId: string;
@@ -526,7 +537,7 @@ export class ToolCallLifecycle {
           toolCall: command.toolCall,
         });
 
-      await this.runRetriedPhase({
+      const committedResult = await this.runRetriedPhase({
         exhaustedCode: 'RESULT_SYNC_RETRY_EXHAUSTED',
         failedCode: 'RESULT_SYNC_FAILED',
         fallbackMessage: 'Failed to synchronize tool result',
@@ -543,7 +554,13 @@ export class ToolCallLifecycle {
         operations.fail(toolOperation.id, createToolExecutionError(result.error));
       }
 
-      return { executionAttemptId: attemptId, executionTimeMs, messageId, result };
+      return {
+        committedResult: committedResult === 'awaiting-intervention' ? undefined : committedResult,
+        executionAttemptId: attemptId,
+        executionTimeMs,
+        messageId,
+        result,
+      };
     } catch (error) {
       const cancelled =
         command.signal?.aborted ||

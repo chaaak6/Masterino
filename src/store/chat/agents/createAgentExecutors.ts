@@ -69,6 +69,11 @@ import { type StreamChunk } from './types/streaming';
 const log = debug('lobe-store:agent-executors');
 const createToolMessageId = createNanoId(12);
 
+const upsertRunMessage = (messages: UIChatMessage[], message: UIChatMessage): UIChatMessage[] =>
+  messages.some(({ id }) => id === message.id)
+    ? messages.map((current) => (current.id === message.id ? message : current))
+    : [...messages, message];
+
 const combineAbortSignals = (
   ...signals: Array<AbortSignal | undefined>
 ): { cleanup: () => void; signal?: AbortSignal } => {
@@ -327,11 +332,12 @@ export const createAgentExecutors = (context: {
         if (isDesktop) {
           // Once the next assistant message exists durably, reloading must not
           // start the same continuation. Keep tickets up to that point.
-          const messages = context.get().dbMessagesMap[context.messageKey] ?? [];
-          const parent = messages.find(
-            (message) => message.id === llmPayload.parentMessageId && message.role === 'tool',
-          );
-          if (parent) {
+          const cachedMessages = context.get().dbMessagesMap[context.messageKey] ?? [];
+          const findMessage = (id: string | undefined) =>
+            llmPayload.messages.find((message) => message.id === id) ??
+            cachedMessages.find((message) => message.id === id);
+          const parent = findMessage(llmPayload.parentMessageId);
+          if (parent?.role === 'tool') {
             const tickets = readLocalToolRecoveryTickets();
             if (parent.plugin?.identifier === LocalSystemIdentifier) {
               logToolHandoff('renderer_continuation_prepared', {
@@ -346,7 +352,7 @@ export const createAgentExecutors = (context: {
               });
             }
             for (const ticket of tickets) {
-              const toolMessage = messages.find((message) => message.id === ticket.messageId);
+              const toolMessage = findMessage(ticket.messageId);
               if (
                 toolMessage?.role === 'tool' &&
                 toolMessage.parentId === parent.parentId &&
@@ -865,6 +871,22 @@ export const createAgentExecutors = (context: {
 
       // Get updated assistant message to extract usage/cost information
       const assistantMessage = latestMessages.find((m) => m.id === assistantMessageId);
+      const cachedMessagesById = new Map(latestMessages.map((message) => [message.id, message]));
+      const cacheMissingCommittedResult = state.messages.some((message) => {
+        if (message.role !== 'tool' || !message.toolResultAcknowledged) return false;
+        const cached = cachedMessagesById.get(message.id);
+        return (
+          cached?.content !== message.content ||
+          !(cached?.toolResultAcknowledged || cached?.metadata?.toolLifecycle?.resultFingerprint)
+        );
+      });
+      let runMessages = latestMessages;
+      if (cacheMissingCommittedResult) {
+        // Keep the input history if the renderer has yet to catch up to a confirmed write.
+        runMessages = assistantMessage
+          ? upsertRunMessage(state.messages, assistantMessage)
+          : state.messages;
+      }
 
       const toolCalls = tools || [];
 
@@ -895,7 +917,7 @@ export const createAgentExecutors = (context: {
       // Accumulate usage and cost to state
       const newState = {
         ...state,
-        messages: latestMessages,
+        messages: runMessages,
         // The next intervention check must use the manifests offered to this model turn,
         // including tools activated after the runtime's initial manifest map was built.
         toolManifestMap: {
@@ -1020,15 +1042,17 @@ export const createAgentExecutors = (context: {
       // runtime operation is anchored to the assistant message.
       const latestMessages = context.get().dbMessagesMap[context.messageKey] || [];
       const existingToolMessage = payload.skipCreateToolMessage
-        ? latestMessages.find((m) => m.id === payload.parentMessageId)
+        ? (latestMessages.find((m) => m.id === payload.parentMessageId && m.role === 'tool') ??
+          state.messages.find((m) => m.id === payload.parentMessageId && m.role === 'tool'))
         : undefined;
+      const requestedAssistantId = existingToolMessage?.parentId ?? payload.parentMessageId;
+      const isRequestedAssistant = (m: UIChatMessage) =>
+        m.id === requestedAssistantId && m.role === 'assistant';
+      const runAssistant = state.messages.find(isRequestedAssistant);
+      const cachedAssistant = latestMessages.find(isRequestedAssistant);
       const assistantMessage =
-        latestMessages.find((m) => m.id === payload.parentMessageId && m.role === 'assistant') ??
-        (existingToolMessage?.parentId
-          ? latestMessages.find(
-              (m) => m.id === existingToolMessage.parentId && m.role === 'assistant',
-            )
-          : undefined) ??
+        runAssistant ??
+        cachedAssistant ??
         (opContext.messageId
           ? latestMessages.find((m) => m.id === opContext.messageId && m.role === 'assistant')
           : undefined) ??
@@ -1127,7 +1151,7 @@ export const createAgentExecutors = (context: {
             toolCall: chatToolPayload,
           })
           .finally(lifecycleSignal.cleanup);
-        const { executionTimeMs: executionTime, result } = receipt;
+        const { committedResult, executionTimeMs: executionTime, result } = receipt;
 
         const executionContext =
           context.get().operations[context.operationId]?.metadata.executionContext;
@@ -1191,10 +1215,29 @@ export const createAgentExecutors = (context: {
 
         events.push({ id: chatToolPayload.id, result, type: 'tool_result' });
 
-        // The message adapter already projected the committed result into the renderer store.
-        const updatedMessages = context.get().dbMessagesMap[context.messageKey] || [];
-
-        const newState = { ...state, messages: updatedMessages };
+        const newState = { ...state };
+        if (committedResult) {
+          const now = Date.now();
+          const toolMessage: UIChatMessage = {
+            createdAt: now,
+            ...existingToolMessage,
+            ...committedResult,
+            agentId: getEffectiveAgentId(),
+            groupId: assistantMessage?.groupId ?? opContext.groupId,
+            id: toolMessageId,
+            parentId: toolMessageParentId,
+            plugin: chatToolPayload,
+            role: 'tool',
+            threadId: opContext.threadId,
+            tool_call_id: chatToolPayload.id,
+            toolResultAcknowledged: true,
+            topicId: opContext.topicId ?? undefined,
+            updatedAt: now,
+          };
+          // Carry the acknowledged result into the run even if a refresh removed its local row.
+          const runMessages = !runAssistant && cachedAssistant ? latestMessages : state.messages;
+          newState.messages = upsertRunMessage(runMessages, toolMessage);
+        }
         if (
           result.success &&
           chatToolPayload.identifier === 'lobe-skills' &&
