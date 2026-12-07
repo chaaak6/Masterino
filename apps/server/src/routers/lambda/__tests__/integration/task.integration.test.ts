@@ -4,6 +4,8 @@ import { getTestDB } from '@lobechat/database/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TaskModel } from '@/database/models/task';
+import { runHeartbeatTick } from '@/server/services/taskRunner/heartbeatTick';
+import { runScheduleTick } from '@/server/services/taskRunner/scheduleTick';
 
 import { taskRouter } from '../../task';
 import {
@@ -351,36 +353,131 @@ describe('Task Router Integration', () => {
   });
 
   describe('run idempotency', () => {
+    const holdNextLaunch = (operationId = 'op_test') => {
+      const { promise: started, resolve: signalLaunch } = Promise.withResolvers<void>();
+      const { promise: finished, resolve: release } = Promise.withResolvers<void>();
+      mockExecAgent.mockImplementationOnce(async () => {
+        signalLaunch();
+        await finished;
+        return { operationId, success: true, topicId: testTopicId };
+      });
+      return { release, started };
+    };
+
     it('rejects a second start before the first run has registered its topic', async () => {
       const task = await caller.create({
         assigneeAgentId: testAgentId,
         instruction: 'Test',
       });
-      const { promise: firstLaunchStarted, resolve: signalFirstLaunch } =
-        Promise.withResolvers<void>();
-      const { promise: finishFirstLaunch, resolve: releaseFirstLaunch } =
-        Promise.withResolvers<void>();
-      mockExecAgent.mockImplementationOnce(async () => {
-        signalFirstLaunch();
-        await finishFirstLaunch;
-        return { operationId: 'op_test', success: true, topicId: testTopicId };
-      });
+      const launch = holdNextLaunch();
 
       const firstRun = caller.run({ id: task.data.id });
       try {
-        await Promise.race([firstLaunchStarted, firstRun]);
+        await Promise.race([launch.started, firstRun]);
         await expect(caller.run({ id: task.data.identifier })).rejects.toMatchObject({
           code: 'CONFLICT',
         });
         expect(mockExecAgent).toHaveBeenCalledTimes(1);
         expect((await caller.find({ id: task.data.id })).data.status).toBe('running');
       } finally {
-        releaseFirstLaunch();
+        launch.release();
         await firstRun;
       }
 
       const topics = await caller.getTopics({ id: task.data.id });
       expect(topics.data).toHaveLength(1);
+    });
+
+    it.each([
+      { mode: 'schedule' as const, tick: runScheduleTick },
+      { mode: 'heartbeat' as const, tick: runHeartbeatTick },
+    ])('skips a $mode tick while a manual run is starting', async ({ mode, tick }) => {
+      const task = await caller.create({
+        assigneeAgentId: testAgentId,
+        instruction: 'Return the scheduled report',
+      });
+      await caller.update({
+        automationMode: mode,
+        heartbeatInterval: 600,
+        id: task.data.id,
+        schedulePattern: '0 8 * * *',
+        scheduleTimezone: 'Asia/Shanghai',
+      });
+      const launch = holdNextLaunch();
+      const manualRun = caller.run({ id: task.data.id });
+
+      try {
+        await Promise.race([launch.started, manualRun]);
+        await expect(tick(task.data.id, userId)).resolves.toEqual({
+          ran: false,
+          reason: 'in-flight',
+        });
+        expect(mockExecAgent).toHaveBeenCalledTimes(1);
+        expect((await caller.find({ id: task.data.id })).data.status).toBe('running');
+      } finally {
+        launch.release();
+        await manualRun;
+      }
+
+      expect((await caller.getTopics({ id: task.data.id })).data).toHaveLength(1);
+    });
+
+    it('allows another task to start while the first task is waiting for its runner', async () => {
+      const firstTask = await caller.create({
+        assigneeAgentId: testAgentId,
+        instruction: 'First independent task',
+      });
+      const otherTask = await caller.create({
+        assigneeAgentId: testAgentId,
+        instruction: 'Second independent task',
+      });
+      const otherTopic = await createTestTopic(serverDB, userId, 'tpc_other');
+      const launch = holdNextLaunch();
+      mockExecAgent.mockResolvedValueOnce({
+        operationId: 'op_other',
+        success: true,
+        topicId: otherTopic,
+      });
+      const firstRun = caller.run({ id: firstTask.data.id });
+
+      try {
+        await Promise.race([launch.started, firstRun]);
+        await expect(caller.run({ id: otherTask.data.id })).resolves.toMatchObject({
+          operationId: 'op_other',
+          success: true,
+        });
+      } finally {
+        launch.release();
+        await firstRun;
+      }
+
+      expect((await caller.getTopics({ id: firstTask.data.id })).data).toHaveLength(1);
+      expect((await caller.getTopics({ id: otherTask.data.id })).data).toHaveLength(1);
+    });
+
+    it('allows a paused run to continue once and keeps a single topic for it', async () => {
+      const task = await caller.create({
+        assigneeAgentId: testAgentId,
+        instruction: 'Task to pause and continue',
+      });
+      await caller.run({ id: task.data.id });
+      await caller.updateStatus({ id: task.data.id, status: 'paused' });
+
+      const launch = holdNextLaunch('op_resumed');
+      const continuation = { continueTopicId: testTopicId, id: task.data.id };
+      const firstResume = caller.run(continuation);
+      try {
+        await Promise.race([launch.started, firstResume]);
+        await expect(caller.run(continuation)).rejects.toMatchObject({ code: 'CONFLICT' });
+      } finally {
+        launch.release();
+        await firstResume;
+      }
+
+      expect(mockExecAgent).toHaveBeenCalledTimes(2);
+      const { data: topics } = await caller.getTopics({ id: task.data.id });
+      expect(topics).toHaveLength(1);
+      expect(topics[0]).toMatchObject({ operationId: 'op_resumed', status: 'running' });
     });
 
     it('does not pause an already claimed task when its dependency completes', async () => {
