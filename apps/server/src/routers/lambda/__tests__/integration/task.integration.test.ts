@@ -3,6 +3,8 @@ import { type LobeChatDatabase } from '@lobechat/database';
 import { getTestDB } from '@lobechat/database/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { TaskModel } from '@/database/models/task';
+
 import { taskRouter } from '../../task';
 import {
   cleanupTestUser,
@@ -349,6 +351,54 @@ describe('Task Router Integration', () => {
   });
 
   describe('run idempotency', () => {
+    it('rejects a second start before the first run has registered its topic', async () => {
+      const task = await caller.create({
+        assigneeAgentId: testAgentId,
+        instruction: 'Test',
+      });
+      const { promise: firstLaunchStarted, resolve: signalFirstLaunch } =
+        Promise.withResolvers<void>();
+      const { promise: finishFirstLaunch, resolve: releaseFirstLaunch } =
+        Promise.withResolvers<void>();
+      mockExecAgent.mockImplementationOnce(async () => {
+        signalFirstLaunch();
+        await finishFirstLaunch;
+        return { operationId: 'op_test', success: true, topicId: testTopicId };
+      });
+
+      const firstRun = caller.run({ id: task.data.id });
+      try {
+        await Promise.race([firstLaunchStarted, firstRun]);
+        await expect(caller.run({ id: task.data.identifier })).rejects.toMatchObject({
+          code: 'CONFLICT',
+        });
+        expect(mockExecAgent).toHaveBeenCalledTimes(1);
+        expect((await caller.find({ id: task.data.id })).data.status).toBe('running');
+      } finally {
+        releaseFirstLaunch();
+        await firstRun;
+      }
+
+      const topics = await caller.getTopics({ id: task.data.id });
+      expect(topics.data).toHaveLength(1);
+    });
+
+    it('does not pause an already claimed task when its dependency completes', async () => {
+      const prerequisite = await caller.create({ instruction: 'Complete the prerequisite' });
+      const task = await caller.create({
+        assigneeAgentId: testAgentId,
+        instruction: 'Run after the prerequisite',
+      });
+      await caller.addDependency({ dependsOnId: prerequisite.data.id, taskId: task.data.id });
+
+      const model = new TaskModel(serverDB, userId);
+      expect(await model.claimRunStart(task.data.id, 'manual-start')).not.toBeNull();
+      await caller.updateStatus({ id: prerequisite.data.id, status: 'completed' });
+
+      expect(mockExecAgent).not.toHaveBeenCalled();
+      expect((await caller.find({ id: task.data.id })).data.status).toBe('backlog');
+    });
+
     it('should reject run when a topic is already running', async () => {
       const task = await caller.create({
         assigneeAgentId: testAgentId,
@@ -391,6 +441,8 @@ describe('Task Router Integration', () => {
       const found = await caller.find({ id: task.data.id });
       expect(found.data.status).toBe('paused');
       expect(found.data.error).toContain('LLM failed');
+
+      await expect(caller.run({ id: task.data.id })).resolves.toMatchObject({ success: true });
     });
   });
 

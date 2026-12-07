@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import { TaskIdentifier as TaskSkillIdentifier } from '@lobechat/builtin-skills';
 import { BriefIdentifier } from '@lobechat/builtin-tool-brief';
 import { INBOX_SESSION_ID } from '@lobechat/const';
@@ -18,6 +20,7 @@ import { TaskLifecycleService } from '@/server/services/taskLifecycle';
 import { buildTaskPrompt } from './buildTaskPrompt';
 
 const log = debug('task-runner');
+const RUN_START_RENEWAL_INTERVAL_MS = 60_000;
 
 export interface RunTaskParams {
   continueTopicId?: string;
@@ -62,15 +65,26 @@ export class TaskRunnerService {
   async runTask(params: RunTaskParams): Promise<RunTaskResult> {
     const { taskId: idOrIdentifier, continueTopicId, extraPrompt } = params;
 
-    const task = await this.taskModel.resolve(idOrIdentifier);
-    if (!task) {
+    const resolved = await this.taskModel.resolve(idOrIdentifier);
+    if (!resolved) {
       throw new TRPCError({ code: 'NOT_FOUND', message: 'Task not found' });
     }
 
-    // Track whether *this* invocation transitioned the task to 'running'. The
-    // catch-block rollback must only fire when we own the running state —
-    // otherwise an early failure (e.g. CONFLICT thrown because a concurrent
-    // run is in flight) would clobber the in-flight run's status to 'paused'.
+    const taskId = resolved.id;
+    const leaseId = randomUUID();
+    const task = await this.taskModel.claimRunStart(taskId, leaseId);
+    if (!task) {
+      throw new TRPCError({ code: 'CONFLICT', message: 'Task is already starting a run.' });
+    }
+
+    // Keep the lease through startup, including remote runtime calls and registering
+    // the topic. Once a topic is registered its running status takes over.
+    const renewalTimer = setInterval(() => {
+      void this.taskModel
+        .renewRunStart(taskId, leaseId)
+        .catch((error) => log('runTask: failed to renew start lease for %s: %O', taskId, error));
+    }, RUN_START_RENEWAL_INTERVAL_MS).unref();
+
     let weSetRunning = false;
 
     try {
@@ -143,7 +157,6 @@ export class TaskRunnerService {
       const aiAgentService = new AiAgentService(this.db, this.userId, {
         workspaceId: this.workspaceId,
       });
-      const taskId = task.id;
       const taskIdentifier = task.identifier;
       const taskLifecycle = this.taskLifecycle;
       const userId = this.userId;
@@ -178,6 +191,10 @@ export class TaskRunnerService {
           taskConfig.model = snapshot.model;
           taskConfig.provider = snapshot.provider;
         }
+      }
+
+      if (!(await this.taskModel.renewRunStart(taskId, leaseId))) {
+        throw new TRPCError({ code: 'CONFLICT', message: 'Task run startup lease expired.' });
       }
 
       log('runTask: %s (continue=%s)', taskIdentifier, continueTopicId);
@@ -222,6 +239,17 @@ export class TaskRunnerService {
         },
       });
 
+      if (!(await this.taskModel.renewRunStart(taskId, leaseId))) {
+        if (result.operationId) {
+          await aiAgentService
+            .interruptTask({ operationId: result.operationId, topicId: result.topicId })
+            .catch((error) =>
+              log('runTask: failed to interrupt operation after losing %s: %O', taskId, error),
+            );
+        }
+        throw new TRPCError({ code: 'CONFLICT', message: 'Task run startup lease expired.' });
+      }
+
       if (result.topicId) {
         if (continueTopicId) {
           await this.taskTopicModel.updateStatus(task.id, continueTopicId, 'running');
@@ -246,19 +274,23 @@ export class TaskRunnerService {
       };
     } catch (error) {
       if (weSetRunning) {
-        try {
-          const failedTask = await this.taskModel.resolve(idOrIdentifier);
-          if (failedTask && failedTask.status === 'running') {
-            await this.taskModel.updateStatus(failedTask.id, 'paused', {
-              error: error instanceof Error ? error.message : 'Unknown error',
-            });
-          }
-        } catch {
-          // Rollback itself failed, ignore
-        }
+        await this.taskModel
+          .recordRunStartFailure(
+            taskId,
+            leaseId,
+            error instanceof Error ? error.message : 'Unknown error',
+          )
+          .catch((rollbackError) =>
+            log('runTask: failed to record start failure for %s: %O', taskId, rollbackError),
+          );
       }
 
       throw error;
+    } finally {
+      clearInterval(renewalTimer);
+      await this.taskModel
+        .releaseRunStart(taskId, leaseId)
+        .catch((error) => log('runTask: failed to release start lease for %s: %O', taskId, error));
     }
   }
 
@@ -300,6 +332,7 @@ export class TaskRunnerService {
         await this.runTask({ taskId: task.id });
         result.started.push(task.identifier);
       } catch (error) {
+        if (error instanceof TRPCError && error.code === 'CONFLICT') continue;
         const message = error instanceof Error ? error.message : 'Failed to start task';
         log('cascadeOnCompletion: runTask failed for %s: %s', task.identifier, message);
         // Best-effort: mark as paused so the user can see why it didn't run.

@@ -6,7 +6,21 @@ import type {
   WorkspaceDocNode,
   WorkspaceTreeNode,
 } from '@lobechat/types';
-import { and, desc, eq, gte, inArray, isNotNull, isNull, ne, notInArray, sql } from 'drizzle-orm';
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  ne,
+  notInArray,
+  or,
+  sql,
+} from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 
 import { merge } from '@/utils/merge';
@@ -16,6 +30,8 @@ import type { NewTaskComment, TaskCommentItem } from '../schemas/task';
 import { taskComments, taskDependencies, taskDocuments, tasks } from '../schemas/task';
 import type { LobeChatDatabase } from '../type';
 import { buildWorkspaceWhere } from '../utils/workspace';
+
+const RUN_START_LEASE_EXPIRATION = sql`now() + interval '5 minutes'`;
 
 export class TaskModel {
   private readonly userId: string;
@@ -418,6 +434,58 @@ export class TaskModel {
   }
 
   // ========== Status ==========
+
+  async claimRunStart(id: string, leaseId: string): Promise<TaskItem | null> {
+    const claimed = await this.db
+      .update(tasks)
+      .set({ runStartLeaseExpiresAt: RUN_START_LEASE_EXPIRATION, runStartLeaseId: leaseId })
+      .where(
+        and(
+          eq(tasks.id, id),
+          this.ownership(),
+          or(isNull(tasks.runStartLeaseId), lte(tasks.runStartLeaseExpiresAt, sql`now()`)),
+        ),
+      )
+      .returning();
+    return claimed[0] ?? null;
+  }
+
+  async renewRunStart(id: string, leaseId: string): Promise<boolean> {
+    const renewed = await this.db
+      .update(tasks)
+      .set({ runStartLeaseExpiresAt: RUN_START_LEASE_EXPIRATION })
+      .where(
+        and(
+          eq(tasks.id, id),
+          this.ownership(),
+          eq(tasks.runStartLeaseId, leaseId),
+          gt(tasks.runStartLeaseExpiresAt, sql`now()`),
+        ),
+      )
+      .returning({ id: tasks.id });
+    return renewed.length > 0;
+  }
+
+  async releaseRunStart(id: string, leaseId: string): Promise<void> {
+    await this.db
+      .update(tasks)
+      .set({ runStartLeaseExpiresAt: null, runStartLeaseId: null })
+      .where(and(eq(tasks.id, id), this.ownership(), eq(tasks.runStartLeaseId, leaseId)));
+  }
+
+  async recordRunStartFailure(id: string, leaseId: string, error: string): Promise<void> {
+    await this.db
+      .update(tasks)
+      .set({ error, status: 'paused', updatedAt: new Date() })
+      .where(
+        and(
+          eq(tasks.id, id),
+          this.ownership(),
+          eq(tasks.runStartLeaseId, leaseId),
+          eq(tasks.status, 'running'),
+        ),
+      );
+  }
 
   async updateStatus(
     id: string,
