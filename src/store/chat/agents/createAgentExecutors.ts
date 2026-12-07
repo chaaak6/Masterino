@@ -57,6 +57,7 @@ import {
 import { messageService } from '@/services/message';
 import { type ChatStore } from '@/store/chat/store';
 import { getCompressionCandidateMessageIds } from '@/store/chat/utils/compression';
+import { selectConversationBranch } from '@/store/chat/utils/selectConversationBranch';
 import { getFileStoreState } from '@/store/file/store';
 import { sleep } from '@/utils/sleep';
 
@@ -201,6 +202,7 @@ export const createAgentExecutors = (context: {
   operationId: string;
   /** Registry winners captured once for the enclosing operation. */
   operationSkills?: OperationSkillSet['skills'];
+  preserveRunBranch?: boolean;
   parentId: string;
   skipCreateFirstMessage?: boolean;
   /** ToolsEngine for expanding dynamically activated tools */
@@ -881,11 +883,18 @@ export const createAgentExecutors = (context: {
         );
       });
       let runMessages = latestMessages;
-      if (cacheMissingCommittedResult) {
+      if (context.preserveRunBranch || cacheMissingCommittedResult) {
         // Keep the input history if the renderer has yet to catch up to a confirmed write.
-        runMessages = assistantMessage
-          ? upsertRunMessage(state.messages, assistantMessage)
-          : state.messages;
+        const compressedBranch =
+          context.preserveRunBranch &&
+          contextBudgetEvents.some((event) => event.type === 'compression_complete')
+            ? selectConversationBranch(latestMessages, assistantMessageId)
+            : [];
+        runMessages = compressedBranch.length
+          ? compressedBranch
+          : assistantMessage
+            ? upsertRunMessage(state.messages, assistantMessage)
+            : state.messages;
       }
 
       const toolCalls = tools || [];
@@ -2416,7 +2425,9 @@ export const createAgentExecutors = (context: {
       }
 
       // Find the latest assistant message to attach the compression operation
-      const latestAssistantMessage = dbMessages.findLast((m) => m.role === 'assistant');
+      const latestAssistantMessage = (context.preserveRunBranch ? messages : dbMessages).findLast(
+        (m) => m.role === 'assistant',
+      );
       const assistantMessageId = latestAssistantMessage?.id;
 
       log(
@@ -2503,13 +2514,22 @@ export const createAgentExecutors = (context: {
         }
         context.get().completeOperation(summaryOperation.operationId);
 
-        const compressedMessages = transaction.finalizedMessages;
+        const branchAnchor = messages.at(-1)?.id;
+        const compressedBranch =
+          context.preserveRunBranch && branchAnchor
+            ? selectConversationBranch(transaction.finalizedMessages, branchAnchor)
+            : [];
+        const compressedMessages = context.preserveRunBranch
+          ? compressedBranch.length
+            ? compressedBranch
+            : transaction.providerMessages
+          : transaction.finalizedMessages;
         const groupId = transaction.groupId;
         // Use the latest assistant message ID (before compression) as parentMessageId for next call_llm
         const parentMessageId = assistantMessageId;
 
         // 6. Update UI with finalized messages (includes compressedGroup with summary)
-        context.get().replaceMessages(compressedMessages, { context: opContext });
+        context.get().replaceMessages(transaction.finalizedMessages, { context: opContext });
 
         log(
           `${stagePrefix} Compression complete. groupId=%s, parentMessageId=%s`,

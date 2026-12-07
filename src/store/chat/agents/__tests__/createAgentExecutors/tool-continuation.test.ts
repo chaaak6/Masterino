@@ -1,6 +1,8 @@
 import { AgentRuntime, GeneralChatAgent } from '@lobechat/agent-runtime';
 import { LocalSystemManifest } from '@lobechat/builtin-tool-local-system';
+import { countContextTokens } from '@lobechat/context-engine';
 import type { MessageToolCall, UIChatMessage } from '@lobechat/types';
+import type { ModelCatalogSnapshot } from '@lobechat/types/src/modelCatalog';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { DEFAULT_AGENT_CHAT_CONFIG, DEFAULT_AGENT_CONFIG } from '@/const/settings';
@@ -14,13 +16,16 @@ import { messagesReducer } from '@/store/chat/slices/message/reducer';
 import { type ChatStore } from '@/store/chat/store';
 import { messageMapKey } from '@/store/chat/utils/messageMapKey';
 
-import { createMockStore, createUserMessage } from './fixtures';
+import { createAssistantMessage, createMockStore, createUserMessage } from './fixtures';
 import { createInitialState } from './helpers';
 
 vi.mock('@/services/message', () => ({
   messageService: {
     commitToolResult: vi.fn(),
+    createCompressionGroup: vi.fn(),
     ensureToolMessage: vi.fn(async ({ id }) => ({ disposition: 'created', id })),
+    failCompression: vi.fn(),
+    finalizeCompression: vi.fn(),
   },
 }));
 
@@ -30,30 +35,84 @@ vi.mock('@/services/toolResultArchive', () => ({
 
 vi.mock('@/helpers/isCanUseFC', () => ({ isCanUseFC: () => true }));
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.clearAllMocks();
+  vi.restoreAllMocks();
+});
 
-it.each([
+it.each<{
+  callCount: number;
+  compression?: 'threshold' | 'final-preflight' | 'provider-error';
+  explicitBranch?: boolean;
+  queuedFollowUp?: boolean;
+  snapshot: string;
+}>([
   { callCount: 1, snapshot: 'before tool creation' },
   { callCount: 1, snapshot: 'with a pending tool message' },
   { callCount: 2, snapshot: 'before parallel tool creation' },
+  { callCount: 1, explicitBranch: true, snapshot: 'on the sibling branch' },
+  { callCount: 1, compression: 'threshold', snapshot: 'before tool creation' },
+  { callCount: 1, compression: 'threshold', snapshot: 'with a pending tool message' },
+  { callCount: 1, compression: 'final-preflight', snapshot: 'before tool creation' },
+  { callCount: 1, compression: 'provider-error', snapshot: 'before tool creation' },
+  {
+    callCount: 1,
+    compression: 'threshold',
+    queuedFollowUp: true,
+    snapshot: 'before tool creation',
+  },
 ])(
-  'sends the committed results when a snapshot $snapshot arrives during commit',
-  async ({ callCount, snapshot }) => {
+  'keeps committed results ($compression, queued: $queuedFollowUp) when a snapshot $snapshot arrives',
+  async ({ callCount, compression, explicitBranch, queuedFollowUp, snapshot }) => {
     vi.spyOn(agentService, 'queryAgents').mockResolvedValue([]);
     vi.spyOn(getAgentStoreState(), 'ensureAgentDocuments').mockResolvedValue([]);
 
     const context = { agentId: 'test-agent', topicId: 'test-topic' };
     const messageKey = messageMapKey(context);
     const userMessage = createUserMessage({ id: 'msg_user' });
+    const history = compression
+      ? Array.from({ length: 3 }, (_, index) => [
+          createUserMessage({
+            content:
+              `Historical request ${index}. ` +
+              'Verify the invoice number and its currency. '.repeat(45),
+            id: `old-user-${index}`,
+          }),
+          createAssistantMessage({
+            content:
+              `Historical response ${index}. ` +
+              'The customer confirmed the amount and invoice identifier. '.repeat(45),
+            id: `old-assistant-${index}`,
+          }),
+        ]).flat()
+      : [];
+    const originalMessages = [...history, userMessage];
+    const sibling = createUserMessage({
+      content: 'A question on the other branch',
+      id: 'sibling-branch-user',
+    });
+    const rendererMessages = explicitBranch ? [...originalMessages, sibling] : originalMessages;
+    const toolOutput = (id: string) =>
+      `Exit code 0 for ${id}` +
+      (compression ? ' The current invoice audit record was verified. '.repeat(340) : '');
+    const summaryText = 'Historical invoice numbers, amounts, and currencies were verified.';
+    const groupId = 'compressed-history';
+    const windowTokens = 8192;
+    const modelConfig = {
+      compressionModel: { model: 'gpt-4', provider: 'openai' },
+      model: 'gpt-4',
+      provider: 'openai',
+    };
     const executeTool = vi.fn<ChatStore['internal_executeDifferentTypePlugin']>(
-      async (_id, toolCall) => ({ content: `Exit code 0 for ${toolCall.id}`, success: true }),
+      async (_id, toolCall) => ({ content: toolOutput(toolCall.id), success: true }),
     );
     const store = createMockStore({ internal_executeDifferentTypePlugin: executeTool });
     const query = messageQuery(
       (patch) => Object.assign(store, patch),
       () => store,
     );
-    store.dbMessagesMap[messageKey] = [userMessage];
+    store.dbMessagesMap[messageKey] = rendererMessages;
+    store.replaceMessages = query.replaceMessages;
     store.internal_dispatchMessage = (event) => {
       store.dbMessagesMap[messageKey] = messagesReducer(store.dbMessagesMap[messageKey], event);
     };
@@ -82,45 +141,115 @@ it.each([
         type: 'function',
       }),
     );
+    let providerCalls = 0;
+    const summaryRequests: NonNullable<
+      Parameters<typeof chatService.getChatCompletion>[0]['messages']
+    >[] = [];
     const modelRequest = vi
       .spyOn(chatService, 'getChatCompletion')
-      .mockImplementationOnce(async (_payload, options) => {
-        await options?.onMessageHandle?.({
-          isAnimationActives: [false],
-          tool_calls: calls,
-          type: 'tool_calls',
-        });
-        await options?.onFinish?.('', { toolCalls: calls, type: 'stop' });
-        return new Response();
-      })
-      .mockImplementation(async (_payload, options) => {
-        await options?.onFinish?.('The command finished.', { type: 'stop' });
+      .mockImplementation(async (payload, options) => {
+        if (!options?.topicId) {
+          summaryRequests.push(payload.messages!);
+          await options?.onMessageHandle?.({ text: summaryText, type: 'text' });
+        } else if (++providerCalls === 1) {
+          await options.onMessageHandle?.({
+            isAnimationActives: [false],
+            tool_calls: calls,
+            type: 'tool_calls',
+          });
+          await options.onFinish?.('', { toolCalls: calls, type: 'stop' });
+        } else if (compression === 'provider-error' && providerCalls === 2) {
+          await options.onErrorHandle?.({
+            body: { contextWindowTokens: windowTokens },
+            message: 'Provider rejected the context',
+            type: 'ExceededContextWindow',
+          });
+          await options.onFinish?.('', { type: 'error' });
+        } else {
+          await options.onFinish?.('The command finished.', { type: 'stop' });
+        }
         return new Response();
       });
 
     const commitReceived = Promise.withResolvers<void>();
     const allowCommitResponse = Promise.withResolvers<void>();
     const committedContent = new Map<string, string>();
+    let persistedThroughCommit: UIChatMessage[] = [];
     vi.mocked(messageService.commitToolResult)
       .mockClear()
       .mockImplementation(async ({ id, result }) => {
         committedContent.set(id, result.content ?? '');
+        // Model the durable server view separately from the renderer snapshot.
+        persistedThroughCommit = store.dbMessagesMap[messageKey].map((message) =>
+          message.id === id
+            ? { ...message, content: result.content ?? '', toolResultAcknowledged: true }
+            : message,
+        );
         if (committedContent.size === callCount) commitReceived.resolve();
         await allowCommitResponse.promise;
         return { disposition: 'committed', id };
       });
+    vi.mocked(messageService.createCompressionGroup).mockResolvedValue({
+      messageGroupId: groupId,
+      messages: [],
+      messagesToSummarize: history,
+    });
+    vi.mocked(messageService.finalizeCompression).mockImplementation(async ({ content }) => {
+      const { createdAt, updatedAt } = history[0];
+      const summary: UIChatMessage = {
+        compressedMessages: history,
+        content,
+        createdAt,
+        id: groupId,
+        role: 'compressedGroup',
+        updatedAt,
+      };
+      const tail = persistedThroughCommit.slice(history.length);
+      const continuation = store.dbMessagesMap[messageKey]
+        .slice(-1)
+        .filter((message) => message.parentId === tail.at(-1)?.id);
+      return { messages: [summary, ...tail, ...continuation] };
+    });
 
     const { operationId } = store.startOperation({ context, type: 'execAgentRuntime' });
+    const modelCatalogSnapshot: ModelCatalogSnapshot = {
+      capturedAt: new Date().toISOString(),
+      entry: {
+        abilitySources: {},
+        contextWindowSource: 'catalog',
+        contextWindowTokens: windowTokens,
+        inputModalities: {
+          audio: 'unknown',
+          file: 'unknown',
+          image: 'unknown',
+          text: 'supported',
+          video: 'unknown',
+        },
+        kind: 'chat',
+        kindSource: 'catalog',
+        modelId: modelConfig.model,
+        providerId: modelConfig.provider,
+      },
+      operationId,
+      version: 1,
+    };
     const runtime = new AgentRuntime(
       new GeneralChatAgent({
-        modelRuntimeConfig: { model: 'gpt-4', provider: 'openai' },
+        compressionConfig: compression
+          ? {
+              enabled: compression !== 'final-preflight',
+              maxWindowToken: compression === 'threshold' ? windowTokens : 32_768,
+              thresholdRatio: compression === 'threshold' ? 0.65 : 0.95,
+            }
+          : undefined,
+        modelRuntimeConfig: modelConfig,
         operationId,
       }),
       {
         executors: createAgentExecutors({
           agentConfig: {
             agentConfig: DEFAULT_AGENT_CONFIG,
-            chatConfig: DEFAULT_AGENT_CHAT_CONFIG,
+            chatConfig: { ...DEFAULT_AGENT_CHAT_CONFIG, enableHistoryCount: false },
             isBuiltinAgent: false,
             plugins: [],
           },
@@ -128,6 +257,7 @@ it.each([
           messageKey,
           operationId,
           parentId: userMessage.id,
+          preserveRunBranch: explicitBranch,
         }),
         operationId,
       },
@@ -135,7 +265,9 @@ it.each([
 
     const firstStep = await runtime.step(
       createInitialState({
-        messages: [userMessage],
+        messages: originalMessages,
+        metadata: compression === 'final-preflight' ? { modelCatalogSnapshot } : undefined,
+        modelRuntimeConfig: modelConfig,
         operationId,
         toolManifestMap: { [LocalSystemManifest.identifier]: LocalSystemManifest },
         userInterventionConfig: { approvalMode: 'auto-run' },
@@ -143,6 +275,7 @@ it.each([
       { payload: { model: 'gpt-4', provider: 'openai' }, phase: 'user_input' },
     );
     expect(firstStep.nextContext?.phase).toBe('llm_result');
+    expect(firstStep.newState.messages.some(({ id }) => id === sibling.id)).toBe(false);
 
     const toolStepPromise = runtime.step(firstStep.newState, firstStep.nextContext);
     try {
@@ -154,7 +287,7 @@ it.each([
         }),
       ]);
       query.replaceMessages(
-        snapshot === 'with a pending tool message' ? pendingSnapshot : [userMessage],
+        snapshot === 'with a pending tool message' ? pendingSnapshot : rendererMessages,
         { context },
       );
     } finally {
@@ -164,27 +297,92 @@ it.each([
     expect(toolStep.nextContext?.phase).toBe(
       callCount === 1 ? 'tool_result' : 'tools_batch_result',
     );
-    const resumedStep = await runtime.step(toolStep.newState, toolStep.nextContext!);
-
+    const continuation = toolStep.nextContext!;
+    let resumedStep = await runtime.step(toolStep.newState, {
+      ...continuation,
+      stepContext: { hasQueuedMessages: queuedFollowUp },
+    });
     expect(executeTool.mock.calls.map(([, toolCall]) => toolCall.id)).toEqual(
       calls.map(({ id }) => id),
     );
     expect(messageService.commitToolResult).toHaveBeenCalledTimes(callCount);
-    expect(modelRequest).toHaveBeenCalledTimes(2);
-    const nextMessages = modelRequest.mock.calls[1][0].messages!;
-    const nextToolMessages = nextMessages.filter((message) => message.role === 'tool');
     const expectedResults = calls.map(({ id }) =>
       expect.objectContaining({
-        content: `Saved output: Exit code 0 for ${id}`,
+        content: `Saved output: ${toolOutput(id)}`,
         tool_call_id: id,
       }),
     );
+    if (queuedFollowUp) {
+      expect(resumedStep.events).toContainEqual(
+        expect.objectContaining({ reason: 'queued_message_interrupt', type: 'done' }),
+      );
+      expect(resumedStep.newState.messages.filter((message) => message.role === 'tool')).toEqual(
+        expectedResults,
+      );
+      expect(modelRequest).toHaveBeenCalledTimes(1);
+      expect(messageService.createCompressionGroup).not.toHaveBeenCalled();
+      return;
+    }
+    if (compression === 'threshold') {
+      expect(
+        resumedStep.nextContext?.phase,
+        JSON.stringify(
+          resumedStep.events.map(({ type, ...event }) => (type === 'error' ? event : { type })),
+        ),
+      ).toBe('compression_result');
+      const outcome = resumedStep.nextContext!.payload as {
+        beforeTokens: number;
+        afterTokens: number;
+      };
+      expect(outcome).toMatchObject({ outcome: 'compressed', trigger: 'threshold' });
+      expect(outcome.beforeTokens).toBeGreaterThan(windowTokens * 0.65);
+      expect(outcome.afterTokens).toBeLessThan(outcome.beforeTokens);
+      expect(providerCalls).toBe(1);
+      resumedStep = await runtime.step(resumedStep.newState, resumedStep.nextContext!);
+    }
+    expect(
+      resumedStep.nextContext?.phase,
+      resumedStep.nextContext?.phase === 'error'
+        ? JSON.stringify(resumedStep.nextContext.payload)
+        : undefined,
+    ).toBe('llm_result');
+
+    const requests = modelRequest.mock.calls.filter(([, options]) => options?.topicId);
+    expect(requests).toHaveLength(compression === 'provider-error' ? 3 : 2);
+    const nextMessages = requests.at(-1)![0].messages!;
+    expect(nextMessages.some(({ content }) => content === sibling.content)).toBe(false);
+    const nextToolMessages = nextMessages.filter((message) => message.role === 'tool');
     expect(nextToolMessages).toEqual(expectedResults);
     expect([...committedContent.values()].toSorted()).toEqual(
-      calls.map(({ id }) => `Saved output: Exit code 0 for ${id}`).toSorted(),
+      calls.map(({ id }) => `Saved output: ${toolOutput(id)}`).toSorted(),
     );
     expect(resumedStep.newState.messages.filter((message) => message.role === 'tool')).toEqual(
       expectedResults,
     );
+    if (compression) {
+      expect(messageService.createCompressionGroup).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ messageIds: history.map(({ id }) => id) }),
+      );
+      expect(summaryRequests.length).toBeGreaterThan(0);
+      const summarizedText = JSON.stringify(summaryRequests);
+      expect(summarizedText).toContain('Historical request 0');
+      expect(summarizedText).not.toContain('The current invoice audit record');
+      expect(messageService.finalizeCompression).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ content: summaryText, messageGroupId: groupId }),
+      );
+      expect(messageService.failCompression).not.toHaveBeenCalled();
+      if (compression !== 'threshold') {
+        expect(resumedStep.events).toContainEqual(
+          expect.objectContaining({ groupId, type: 'compression_complete' }),
+        );
+      }
+      expect(JSON.stringify(nextMessages)).toContain(summaryText);
+      expect(JSON.stringify(nextMessages)).not.toContain('Historical request 0');
+      expect(
+        countContextTokens({ messages: nextMessages as UIChatMessage[] }).adjustedTotal,
+      ).toBeLessThan(windowTokens - 1024);
+    } else {
+      expect(messageService.createCompressionGroup).not.toHaveBeenCalled();
+    }
   },
 );

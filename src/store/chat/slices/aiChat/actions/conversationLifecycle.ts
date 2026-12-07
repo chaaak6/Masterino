@@ -74,6 +74,7 @@ import { markdownToTxt } from '@/utils/markdownToTxt';
 
 import { dbMessageSelectors, displayMessageSelectors, topicSelectors } from '../../../selectors';
 import { messageMapKey } from '../../../utils/messageMapKey';
+import { selectConversationBranch } from '../../../utils/selectConversationBranch';
 import { topicMapKey } from '../../../utils/topicMapKey';
 import { AI_RUNTIME_OPERATION_TYPES, type QueuedFile } from '../../operation/types';
 import type { CommandSendOverrides, SingleAgentMentionDirectRoute } from './commandBus';
@@ -432,6 +433,7 @@ export class ConversationLifecycleActionImpl {
           ...(forceRuntime ? { forceRuntime } : {}),
           interruptMode: 'soft',
           metadata: userMessageMetadata,
+          ...(inputParentId && !forceNewTopicFromExisting ? { parentId: inputParentId } : {}),
           createdAt: Date.now(),
         },
         runningAgentOp.id,
@@ -615,7 +617,8 @@ export class ConversationLifecycleActionImpl {
     });
 
     // Use provided parentId or calculate from messages
-    let parentId: string | undefined = forceNewTopicFromExisting ? undefined : inputParentId;
+    const explicitParentId = forceNewTopicFromExisting ? undefined : inputParentId;
+    let parentId = explicitParentId;
     if (!parentId && lastMessage) {
       parentId = displayMessageSelectors.findLastMessageId(lastMessage.id)(this.#get());
     }
@@ -1172,6 +1175,20 @@ export class ConversationLifecycleActionImpl {
         action: 'sendMessage/serverResponse',
       });
 
+      if (explicitParentId && data.messages.some(({ id }) => id === explicitParentId)) {
+        const siblings = data.messages.filter(
+          (entry) => entry.parentId === explicitParentId && entry.role !== 'tool',
+        );
+        const branchIndex = siblings.findIndex(({ id }) => id === data?.userMessageId);
+        if (siblings.length > 1 && branchIndex >= 0) {
+          await this.#get()
+            .switchMessageBranch(explicitParentId, branchIndex, { operationId })
+            .catch((error) =>
+              console.error('[sendMessage] Failed to select inserted branch', error),
+            );
+        }
+      }
+
       if (data.isCreateNewTopic && data.topicId) {
         if (context.isolatedTopic) {
           // Notify the isolated caller immediately so its UI re-subscribes to
@@ -1337,9 +1354,14 @@ export class ConversationLifecycleActionImpl {
             parentOperationId: operationId,
           });
         } else {
-          const displayMessages = displayMessageSelectors.getDisplayMessagesByKey(
-            messageMapKey(execContext),
-          )(this.#get());
+          const runMessages = explicitParentId
+            ? selectConversationBranch(data.messages, data.assistantMessageId)
+            : displayMessageSelectors.getDisplayMessagesByKey(messageMapKey(execContext))(
+                this.#get(),
+              );
+          if (explicitParentId && !runMessages.some(({ id }) => id === data.userMessageId)) {
+            throw new Error('Cannot load the inserted message in its conversation branch');
+          }
 
           // When agents are @mentioned, inject a slim callAgent-only manifest
           // so the AI can delegate directly without activating the full agent-management tool
@@ -1374,10 +1396,11 @@ export class ConversationLifecycleActionImpl {
             executionContext: frozenExecutionContext,
             initialContext: mergedAgentRuntimeInitialContext,
             metadata: requestMetadata,
-            messages: displayMessages,
+            messages: runMessages,
             parentMessageId: data.assistantMessageId,
             parentMessageType: 'assistant',
             parentOperationId: operationId,
+            preserveRunBranch: Boolean(explicitParentId),
             inPortalThread: !!data.createdThreadId,
             skipCreateFirstMessage: true,
             skillContext: frozenSkillContext,

@@ -187,6 +187,95 @@ const seedBoundTopicWorkspace = (topicId: string = TEST_IDS.TOPIC_ID) => {
 
 describe('ConversationLifecycle actions', () => {
   describe('sendMessage', () => {
+    it('preserves an explicit parent when an active run queues an insertion', async () => {
+      const { result } = renderHook(() => useChatStore());
+      const context = { ...createTestContext(), topicId: TEST_IDS.TOPIC_ID };
+      act(() => {
+        result.current.startOperation({ context, type: 'execAgentRuntime' });
+      });
+      await act(async () => {
+        await result.current.sendMessage({
+          context,
+          message: 'insert here',
+          parentId: 'chosen-parent',
+        });
+      });
+      expect(result.current.queuedMessages[messageMapKey(context)]).toEqual([
+        expect.objectContaining({ content: 'insert here', parentId: 'chosen-parent' }),
+      ]);
+    });
+
+    it.each([false, true])(
+      'starts an explicit insertion on the saved branch (compressed ancestor: %s)',
+      async (compressed) => {
+        const { result } = renderHook(() => useChatStore());
+        const context = { ...createTestContext(), topicId: TEST_IDS.TOPIC_ID };
+        const question = createMockMessage({
+          content: 'original question',
+          id: 'original',
+          role: 'user',
+        });
+        const parent = createMockMessage({
+          content: 'chosen historical answer',
+          id: 'chosen-parent',
+          parentId: question.id,
+          role: 'assistant',
+        });
+        const other = createMockMessage({
+          content: 'unrelated later question',
+          id: 'other-branch',
+          parentId: parent.id,
+          role: 'user',
+        });
+        const otherAnswer = createMockMessage({
+          content: 'unrelated later answer',
+          id: 'other-answer',
+          parentId: other.id,
+          role: 'assistant',
+        });
+        const user = createMockMessage({
+          content: 'insert here',
+          id: 'new-user',
+          parentId: parent.id,
+          role: 'user',
+        });
+        const assistant = createMockMessage({
+          id: 'placeholder',
+          parentId: user.id,
+          role: 'assistant',
+        });
+        const group = {
+          ...createMockMessage({
+            content: 'summary also covering the later branch',
+            id: 'summary',
+          }),
+          compressedMessages: [question, parent, other, otherAnswer],
+          lastMessageId: otherAnswer.id,
+          role: 'compressedGroup' as const,
+        };
+        vi.spyOn(aiChatService, 'sendMessageInServer').mockResolvedValue({
+          assistantMessageId: assistant.id,
+          messages: [
+            ...(compressed ? [group] : [question, parent, other, otherAnswer]),
+            user,
+            assistant,
+          ],
+          topicId: context.topicId,
+          userMessageId: user.id,
+        } as Awaited<ReturnType<typeof aiChatService.sendMessageInServer>>);
+        const execute = result.current.executeClientAgent;
+        await act(async () => {
+          await result.current.sendMessage({ context, message: user.content, parentId: parent.id });
+        });
+        const [run] = vi.mocked(execute).mock.calls[0];
+        expect(run.messages.map(({ id }) => id)).toEqual([
+          question.id,
+          parent.id,
+          user.id,
+          assistant.id,
+        ]);
+      },
+    );
     describe('validation', () => {
       it('should not send when sessionId is empty', async () => {
         const { result } = renderHook(() => useChatStore());

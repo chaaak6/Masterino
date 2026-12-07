@@ -184,6 +184,9 @@ const QueueTray = memo(() => {
           editorData: msg.editorData,
           files: filesArray,
           message: msg.content,
+          ...(msg.forceRuntime ? { forceRuntime: msg.forceRuntime } : {}),
+          ...(msg.metadata ? { metadata: msg.metadata } : {}),
+          ...(msg.parentId ? { parentId: msg.parentId } : {}),
         })
         .catch((e: unknown) => {
           console.error('[QueueTray] sendNow failed:', e);
