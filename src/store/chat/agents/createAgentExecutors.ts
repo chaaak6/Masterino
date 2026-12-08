@@ -74,14 +74,28 @@ const upsertRunMessage = (messages: UIChatMessage[], message: UIChatMessage): UI
     ? messages.map((current) => (current.id === message.id ? message : current))
     : [...messages, message];
 
-const missingConfirmedToolResult = (run: UIChatMessage[], snapshot: UIChatMessage[]) => {
+const missingConfirmedToolExchange = (run: UIChatMessage[], snapshot: UIChatMessage[]) => {
   const byId = new Map(snapshot.map((message) => [message.id, message]));
+  const runById = new Map(run.map((message) => [message.id, message]));
   return run.some((message) => {
     if (message.role !== 'tool' || !message.toolResultAcknowledged) return false;
     const cached = byId.get(message.id);
-    return (
+    if (
       cached?.content !== message.content ||
       !(cached?.toolResultAcknowledged || cached?.metadata?.toolLifecycle?.resultFingerprint)
+    ) {
+      return true;
+    }
+
+    const { parentId, tool_call_id } = message;
+    if (!parentId) return false;
+    const parent = runById.get(parentId);
+    if (parent?.role !== 'assistant') return false;
+    const cachedParent = byId.get(parentId);
+    return (
+      cachedParent?.role !== 'assistant' ||
+      (!!parent.tools?.some(({ id }) => id === tool_call_id) &&
+        !cachedParent.tools?.some(({ id }) => id === tool_call_id))
     );
   });
 };
@@ -310,7 +324,7 @@ export const createAgentExecutors = (context: {
     const latest = context.get().dbMessagesMap[context.messageKey] ?? [];
     const byId = new Map(latest.map((message) => [message.id, message]));
     const history =
-      context.preserveRunBranch || missingConfirmedToolResult(run, latest) || latest.length === 0
+      context.preserveRunBranch || missingConfirmedToolExchange(run, latest) || latest.length === 0
         ? run
         : latest;
     // Status polling supplies the result even when the renderer page lacks its task row.
@@ -993,7 +1007,7 @@ export const createAgentExecutors = (context: {
         compressedRunMessages ??
         (context.preserveRunBranch ||
         (!cachedAssistant && finishedAssistant) ||
-        missingConfirmedToolResult(state.messages, latestMessages)
+        missingConfirmedToolExchange(state.messages, latestMessages)
           ? state.messages
           : latestMessages);
       const runMessages = assistantMessage
@@ -2566,7 +2580,7 @@ export const createAgentExecutors = (context: {
         const group = transaction.finalizedMessages.find(({ id }) => id === transaction.groupId);
         const compressedMessages =
           context.preserveRunBranch ||
-          missingConfirmedToolResult(messages, transaction.finalizedMessages)
+          missingConfirmedToolExchange(messages, transaction.finalizedMessages)
             ? group
               ? applyRunCompression(messages, messageIds, group)
               : transaction.providerMessages

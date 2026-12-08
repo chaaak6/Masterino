@@ -260,11 +260,30 @@ describe('buildContextBudgetErrorViewModel', () => {
     it('uses the prompt budget after reserving output tokens', () => {
       const payload = failure('TAIL_TOO_LARGE');
       payload.decision.offending = [{ estimatedTokens: 48_500, source: 'tools' }];
-      payload.trace = { budgetTokens: 48_128, effectiveWindowTokens: 49_152 };
+      payload.trace = { effectiveWindowTokens: 49_152, windowPromptTokens: 48_128 };
 
       const parsed = getContextBudgetFailureFromErrorBody({ contextBudget: payload });
       expect(buildContextBudgetErrorViewModel(parsed!).titleKey).toBe(
         'contextBudget.title.CONFIGURATION_TOO_LARGE',
+      );
+    });
+
+    it('does not treat a soft compression threshold as the capacity for assistant configuration', () => {
+      const payload = failure('TAIL_TOO_LARGE');
+      payload.decision.offending = [
+        { estimatedTokens: 30_000, source: 'tools' },
+        { estimatedTokens: 20_000, source: 'text' },
+      ];
+      payload.trace = {
+        ...payload.trace,
+        effectiveWindowTokens: 49_152,
+        windowPromptTokens: 48_128,
+      };
+      const parsed = getContextBudgetFailureFromErrorBody({
+        contextBudget: { ...payload, trace: { ...payload.trace, budgetTokens: 24_064 } },
+      });
+      expect(buildContextBudgetErrorViewModel(parsed!).titleKey).toBe(
+        'contextBudget.title.TAIL_TOO_LARGE',
       );
     });
 

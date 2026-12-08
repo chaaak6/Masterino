@@ -164,7 +164,7 @@ export class MessageOptimisticUpdateActionImpl {
     const { internal_dispatchMessage, refreshMessages, replaceMessages } = this.#get();
     const ctx = this.#get().internal_getConversationContext(context);
     const key = messageMapKey(ctx);
-    const beforeWrite = this.#get().dbMessagesMap[key]?.find((row) => row.id === id);
+    const wasVisible = this.#get().dbMessagesMap[key]?.some((row) => row.id === id);
 
     // Due to the async update method and refresh need about 100ms
     // we need to update the message content at the frontend to avoid the update flick
@@ -204,7 +204,9 @@ export class MessageOptimisticUpdateActionImpl {
     if (result?.success && result.messages) {
       const local = this.#get().dbMessagesMap[key] ?? [];
       const index = local.findIndex((message) => message.id === id);
-      const row = local[index] ?? beforeWrite;
+      const row = local[index];
+      // A concurrent deletion or finalized compression owns the current transcript.
+      if (wasVisible && !row) return;
       if (row && !result.messages.some((message) => message.id === id)) {
         // Acknowledged writes may be outside the returned page. Apply the same
         // replacement fields as persistence and merge only the metadata patch.
@@ -215,12 +217,7 @@ export class MessageOptimisticUpdateActionImpl {
           updatedAt: Date.now(),
         };
         const messages = [...local];
-        if (index < 0) {
-          messages.push(updated);
-          messages.sort(
-            (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
-          );
-        } else messages[index] = updated;
+        messages[index] = updated;
         replaceMessages(messages, { action: 'optimisticUpdateMessageContent', context: ctx });
         return;
       }

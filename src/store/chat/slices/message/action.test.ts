@@ -737,9 +737,9 @@ describe('chatMessage actions', () => {
       expect(rows.find(({ id }) => id === assistant.id)?.content).toBe('Saved reply');
     });
 
-    it.each([false, true])(
-      'projects acknowledged fields when the mutation page omits the reply (refresh: %s)',
-      async (refresh) => {
+    it.each(['paged', 'compacted', 'deleted'])(
+      'keeps the current transcript when a content write returns late (%s)',
+      async (scenario) => {
         const { result } = renderHook(() => useChatStore());
         const context = { agentId: 'session-id', topicId: 'topic-id' };
         const original = {
@@ -758,8 +758,9 @@ describe('chatMessage actions', () => {
           role: 'assistant' as const,
           updatedAt: 2,
         };
+        const summary = { ...original, content: 'new summary', id: 'summary' };
         const response = Promise.withResolvers<{
-          messages: (typeof original)[];
+          messages: Array<typeof original | typeof assistant>;
           success: boolean;
         }>();
         vi.spyOn(messageService, 'updateMessage').mockReturnValue(response.promise);
@@ -768,16 +769,23 @@ describe('chatMessage actions', () => {
           const write = result.current.optimisticUpdateMessageContent(assistant.id, 'Saved reply', {
             reasoning: { content: 'final' },
           });
-          if (refresh) result.current.replaceMessages([original], { context });
-          response.resolve({ messages: [original], success: true });
+          if (scenario === 'compacted') result.current.replaceMessages([summary], { context });
+          if (scenario === 'deleted') result.current.replaceMessages([original], { context });
+          response.resolve({
+            messages: scenario === 'deleted' ? [original, assistant] : [original],
+            success: true,
+          });
           await write;
         });
 
-        const row = Object.values(result.current.dbMessagesMap)
-          .flat()
-          .find(({ id }) => id === assistant.id);
-        expect(row?.content).toBe('Saved reply');
-        expect(row?.reasoning).toEqual({ content: 'final' });
+        const rows = Object.values(result.current.dbMessagesMap).flat();
+        if (scenario === 'paged') {
+          const row = rows.find(({ id }) => id === assistant.id);
+          expect(row?.content).toBe('Saved reply');
+          expect(row?.reasoning).toEqual({ content: 'final' });
+        } else {
+          expect(rows).toEqual([scenario === 'compacted' ? summary : original]);
+        }
       },
     );
 

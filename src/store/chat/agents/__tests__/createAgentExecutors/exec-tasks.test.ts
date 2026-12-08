@@ -81,20 +81,38 @@ describe('exec_sub_agents executor', () => {
       expect(payload.results[0].taskMessageId).toBe('task_msg_1');
     });
 
-    it.each(['without the task row', 'with an empty task row'])(
+    it.each([
+      'without the task row',
+      'with an empty task row',
+      'without the assistant',
+      'without the tool call',
+    ] as const)(
       'carries confirmed tool output and completed tasks across a stale snapshot %s',
       async (snapshot) => {
         const context = createTestContext();
-        const assistant = createAssistantMessage({ id: 'parent-assistant' });
+        const call = {
+          apiName: 'search',
+          arguments: '{}',
+          id: 'call-before-task',
+          identifier: 'search',
+          type: 'default' as const,
+        };
+        const assistant = createAssistantMessage({ id: 'parent-assistant', tools: [call] });
         const committedTool = createToolMessage({
           content: 'confirmed tool output',
           parentId: assistant.id,
           toolResultAcknowledged: true,
+          tool_call_id: call.id,
         });
         const task = { ...assistant, content: 'child result', id: 'task-1', role: 'task' as const };
         const store = createMockStore();
-        store.dbMessagesMap[context.messageKey] =
-          snapshot === 'without the task row' ? [assistant] : [assistant, { ...task, content: '' }];
+        const snapshots = {
+          'with an empty task row': [assistant, { ...task, content: '' }],
+          'without the assistant': [committedTool],
+          'without the task row': [assistant],
+          'without the tool call': [{ ...assistant, tools: [] }, committedTool],
+        };
+        store.dbMessagesMap[context.messageKey] = snapshots[snapshot];
         vi.mocked(store.optimisticCreateMessage).mockResolvedValue({
           id: task.id,
           messages: [assistant, task],

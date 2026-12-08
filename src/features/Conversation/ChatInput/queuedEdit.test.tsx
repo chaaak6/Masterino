@@ -1,9 +1,11 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { beforeEach, expect, it, vi } from 'vitest';
 
 import type { SendButtonHandler } from '@/features/ChatInput/store/initialState';
 import type { QueuedMessage } from '@/store/chat/slices/operation/types';
+import { messageMapKey } from '@/store/chat/utils/messageMapKey';
+import { useFileStore } from '@/store/file';
 
 import ChatInput from './index';
 
@@ -139,4 +141,36 @@ it('preserves the selected parent and runtime when the queued draft is edited', 
     message: 'Queued insertion with an edit',
     parentId: 'selected-parent',
   });
+});
+
+it('preserves the selected route for an attachment-only queued draft', async () => {
+  const draftKey = messageMapKey(state.context);
+  const file = {
+    file: new File(['invoice'], 'invoice.txt'),
+    id: 'file-1',
+    status: 'success' as const,
+  };
+  const editor = () => screen.getByRole('textbox', { name: 'Composer' });
+  try {
+    render(<ChatInput />);
+    fireEvent.change(editor(), { target: { value: 'Another draft' } });
+    act(() => {
+      useFileStore.getState().restoreChatUploadFiles([file], draftKey);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Edit queued message' }));
+    fireEvent.change(editor(), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Submit draft' }));
+
+    await waitFor(() => expect(send).toHaveBeenCalledOnce());
+    expect(send.mock.calls[0][0]).toMatchObject({
+      files: [expect.objectContaining({ id: 'file-1' })],
+      forceRuntime: 'gateway',
+      message: '',
+      parentId: 'selected-parent',
+    });
+  } finally {
+    act(() => {
+      useFileStore.getState().clearChatUploadFileList({ preserveAttachments: true }, draftKey);
+    });
+  }
 });

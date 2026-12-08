@@ -24,7 +24,6 @@ export type ContextBudgetFailDecision = Extract<ContextBudgetDecision, { kind: '
 /** Redacted diagnostics accepted by the UI: identifiers and counts only, never content. */
 export interface ContextBudgetDiagnosticsInput {
   attempt?: CompressionAttempt;
-  budgetTokens?: number;
   effectiveWindowSource?: string;
   effectiveWindowTokens?: number;
   estimatedPromptTokens?: number;
@@ -32,6 +31,7 @@ export interface ContextBudgetDiagnosticsInput {
   operationId?: string;
   providerId?: string;
   warnings?: string[];
+  windowPromptTokens?: number;
 }
 
 export interface ContextBudgetFailurePayload {
@@ -253,7 +253,6 @@ const sanitizeDiagnostics = (value: unknown): ContextBudgetDiagnosticsInput | un
 
   const diagnostics: ContextBudgetDiagnosticsInput = {
     attempt: sanitizeAttempt(value.attempt),
-    budgetTokens: sanitizeCount(value.budgetTokens),
     effectiveWindowSource: sanitizeIdentifier(value.effectiveWindowSource),
     effectiveWindowTokens: sanitizeCount(value.effectiveWindowTokens),
     estimatedPromptTokens: sanitizeCount(value.estimatedPromptTokens),
@@ -261,6 +260,7 @@ const sanitizeDiagnostics = (value: unknown): ContextBudgetDiagnosticsInput | un
     operationId: sanitizeIdentifier(value.operationId),
     providerId: sanitizeIdentifier(value.providerId),
     warnings: warnings.length > 0 ? uniqueInOrder(warnings) : undefined,
+    windowPromptTokens: sanitizeCount(value.windowPromptTokens),
   };
 
   const present = Object.fromEntries(
@@ -456,7 +456,7 @@ export const buildContextBudgetErrorViewModel = (
   const configurationSources = decision.offending.filter(
     ({ source }) => source === 'system' || source === 'tools',
   );
-  const budgetTokens = payload.trace?.budgetTokens || diagnostics.windowTokens;
+  const budgetTokens = payload.trace?.windowPromptTokens || diagnostics.windowTokens;
   // Offending items are capped. Treat their sum as a lower bound for the input budget.
   const configurationTooLarge =
     decision.code === 'TAIL_TOO_LARGE' &&

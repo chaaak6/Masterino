@@ -214,10 +214,18 @@ const ChatInput = memo<ChatInputProps>(
     const updateInputMessage = useConversationStore((s) => s.updateInputMessage);
     const handleMarkdownChange = useCallback(
       (content: string) => {
-        if (!content.trim()) queuedDraft.current = undefined;
+        if (queuedDraft.current?.draftKey === draftKey && !content.trim()) {
+          const files = useFileStore.getState();
+          if (
+            fileChatSelectors.chatUploadFileList(files, draftKey).length === 0 &&
+            fileChatSelectors.chatContextSelections(files, draftKey).length === 0
+          ) {
+            queuedDraft.current = undefined;
+          }
+        }
         updateInputMessage(content);
       },
-      [updateInputMessage],
+      [draftKey, updateInputMessage],
     );
     useEffect(
       () => () => {
@@ -283,6 +291,11 @@ const ChatInput = memo<ChatInputProps>(
 
     // Computed state
     const isInputEmpty = !inputMessage.trim() && fileList.length === 0 && contextList.length === 0;
+    useEffect(() => {
+      if (isInputEmpty && queuedDraft.current?.draftKey === draftKey) {
+        queuedDraft.current = undefined;
+      }
+    }, [draftKey, isInputEmpty]);
     const { placeholderVariant, showSendMenu, showStopButton } = getConversationChatInputUiState({
       disableFollowUpVariant,
       isInputEmpty,
