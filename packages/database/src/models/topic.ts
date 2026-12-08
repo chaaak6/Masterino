@@ -976,6 +976,7 @@ export class TopicModel {
       .update(topics)
       .set({
         metadata: sql<ChatTopicMetadata>`jsonb_set(${topics.metadata}, '{runningOperation,deviceProcessId}', to_jsonb(${pid}::int))`,
+        updatedAt: new Date(),
       })
       .where(
         and(

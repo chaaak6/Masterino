@@ -472,6 +472,7 @@ const exec = async (options: ExecOptions): Promise<void> => {
    *                      and still exit 0, so the exit code alone is not enough)
    *   terminalErrorMessage — the message from that terminal `error` event, used
    *                      as the task-level error detail in the finish payload
+   *   interrupted   — whether the CLI forwarded a user stop signal to the child
    *   stderrContent  — accumulated stderr (only when interceptResumeErrors=true)
    */
   const runOneAgent = async (
@@ -481,6 +482,7 @@ const exec = async (options: ExecOptions): Promise<void> => {
   ): Promise<{
     code: number | null;
     ingestError: boolean;
+    interrupted: boolean;
     resumeNotFound: boolean;
     sawTerminalError: boolean;
     sessionId: string | undefined;
@@ -692,7 +694,7 @@ const exec = async (options: ExecOptions): Promise<void> => {
     // pushed terminal error as a failed run so the topic/task is marked failed.
     const exitedClean =
       !result.ingestError && !result.sawTerminalError && (code === 0 || signal === 'SIGTERM');
-    const cancelled = result.interrupted && (signal !== null || code !== 0);
+    const cancelled = result.interrupted;
 
     // When the run failed, pass an error detail so the server surfaces a useful
     // message instead of the generic "Agent execution failed" fallback. Prefer

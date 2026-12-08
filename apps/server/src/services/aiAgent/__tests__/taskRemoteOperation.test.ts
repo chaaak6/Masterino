@@ -135,6 +135,52 @@ describe('task remote operation', () => {
     );
   });
 
+  it('gives a signaled process a short window to exit before allowing recovery', async () => {
+    const { service } = createService(new Date(0), undefined, 50);
+    const gateway = vi
+      .spyOn(deviceGateway, 'executeToolCall')
+      .mockResolvedValueOnce({
+        content: JSON.stringify({ pid: 50, signal: 'SIGINT', taskId: operationId }),
+        success: true,
+      })
+      .mockResolvedValueOnce({
+        content: JSON.stringify({ status: 'stopped', taskId: operationId }),
+        success: true,
+      });
+
+    await expect(
+      service.interruptTask({ operationId, requireRemoteAcknowledgement: true, topicId }),
+    ).resolves.toMatchObject({ operationInactive: true });
+    expect(gateway).toHaveBeenNthCalledWith(
+      2,
+      { deviceId: 'device-1', userId: 'user-1' },
+      expect.objectContaining({
+        apiName: 'getHeteroTaskStatus',
+        arguments: JSON.stringify({ pid: 50, taskId: operationId, waitMs: 2000 }),
+      }),
+      5_000,
+    );
+  });
+
+  it('keeps a run fenced when an old device only acknowledges the stop signal', async () => {
+    const { interruptOperation, service } = createService(new Date(0), undefined, 50);
+    vi.spyOn(deviceGateway, 'executeToolCall')
+      .mockResolvedValueOnce({
+        content: JSON.stringify({ pid: 50, signal: 'SIGINT', taskId: operationId }),
+        success: true,
+      })
+      .mockResolvedValueOnce({
+        content: '',
+        error: 'Unknown tool API: getHeteroTaskStatus',
+        success: false,
+      });
+
+    await expect(
+      service.interruptTask({ operationId, requireRemoteAcknowledgement: true, topicId }),
+    ).rejects.toThrow('Could not confirm');
+    expect(interruptOperation).not.toHaveBeenCalled();
+  });
+
   it('rejects a tool-level failure inside a successful gateway envelope', async () => {
     const { interruptOperation, service } = createService(new Date(0));
     vi.spyOn(deviceGateway, 'executeToolCall').mockResolvedValue({

@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TaskModel } from '@/database/models/task';
 import { TaskTopicModel } from '@/database/models/taskTopic';
-import { tasks } from '@/database/schemas';
+import { TopicModel } from '@/database/models/topic';
+import { tasks, topics } from '@/database/schemas';
 import { runHeartbeatTick } from '@/server/services/taskRunner/heartbeatTick';
 import { runScheduleTick } from '@/server/services/taskRunner/scheduleTick';
 import { watchdog } from '@/server/workflows-hono/task/handlers/watchdog';
@@ -982,6 +983,24 @@ describe('Task Router Integration', () => {
   });
 
   describe('startup recovery and stop isolation', () => {
+    it('starts the device quiet period when the current operation records its process', async () => {
+      const topicModel = new TopicModel(serverDB, userId);
+      const topicId = await createTestTopic(serverDB, userId);
+      const oldUpdate = new Date(Date.now() - 10 * 60_000);
+      await topicModel.updateMetadata(topicId, {
+        runningOperation: { assistantMessageId: 'asst-device', operationId: 'operation-current' },
+      });
+      await serverDB.update(topics).set({ updatedAt: oldUpdate }).where(eq(topics.id, topicId));
+
+      await topicModel.setRunningOperationDeviceProcess(topicId, 'operation-stale', 123);
+      expect(await topicModel.findById(topicId)).toMatchObject({ updatedAt: oldUpdate });
+
+      await topicModel.setRunningOperationDeviceProcess(topicId, 'operation-current', 456);
+      const topic = await topicModel.findById(topicId);
+      expect(topic?.metadata?.runningOperation).toMatchObject({ deviceProcessId: 456 });
+      expect(topic?.updatedAt.getTime()).toBeGreaterThan(oldUpdate.getTime());
+    });
+
     const createAssigned = (instruction: string) =>
       caller.create({ assigneeAgentId: testAgentId, instruction });
 

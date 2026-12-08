@@ -4462,13 +4462,14 @@ export class AiAgentService {
     deviceId: string,
     taskId: string,
     pid?: number,
+    waitMs?: number,
   ): Promise<boolean> {
     const result = await deviceGateway
       .executeToolCall(
         { deviceId, userId: this.userId },
         {
           apiName: 'getHeteroTaskStatus',
-          arguments: JSON.stringify({ pid, taskId }),
+          arguments: JSON.stringify({ pid, taskId, waitMs }),
           identifier: 'getHeteroTaskStatus',
         },
         5_000,
@@ -4573,7 +4574,12 @@ export class AiAgentService {
             runningOp.deviceProcessId ?? (reply?.taskId === taskId ? reply.pid : undefined);
           if (
             (!notRegistered && !signaled) ||
-            !(await this.hasRemoteTaskStopped(runningOp.deviceId, taskId, pid))
+            !(await this.hasRemoteTaskStopped(
+              runningOp.deviceId,
+              taskId,
+              pid,
+              signaled && !notRegistered ? 2_000 : undefined,
+            ))
           ) {
             throw new Error('Could not confirm that the device stopped the task.');
           }
