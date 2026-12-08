@@ -10,6 +10,7 @@ import { messageKeys } from '@/libs/swr/keys';
 import { messageService } from '@/services/message';
 import { getChatStoreState } from '@/store/chat';
 import { operationSelectors } from '@/store/chat/selectors';
+import { invalidateMessageWrites } from '@/store/chat/slices/message/utils/pendingMessageWrites';
 import { messageMapKey } from '@/store/chat/utils/messageMapKey';
 
 import { type Store as ConversationStore } from '../../action';
@@ -93,6 +94,8 @@ export const dataSlice: StateCreator<
 > = (set, get) => ({
   internal_dispatchMessage: (payload) => {
     const contextKey = messageMapKey(get().context);
+    if (payload.type === 'deleteMessage') invalidateMessageWrites(contextKey, [payload.id]);
+    if (payload.type === 'deleteMessages') invalidateMessageWrites(contextKey, payload.ids);
 
     log(
       '[dispatchMessage] start | contextKey=%s | type=%s | id=%s',

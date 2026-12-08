@@ -55,6 +55,7 @@ import {
   readLocalToolRecoveryTickets,
 } from '@/services/electron/localToolRecovery';
 import { messageService } from '@/services/message';
+import { invalidateMessageWrites } from '@/store/chat/slices/message/utils/pendingMessageWrites';
 import { type ChatStore } from '@/store/chat/store';
 import { getCompressionCandidateMessageIds } from '@/store/chat/utils/compression';
 import { getFileStoreState } from '@/store/file/store';
@@ -817,6 +818,7 @@ export const createAgentExecutors = (context: {
           transaction.providerMessages.find(({ id }) => id === transaction.groupId);
         if (group) compressedRunMessages = applyRunCompression(state.messages, messageIds, group);
 
+        invalidateMessageWrites(context.messageKey, messageIds);
         context.get().replaceMessages(transaction.finalizedMessages, {
           context: operation.context,
         });
@@ -2590,6 +2592,7 @@ export const createAgentExecutors = (context: {
         const parentMessageId = assistantMessageId;
 
         // 6. Update UI with finalized messages (includes compressedGroup with summary)
+        invalidateMessageWrites(context.messageKey, messageIds);
         context.get().replaceMessages(transaction.finalizedMessages, { context: opContext });
 
         log(

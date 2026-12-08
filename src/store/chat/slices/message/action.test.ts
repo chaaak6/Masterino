@@ -737,7 +737,7 @@ describe('chatMessage actions', () => {
       expect(rows.find(({ id }) => id === assistant.id)?.content).toBe('Saved reply');
     });
 
-    it.each(['paged', 'compacted', 'deleted'])(
+    it.each(['paged', 'stale-page', 'compacted', 'compacted-then-stale', 'deleted'])(
       'keeps the current transcript when a content write returns late (%s)',
       async (scenario) => {
         const { result } = renderHook(() => useChatStore());
@@ -758,7 +758,13 @@ describe('chatMessage actions', () => {
           role: 'assistant' as const,
           updatedAt: 2,
         };
-        const summary = { ...original, content: 'new summary', id: 'summary' };
+        const summary: UIChatMessage = {
+          ...original,
+          compressedMessages: [original, assistant],
+          content: 'new summary',
+          id: 'summary',
+          role: 'compressedGroup',
+        };
         const response = Promise.withResolvers<{
           messages: Array<typeof original | typeof assistant>;
           success: boolean;
@@ -769,8 +775,15 @@ describe('chatMessage actions', () => {
           const write = result.current.optimisticUpdateMessageContent(assistant.id, 'Saved reply', {
             reasoning: { content: 'final' },
           });
-          if (scenario === 'compacted') result.current.replaceMessages([summary], { context });
-          if (scenario === 'deleted') result.current.replaceMessages([original], { context });
+          if (scenario.startsWith('compacted')) {
+            result.current.replaceMessages([summary], { context });
+          }
+          if (scenario === 'stale-page' || scenario === 'compacted-then-stale') {
+            result.current.replaceMessages([original], { context });
+          }
+          if (scenario === 'deleted') {
+            result.current.internal_dispatchMessage({ id: assistant.id, type: 'deleteMessage' });
+          }
           response.resolve({
             messages: scenario === 'deleted' ? [original, assistant] : [original],
             success: true,
@@ -779,7 +792,7 @@ describe('chatMessage actions', () => {
         });
 
         const rows = Object.values(result.current.dbMessagesMap).flat();
-        if (scenario === 'paged') {
+        if (scenario === 'paged' || scenario === 'stale-page') {
           const row = rows.find(({ id }) => id === assistant.id);
           expect(row?.content).toBe('Saved reply');
           expect(row?.reasoning).toEqual({ content: 'final' });

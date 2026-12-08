@@ -12,7 +12,13 @@ import { truncateToolResult } from '@/server/utils/truncateToolResult';
 import { forgetLocalToolRecovery } from '@/services/electron/localToolRecovery';
 import { messageService } from '@/services/message';
 import { archiveToolResultViaServer } from '@/services/toolResultArchive';
+import { messagesReducer } from '@/store/chat/slices/message/reducer';
+import {
+  putAcknowledgedMessage,
+  trackMessageWrite,
+} from '@/store/chat/slices/message/utils/pendingMessageWrites';
 import { type ChatStore } from '@/store/chat/store';
+import { messageMapKey } from '@/store/chat/utils/messageMapKey';
 
 import { type ToolCallCommand, type ToolCallLifecycleDependencies } from '../ToolCallLifecycle';
 
@@ -243,26 +249,45 @@ export const createChatStoreToolCallMessageAdapter = ({
         projectedExecutions.add(executionAttemptId);
       }
       throwIfAborted(signal);
-      const acknowledgement = await messageService.commitToolResult(
-        { executionAttemptId, id: messageId, result: committedResult },
-        { signal },
-      );
-      throwIfAborted(signal);
-      if (acknowledgement.id !== messageId) {
-        throw new Error(`Committed tool message ${acknowledgement.id} did not match ${messageId}`);
+      const key = messageMapKey(context);
+      const pending = trackMessageWrite(key, messageId, get().dbMessagesMap?.[key] ?? []);
+      try {
+        const acknowledgement = await messageService.commitToolResult(
+          { executionAttemptId, id: messageId, result: committedResult },
+          { signal },
+        );
+        throwIfAborted(signal);
+        if (acknowledgement.id !== messageId) {
+          throw new Error(
+            `Committed tool message ${acknowledgement.id} did not match ${messageId}`,
+          );
+        }
+        if (!pending.write.removed) {
+          const event = {
+            id: messageId,
+            type: 'updateMessage' as const,
+            value: {
+              ...projection,
+              ...(pluginError && { pluginError }),
+              toolResultAcknowledged: true,
+            },
+          };
+          const local = get().dbMessagesMap?.[key] ?? [];
+          const current = local.find(({ id }) => id === messageId);
+          const { assistant, row: beforeWrite } = pending.write;
+          const row = current ?? beforeWrite;
+          if (row && (!current || (assistant && !local.some(({ id }) => id === assistant.id)))) {
+            const [acknowledged] = messagesReducer([row], event);
+            get().replaceMessages(putAcknowledgedMessage(local, acknowledged, assistant), {
+              context,
+            });
+          } else {
+            get().internal_dispatchMessage(event, { operationId });
+          }
+        }
+      } finally {
+        pending.release();
       }
-      get().internal_dispatchMessage(
-        {
-          id: messageId,
-          type: 'updateMessage',
-          value: {
-            ...projection,
-            ...(pluginError && { pluginError }),
-            toolResultAcknowledged: true,
-          },
-        },
-        { operationId },
-      );
       return { ...projection, pluginError };
     },
   };

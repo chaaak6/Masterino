@@ -42,6 +42,7 @@ afterEach(() => {
 
 it.each<{
   callCount: number;
+  assertCachedAcknowledgement?: boolean;
   compression?: 'threshold' | 'final-preflight' | 'provider-error';
   explicitBranch?: boolean;
   queuedFollowUp?: boolean;
@@ -49,7 +50,8 @@ it.each<{
   dropAfterCompression?: boolean;
   snapshot: string;
 }>([
-  { callCount: 1, snapshot: 'before tool creation' },
+  { assertCachedAcknowledgement: true, callCount: 1, snapshot: 'before tool creation' },
+  { assertCachedAcknowledgement: true, callCount: 1, snapshot: 'without the tool parent' },
   { callCount: 1, dropAssistant: true, snapshot: 'before assistant creation' },
   {
     callCount: 1,
@@ -59,7 +61,7 @@ it.each<{
     snapshot: 'after compression without the confirmed tool',
   },
   { callCount: 1, snapshot: 'with a pending tool message' },
-  { callCount: 2, snapshot: 'before parallel tool creation' },
+  { assertCachedAcknowledgement: true, callCount: 2, snapshot: 'before parallel tool creation' },
   { callCount: 1, explicitBranch: true, snapshot: 'on the sibling branch' },
   { callCount: 1, compression: 'threshold', snapshot: 'before tool creation' },
   { callCount: 1, compression: 'threshold', snapshot: 'with a pending tool message' },
@@ -74,6 +76,7 @@ it.each<{
 ])(
   'keeps committed results ($compression, queued: $queuedFollowUp) when a snapshot $snapshot arrives',
   async ({
+    assertCachedAcknowledgement,
     callCount,
     compression,
     dropAfterCompression,
@@ -318,10 +321,13 @@ it.each<{
           throw new Error('Tool step ended before it committed a result');
         }),
       ]);
-      query.replaceMessages(
-        snapshot === 'with a pending tool message' ? pendingSnapshot : rendererMessages,
-        { context },
-      );
+      const staleMessages =
+        snapshot === 'with a pending tool message'
+          ? pendingSnapshot
+          : snapshot === 'without the tool parent'
+            ? pendingSnapshot.filter(({ id }) => id !== 'msg_assistant_1')
+            : rendererMessages;
+      query.replaceMessages(staleMessages, { context });
     } finally {
       allowCommitResponse.resolve();
     }
@@ -344,6 +350,23 @@ it.each<{
         tool_call_id: id,
       }),
     );
+    if (assertCachedAcknowledgement) {
+      const cached = store.dbMessagesMap[messageKey];
+      expect(cached.filter(({ role }) => role === 'tool')).toEqual(
+        calls.map(({ id }) =>
+          expect.objectContaining({
+            content: `Saved output: ${toolOutput(id)}`,
+            parentId: 'msg_assistant_1',
+            toolResultAcknowledged: true,
+            tool_call_id: id,
+          }),
+        ),
+      );
+      expect(cached.find(({ id }) => id === 'msg_assistant_1')?.tools).toEqual(
+        expect.arrayContaining(calls.map(({ id }) => expect.objectContaining({ id }))),
+      );
+    }
+
     if (queuedFollowUp) {
       expect(resumedStep.events).toContainEqual(
         expect.objectContaining({ reason: 'queued_message_interrupt', type: 'done' }),

@@ -1,5 +1,7 @@
 import type { UIChatMessage } from '@lobechat/types';
 
+import { getCompressedMessageIds } from './compression';
+
 /**
  * Read the history anchored at a persisted message. Compression groups can hide a parent
  * inside their display history. When branching from there, only use the prefix up to the
@@ -11,18 +13,7 @@ export const selectConversationBranch = (
 ): { messages: UIChatMessage[]; missingParentId?: string } => {
   const byId = new Map(messages.map((message) => [message.id, message]));
   const groups = messages.filter((message) => message.role === 'compressedGroup');
-  const covered = new Set<string>();
-  for (const group of groups) {
-    for (const entry of group.compressedMessages ?? []) {
-      covered.add(entry.id);
-      for (const tool of entry.tools ?? []) if (tool.result_msg_id) covered.add(tool.result_msg_id);
-      for (const child of entry.children ?? []) {
-        covered.add(child.id);
-        for (const tool of child.tools ?? [])
-          if (tool.result_msg_id) covered.add(tool.result_msg_id);
-      }
-    }
-  }
+  const covered = new Set(groups.flatMap(getCompressedMessageIds));
   const toolsByAssistant = new Map<string, UIChatMessage[]>();
   for (const entry of messages) {
     if (entry.role !== 'tool' || !entry.parentId) continue;

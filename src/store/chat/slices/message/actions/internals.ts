@@ -11,6 +11,7 @@ import { displayMessageSelectors } from '../../../selectors';
 import { messageMapKey } from '../../../utils/messageMapKey';
 import { type MessageDispatch } from '../reducer';
 import { messagesReducer } from '../reducer';
+import { invalidateMessageWrites } from '../utils/pendingMessageWrites';
 import { reconcileAssistantToolLinks } from '../utils/reconcileTools';
 
 const log = debug('lobe-store:message-internals');
@@ -48,6 +49,8 @@ export class MessageInternalsActionImpl {
     );
 
     const messagesKey = messageMapKey(ctx);
+    if (payload.type === 'deleteMessage') invalidateMessageWrites(messagesKey, [payload.id]);
+    if (payload.type === 'deleteMessages') invalidateMessageWrites(messagesKey, payload.ids);
 
     // Get raw messages from dbMessagesMap and apply reducer
     const rawMessages = this.#get().dbMessagesMap[messagesKey] || [];

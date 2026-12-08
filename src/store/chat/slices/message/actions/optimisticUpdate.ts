@@ -25,6 +25,7 @@ import { type StoreSetter } from '@/store/types';
 import { merge } from '@/utils/merge';
 
 import { dbMessageSelectors } from '../selectors';
+import { putAcknowledgedMessage, trackMessageWrite } from '../utils/pendingMessageWrites';
 
 /**
  * Context for optimistic updates to specify session/topic isolation
@@ -164,66 +165,78 @@ export class MessageOptimisticUpdateActionImpl {
     const { internal_dispatchMessage, refreshMessages, replaceMessages } = this.#get();
     const ctx = this.#get().internal_getConversationContext(context);
     const key = messageMapKey(ctx);
-    const wasVisible = this.#get().dbMessagesMap[key]?.some((row) => row.id === id);
 
-    // Due to the async update method and refresh need about 100ms
-    // we need to update the message content at the frontend to avoid the update flick
-    // refs: https://medium.com/@kyledeguzmanx/what-are-optimistic-updates-483662c3e171
-    if (extra?.tools) {
-      internal_dispatchMessage(
-        {
-          id,
-          type: 'updateMessage',
-          value: { tools: extra?.tools },
-        },
-        context,
-      );
-    } else {
-      internal_dispatchMessage(
-        {
-          id,
-          type: 'updateMessage',
-          value: { content, metadata: extra?.metadata },
-        },
-        context,
-      );
-    }
-
-    const patch = {
-      content,
-      imageList: extra?.imageList,
-      metadata: extra?.metadata,
-      model: extra?.model,
-      provider: extra?.provider,
-      reasoning: extra?.reasoning,
-      search: extra?.search,
-      tools: extra?.tools,
-    };
-    const result = await messageService.updateMessage(id, patch, ctx);
-
-    if (result?.success && result.messages) {
-      const local = this.#get().dbMessagesMap[key] ?? [];
-      const index = local.findIndex((message) => message.id === id);
-      const row = local[index];
-      // A concurrent deletion or finalized compression owns the current transcript.
-      if (wasVisible && !row) return;
-      if (row && !result.messages.some((message) => message.id === id)) {
-        // Acknowledged writes may be outside the returned page. Apply the same
-        // replacement fields as persistence and merge only the metadata patch.
-        const updated = {
-          ...row,
-          ...Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)),
-          ...(patch.metadata && { metadata: merge(row.metadata ?? {}, patch.metadata) }),
-          updatedAt: Date.now(),
-        };
-        const messages = [...local];
-        messages[index] = updated;
-        replaceMessages(messages, { action: 'optimisticUpdateMessageContent', context: ctx });
-        return;
+    const pending = trackMessageWrite(key, id, this.#get().dbMessagesMap[key] ?? []);
+    try {
+      // Due to the async update method and refresh need about 100ms
+      // we need to update the message content at the frontend to avoid the update flick
+      // refs: https://medium.com/@kyledeguzmanx/what-are-optimistic-updates-483662c3e171
+      if (extra?.tools) {
+        internal_dispatchMessage(
+          {
+            id,
+            type: 'updateMessage',
+            value: { tools: extra?.tools },
+          },
+          context,
+        );
+      } else {
+        internal_dispatchMessage(
+          {
+            id,
+            type: 'updateMessage',
+            value: { content, metadata: extra?.metadata },
+          },
+          context,
+        );
       }
-      replaceMessages(result.messages, { action: 'optimisticUpdateMessageContent', context: ctx });
-    } else {
-      await refreshMessages();
+
+      const patch = {
+        content,
+        imageList: extra?.imageList,
+        metadata: extra?.metadata,
+        model: extra?.model,
+        provider: extra?.provider,
+        reasoning: extra?.reasoning,
+        search: extra?.search,
+        tools: extra?.tools,
+      };
+      const result = await messageService.updateMessage(id, patch, ctx);
+
+      if (result?.success && result.messages) {
+        const { assistant, removed, row: beforeWrite } = pending.write;
+        if (removed) return;
+        const local = this.#get().dbMessagesMap[key] ?? [];
+        const current = local.find((message) => message.id === id);
+        const row = current ?? beforeWrite;
+        const assistantMissing = assistant && !local.some((message) => message.id === assistant.id);
+        if (
+          row &&
+          (!current || assistantMissing || !result.messages.some((message) => message.id === id))
+        ) {
+          // Pages can miss an acknowledged row. Apply the persisted fields to
+          // the current row or the copy held while its write was in flight.
+          const updated = {
+            ...row,
+            ...Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)),
+            ...(patch.metadata && { metadata: merge(row.metadata ?? {}, patch.metadata) }),
+            updatedAt: Date.now(),
+          };
+          replaceMessages(putAcknowledgedMessage(local, updated, assistant), {
+            action: 'optimisticUpdateMessageContent',
+            context: ctx,
+          });
+          return;
+        }
+        replaceMessages(result.messages, {
+          action: 'optimisticUpdateMessageContent',
+          context: ctx,
+        });
+      } else {
+        await refreshMessages();
+      }
+    } finally {
+      pending.release();
     }
   };
 

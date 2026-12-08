@@ -15,6 +15,8 @@ import { setNamespace } from '@/utils/storeDebug';
 
 import { dbMessageSelectors, displayMessageSelectors } from '../../../selectors';
 import { toggleBooleanList } from '../../../utils';
+import { messageMapKey } from '../../../utils/messageMapKey';
+import { invalidateAllMessageWrites, invalidateMessageWrites } from '../utils/pendingMessageWrites';
 import { type OptimisticUpdateContext } from './optimisticUpdate';
 
 const n = setNamespace('m');
@@ -219,6 +221,9 @@ export class MessagePublicApiActionImpl {
       await messageService.removeMessagesByAssistant(activeAgentId, activeTopicId);
     }
 
+    invalidateMessageWrites(
+      messageMapKey({ agentId: activeAgentId, groupId: activeGroupId, topicId: activeTopicId }),
+    );
     await releaseLocalMessageAttachments(localMessages);
     if (activeTopicId) {
       await topicService.removeTopic(activeTopicId);
@@ -234,6 +239,7 @@ export class MessagePublicApiActionImpl {
 
   clearAllMessages = async (): Promise<void> => {
     await messageService.removeAllMessages();
+    invalidateAllMessageWrites();
     // Clear messages directly since all messages are deleted
     this.#get().replaceMessages([]);
   };

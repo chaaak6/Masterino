@@ -19,6 +19,8 @@ import isEqual from 'fast-deep-equal';
 import { type StateCreator } from 'zustand';
 
 import { messageService } from '@/services/message';
+import { invalidateMessageWrites } from '@/store/chat/slices/message/utils/pendingMessageWrites';
+import { messageMapKey } from '@/store/chat/utils/messageMapKey';
 
 import { type Store as ConversationStore } from '../../../action';
 import { dataSelectors } from '../../data/selectors';
@@ -194,6 +196,7 @@ export const messageCRUDSlice: StateCreator<
 
     // Clear from database
     await messageService.removeMessagesByAssistant(context.agentId, context.topicId ?? undefined);
+    invalidateMessageWrites(messageMapKey(context));
 
     // Clear local state
     replaceMessages([]);
