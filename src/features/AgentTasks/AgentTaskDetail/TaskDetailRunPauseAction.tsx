@@ -25,10 +25,9 @@ const formatCountdown = (msRemaining: number): string => {
   return `${padTime(minutes)}:${padTime(seconds)}`;
 };
 
-const TaskDetailRunPauseAction = memo(() => {
+const TaskRunControls = memo(({ taskId }: { taskId?: string }) => {
   const { t } = useTranslation('chat');
   const { allowed: canEditTask, reason } = usePermission('create_content');
-  const taskId = useTaskStore(taskDetailSelectors.activeTaskId);
   const canRun = useTaskStore(taskDetailSelectors.canRunActiveTask);
   const canPause = useTaskStore(taskDetailSelectors.canPauseActiveTask);
   const status = useTaskStore(taskDetailSelectors.activeTaskStatus);
@@ -232,6 +231,11 @@ const TaskDetailRunPauseAction = memo(() => {
       {runLabel}
     </Button>
   );
+});
+
+const TaskDetailRunPauseAction = memo(() => {
+  const taskId = useTaskStore(taskDetailSelectors.activeTaskId);
+  return <TaskRunControls key={taskId} taskId={taskId} />;
 });
 
 export default TaskDetailRunPauseAction;

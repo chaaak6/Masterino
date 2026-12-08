@@ -88,7 +88,7 @@ describe('TaskService', () => {
   };
 
   const mockTaskTopicModel = {
-    cancelIfRunning: vi.fn(),
+    finishIfRunning: vi.fn(),
     findByTaskId: vi.fn(),
     findByTopicId: vi.fn(),
     findWithHandoff: vi.fn(),

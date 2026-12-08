@@ -4414,6 +4414,15 @@ export class AiAgentService {
     return usage.llm?.tokens?.total;
   }
 
+  async isTaskOperationActive(operationId: string, topicId: string): Promise<boolean> {
+    const topic = await this.topicModel.findById(topicId);
+    const remote = topic?.metadata?.runningOperation as
+      | { heteroType?: string; operationId?: string }
+      | undefined;
+    if (remote?.operationId === operationId && remote.heteroType) return true;
+    return this.agentRuntimeService.isOperationActive(operationId);
+  }
+
   /**
    * Interrupt a running task
    *
@@ -4422,10 +4431,16 @@ export class AiAgentService {
    */
   async interruptTask(params: {
     operationId?: string;
+    requireRemoteAcknowledgement?: boolean;
     threadId?: string;
     topicId?: string;
-  }): Promise<{ operationId?: string; success: boolean; threadId?: string }> {
-    const { threadId, operationId, topicId } = params;
+  }): Promise<{
+    operationId?: string;
+    operationInactive?: boolean;
+    success: boolean;
+    threadId?: string;
+  }> {
+    const { threadId, operationId, topicId, requireRemoteAcknowledgement } = params;
 
     log('interruptTask: threadId=%s, operationId=%s', threadId, operationId);
 
@@ -4477,7 +4492,10 @@ export class AiAgentService {
             },
             5_000,
           )
-          .catch((err) => log('interruptTask: cancelHeteroTask dispatch failed: %O', err));
+          .catch((err) => {
+            if (requireRemoteAcknowledgement) throw err;
+            log('interruptTask: cancelHeteroTask dispatch failed: %O', err);
+          });
       }
     }
 
@@ -4495,6 +4513,7 @@ export class AiAgentService {
 
       return {
         operationId: resolvedOperationId,
+        operationInactive: true,
         success: alreadyCancelled,
         threadId: thread?.id,
       };

@@ -88,6 +88,7 @@ export class TaskRunnerService {
     let renewalTimer: ReturnType<typeof setInterval> | undefined;
     let mayOwnLease = true;
     let unregisteredOperation: ExecAgentResult | undefined;
+    let expectedFailureStatus = resolved.status;
 
     try {
       const task = await this.taskModel.claimRunStart(taskId, leaseId, afterDependency);
@@ -96,6 +97,7 @@ export class TaskRunnerService {
         throw new TaskRunStartBusyError();
       }
 
+      expectedFailureStatus = task.status;
       // Extend the lease until the registered topic can prevent duplicate starts.
       renewalTimer = setInterval(() => {
         void this.taskModel
@@ -115,20 +117,43 @@ export class TaskRunnerService {
         task.assigneeAgentId = inboxAgent.id;
       }
 
+      const aiAgentService = new AiAgentService(this.db, this.userId, {
+        workspaceId: this.workspaceId,
+      });
       const existingTopics = await this.taskTopicModel.findByTaskId(task.id);
+      const target =
+        continueTopicId && existingTopics.find((topic) => topic.topicId === continueTopicId);
+      if (continueTopicId && !target) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Task topic not found.' });
+      }
+      const timedOut =
+        !!task.lastHeartbeatAt &&
+        !!task.heartbeatTimeout &&
+        Date.now() - new Date(task.lastHeartbeatAt).getTime() > task.heartbeatTimeout * 1000;
 
-      if (continueTopicId) {
-        const target = existingTopics.find((t) => t.topicId === continueTopicId);
-        if (target?.status === 'running') {
-          throw new RunningTaskTopicError(`Topic ${continueTopicId} is already running.`);
+      for (const topic of target ? [target] : existingTopics) {
+        if (topic.status !== 'running') continue;
+        const { operationId, topicId } = topic;
+        if (topicId && operationId) {
+          if (timedOut) {
+            const interrupted = await aiAgentService.interruptTask({
+              operationId,
+              requireRemoteAcknowledgement: true,
+              topicId,
+            });
+            if (interrupted.success || interrupted.operationInactive) {
+              await this.taskTopicModel.finishIfRunning(task.id, topicId, 'timeout');
+              continue;
+            }
+          } else if (!(await aiAgentService.isTaskOperationActive(operationId, topicId))) {
+            await this.taskTopicModel.finishIfRunning(task.id, topicId, 'timeout');
+            continue;
+          }
         }
-      } else {
-        const runningTopic = existingTopics.find((t) => t.status === 'running');
-        if (runningTopic) {
-          throw new RunningTaskTopicError(
-            `Task already has a running topic (${runningTopic.topicId}). Cancel it first or use --continue.`,
-          );
-        }
+        const message = continueTopicId
+          ? `Topic ${continueTopicId} is already running.`
+          : `Task already has a running topic (${topicId}). Stop it before retrying.`;
+        throw new RunningTaskTopicError(message);
       }
 
       const { fileIds: attachmentFileIds, prompt } = await buildTaskPrompt(
@@ -147,9 +172,6 @@ export class TaskRunnerService {
       const agentRef = task.assigneeAgentId!;
       const isSlug = !agentRef.startsWith('agt_');
 
-      const aiAgentService = new AiAgentService(this.db, this.userId, {
-        workspaceId: this.workspaceId,
-      });
       const taskIdentifier = task.identifier;
       const taskLifecycle = this.taskLifecycle;
       const userId = this.userId;
@@ -197,6 +219,7 @@ export class TaskRunnerService {
         throw new TRPCError({ code: 'CONFLICT', message: 'Task run startup lease was lost.' });
       }
 
+      expectedFailureStatus = 'running';
       log('runTask: %s (continue=%s)', taskIdentifier, continueTopicId);
 
       const result = await aiAgentService.execAgent({
@@ -288,6 +311,7 @@ export class TaskRunnerService {
         await aiAgentService
           .interruptTask({
             operationId: unregisteredOperation.operationId,
+            requireRemoteAcknowledgement: true,
             topicId: unregisteredOperation.topicId,
           })
           .catch((interruptError) =>
@@ -303,6 +327,7 @@ export class TaskRunnerService {
           .recordRunStartFailure(
             taskId,
             leaseId,
+            expectedFailureStatus,
             error instanceof Error ? error.message : 'Unknown error',
           )
           .catch((rollbackError) =>

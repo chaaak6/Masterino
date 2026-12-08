@@ -116,9 +116,15 @@ export class TaskLifecycleService {
 
     log('onTopicComplete: task=%s topic=%s reason=%s', taskIdentifier, topicId, reason);
 
-    await this.taskModel.updateHeartbeat(taskId);
-
     const currentTask = await this.taskModel.findById(taskId);
+    if (currentTask && isTerminal(currentTask.status)) {
+      if (topicId && reason === 'done')
+        await this.taskTopicModel.finishIfRunning(taskId, topicId, 'completed');
+      if (topicId && reason === 'error')
+        await this.taskTopicModel.finishIfRunning(taskId, topicId, 'failed');
+      return;
+    }
+    await this.taskModel.updateHeartbeat(taskId);
 
     if (reason === 'done') {
       // 1. Update topic status
@@ -188,11 +194,16 @@ export class TaskLifecycleService {
           (await this.scheduleCapReached(currentTask))
         ) {
           log('cap reached for task=%s — marking completed post-tick', taskIdentifier);
-          await this.taskModel.updateStatus(taskId, 'completed', { completedAt: new Date() });
+          await this.taskModel.updateStatus(
+            taskId,
+            'completed',
+            { completedAt: new Date() },
+            'running',
+          );
         } else if (currentTask.automationMode) {
-          await this.taskModel.updateStatus(taskId, 'scheduled', { error: null });
+          await this.taskModel.updateStatus(taskId, 'scheduled', { error: null }, 'running');
         } else if (this.taskModel.shouldPauseOnTopicComplete(currentTask)) {
-          await this.taskModel.updateStatus(taskId, 'paused', { error: null });
+          await this.taskModel.updateStatus(taskId, 'paused', { error: null }, 'running');
         }
       }
     } else if (reason === 'error' || AUTOMATION_STOP_REASONS.has(reason)) {
@@ -231,7 +242,7 @@ export class TaskLifecycleService {
         type: 'error',
       });
 
-      await this.taskModel.updateStatus(taskId, 'paused');
+      await this.taskModel.updateStatus(taskId, 'paused', undefined, 'running');
     }
 
     // Heartbeat re-arm: re-read task state (status / context may have just
@@ -683,8 +694,13 @@ export class TaskLifecycleService {
           trigger: 'task',
           type: 'result',
         });
-        await this.taskModel.updateStatus(taskId, 'completed', { error: null });
-        await this.cascadeAfterAutoComplete(taskId);
+        const completed = await this.taskModel.updateStatus(
+          taskId,
+          'completed',
+          { error: null },
+          'running',
+        );
+        if (completed) await this.cascadeAfterAutoComplete(taskId);
         return true;
       }
 
@@ -700,7 +716,7 @@ export class TaskLifecycleService {
         });
 
         // Pause so the webhook / polling loop can pick up and re-run
-        await this.taskModel.updateStatus(taskId, 'paused', { error: null });
+        await this.taskModel.updateStatus(taskId, 'paused', { error: null }, 'running');
         return true;
       }
 
@@ -717,7 +733,7 @@ export class TaskLifecycleService {
         trigger: 'task',
         type: 'result',
       });
-      await this.taskModel.updateStatus(taskId, 'paused', { error: null });
+      await this.taskModel.updateStatus(taskId, 'paused', { error: null }, 'running');
       return true;
     } catch (e) {
       console.warn('[TaskLifecycle] auto-review failed:', e);

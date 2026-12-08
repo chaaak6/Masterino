@@ -68,6 +68,24 @@ describe('TaskLifecycleService.onTopicComplete', () => {
   });
 
   describe('reason=done', () => {
+    it('records a late topic completion without reopening a terminal task', async () => {
+      findById.mockResolvedValue(baseTask({ automationMode: 'schedule', status: 'canceled' }));
+      const finishIfRunning = vi.fn().mockResolvedValue(true);
+      (service as any).taskTopicModel.finishIfRunning = finishIfRunning;
+
+      await service.onTopicComplete({
+        operationId: 'op-1',
+        reason: 'done',
+        taskId: 'task-1',
+        taskIdentifier: 'TASK-1',
+        topicId: 'topic-1',
+      });
+
+      expect(finishIfRunning).toHaveBeenCalledWith('task-1', 'topic-1', 'completed');
+      expect(updateStatus).not.toHaveBeenCalled();
+      expect(createBrief).not.toHaveBeenCalled();
+    });
+
     it('automation task → status="scheduled" (not paused)', async () => {
       const task = baseTask({ automationMode: 'heartbeat' });
       findById.mockResolvedValue(task);
@@ -80,7 +98,7 @@ describe('TaskLifecycleService.onTopicComplete', () => {
         topicId: 'topic-1',
       });
 
-      expect(updateStatus).toHaveBeenCalledWith('task-1', 'scheduled', { error: null });
+      expect(updateStatus).toHaveBeenCalledWith('task-1', 'scheduled', { error: null }, 'running');
       expect(updateStatus).not.toHaveBeenCalledWith('task-1', 'paused', expect.anything());
     });
 
@@ -96,7 +114,7 @@ describe('TaskLifecycleService.onTopicComplete', () => {
         topicId: 'topic-1',
       });
 
-      expect(updateStatus).toHaveBeenCalledWith('task-1', 'scheduled', { error: null });
+      expect(updateStatus).toHaveBeenCalledWith('task-1', 'scheduled', { error: null }, 'running');
     });
 
     it('schedule-mode task under maxExecutions still parks at "scheduled"', async () => {
@@ -118,7 +136,7 @@ describe('TaskLifecycleService.onTopicComplete', () => {
         topicId: 'topic-1',
       });
 
-      expect(updateStatus).toHaveBeenCalledWith('task-1', 'scheduled', { error: null });
+      expect(updateStatus).toHaveBeenCalledWith('task-1', 'scheduled', { error: null }, 'running');
       expect(updateStatus).not.toHaveBeenCalledWith('task-1', 'completed', expect.anything());
     });
 
@@ -144,9 +162,14 @@ describe('TaskLifecycleService.onTopicComplete', () => {
         topicId: 'topic-1',
       });
 
-      expect(updateStatus).toHaveBeenCalledWith('task-1', 'completed', {
-        completedAt: expect.any(Date),
-      });
+      expect(updateStatus).toHaveBeenCalledWith(
+        'task-1',
+        'completed',
+        {
+          completedAt: expect.any(Date),
+        },
+        'running',
+      );
       expect(updateStatus).not.toHaveBeenCalledWith('task-1', 'scheduled', expect.anything());
     });
 
@@ -171,7 +194,7 @@ describe('TaskLifecycleService.onTopicComplete', () => {
       // Without scheduleStartedAt the helper short-circuits before querying,
       // and the task falls through to the normal scheduled-park branch.
       expect(countByTask).not.toHaveBeenCalled();
-      expect(updateStatus).toHaveBeenCalledWith('task-1', 'scheduled', { error: null });
+      expect(updateStatus).toHaveBeenCalledWith('task-1', 'scheduled', { error: null }, 'running');
     });
 
     it('non-automation task with default checkpoint → status="paused" (legacy behavior)', async () => {
@@ -186,7 +209,7 @@ describe('TaskLifecycleService.onTopicComplete', () => {
         topicId: 'topic-1',
       });
 
-      expect(updateStatus).toHaveBeenCalledWith('task-1', 'paused', { error: null });
+      expect(updateStatus).toHaveBeenCalledWith('task-1', 'paused', { error: null }, 'running');
       expect(updateStatus).not.toHaveBeenCalledWith('task-1', 'scheduled', expect.anything());
     });
 
@@ -290,7 +313,7 @@ describe('TaskLifecycleService.onTopicComplete', () => {
         topicId: 'topic-1',
       });
 
-      expect(updateStatus).toHaveBeenCalledWith('task-1', 'paused');
+      expect(updateStatus).toHaveBeenCalledWith('task-1', 'paused', undefined, 'running');
       expect(updateStatus).not.toHaveBeenCalledWith('task-1', 'scheduled', expect.anything());
     });
 
@@ -307,7 +330,7 @@ describe('TaskLifecycleService.onTopicComplete', () => {
         topicId: 'topic-1',
       });
 
-      expect(updateStatus).toHaveBeenCalledWith('task-1', 'paused');
+      expect(updateStatus).toHaveBeenCalledWith('task-1', 'paused', undefined, 'running');
     });
   });
 });

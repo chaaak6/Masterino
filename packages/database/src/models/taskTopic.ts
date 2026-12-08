@@ -75,13 +75,13 @@ export class TaskTopicModel {
   }
 
   /**
-   * Mark a running topic stopped after an interrupt or timeout.
+   * Set the terminal state without overwriting another completion or stop.
    * Returns true if a row was actually updated.
    */
-  async cancelIfRunning(
+  async finishIfRunning(
     taskId: string,
     topicId: string,
-    status: 'canceled' | 'timeout' = 'canceled',
+    status: 'canceled' | 'completed' | 'failed' | 'timeout' = 'canceled',
   ): Promise<boolean> {
     const result = await this.db
       .update(taskTopics)

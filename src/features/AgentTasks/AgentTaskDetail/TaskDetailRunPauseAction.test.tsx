@@ -70,6 +70,27 @@ describe('TaskDetailRunPauseAction', () => {
     }
   });
 
+  it('allows opening and running another task while the previous stop is pending', async () => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    updateTaskStatus.mockReturnValueOnce(promise);
+    renderTask({ status: 'running' });
+    const user = userEvent.setup();
+
+    try {
+      await user.click(screen.getByRole('button', { name: 'taskDetail.stopTask' }));
+      act(() => {
+        useTaskStore.setState({
+          activeTaskId: 'T-2',
+          taskDetailMap: { 'T-2': { ...taskDetail, identifier: 'T-2' } },
+        });
+      });
+      await user.click(screen.getByRole('button', { name: 'taskDetail.runTask' }));
+      expect(runTask).toHaveBeenCalledExactlyOnceWith('T-2');
+    } finally {
+      await act(async () => resolve());
+    }
+  });
+
   it('ignores a repeated click while the start request is pending', async () => {
     const { promise: pending, resolve } = Promise.withResolvers<void>();
     runTask.mockReturnValueOnce(pending);

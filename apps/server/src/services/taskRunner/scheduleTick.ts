@@ -110,7 +110,9 @@ export async function runScheduleTick(
           maxExecutions,
         );
         const taskModel = new TaskModel(db, userId, wsId);
-        await taskModel.updateStatus(taskId, 'completed', { completedAt: new Date() });
+        if (!(await taskModel.completeIdleSchedule(taskId, task.status))) {
+          return { ran: false, reason: 'in-flight' };
+        }
         return { ran: false, reason: 'max-executions-reached' };
       }
     }

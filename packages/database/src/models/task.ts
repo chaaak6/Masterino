@@ -170,13 +170,20 @@ export class TaskModel {
   async update(
     id: string,
     data: Partial<Omit<NewTask, 'id' | 'identifier' | 'seq' | 'createdByUserId'>>,
+    expectedStatus?: string,
   ): Promise<TaskItem | null> {
     if (Object.keys(data).length === 0) return this.findById(id);
 
     const updated = await this.db
       .update(tasks)
       .set({ ...data, updatedAt: new Date() })
-      .where(and(eq(tasks.id, id), this.ownership()))
+      .where(
+        and(
+          eq(tasks.id, id),
+          this.ownership(),
+          expectedStatus ? eq(tasks.status, expectedStatus) : undefined,
+        ),
+      )
       .returning();
     return updated[0] || null;
   }
@@ -519,7 +526,12 @@ export class TaskModel {
       .where(and(eq(tasks.id, id), this.ownership(), eq(tasks.runStartLeaseId, leaseId)));
   }
 
-  async recordRunStartFailure(id: string, leaseId: string, error: string): Promise<void> {
+  async recordRunStartFailure(
+    id: string,
+    leaseId: string,
+    expectedStatus: string,
+    error: string,
+  ): Promise<void> {
     await this.db
       .update(tasks)
       .set({ context: withoutPauseReason, error, status: 'paused', updatedAt: new Date() })
@@ -528,6 +540,7 @@ export class TaskModel {
           eq(tasks.id, id),
           this.ownership(),
           eq(tasks.runStartLeaseId, leaseId),
+          eq(tasks.status, expectedStatus),
           this.withoutRunningTopic(id),
         ),
       );
@@ -607,8 +620,27 @@ export class TaskModel {
     id: string,
     status: string,
     extra?: { completedAt?: Date; error?: string | null; startedAt?: Date },
+    expectedStatus?: string,
   ): Promise<TaskItem | null> {
-    return this.update(id, { status, ...extra });
+    return this.update(id, { status, ...extra }, expectedStatus);
+  }
+
+  async completeIdleSchedule(id: string, expectedStatus: string): Promise<boolean> {
+    const updated = await this.db
+      .update(tasks)
+      .set({ completedAt: new Date(), status: 'completed', updatedAt: new Date() })
+      .where(
+        and(
+          eq(tasks.id, id),
+          this.ownership(),
+          eq(tasks.automationMode, 'schedule'),
+          eq(tasks.status, expectedStatus),
+          availableRunStartLease(),
+          this.withoutRunningTopic(id),
+        ),
+      )
+      .returning({ id: tasks.id });
+    return updated.length > 0;
   }
 
   async batchUpdateStatus(ids: string[], status: string): Promise<number> {

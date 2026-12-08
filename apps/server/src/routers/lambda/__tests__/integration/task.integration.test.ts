@@ -2,6 +2,7 @@
 import { type LobeChatDatabase } from '@lobechat/database';
 import { getTestDB } from '@lobechat/database/test-utils';
 import { eq } from 'drizzle-orm';
+import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TaskModel } from '@/database/models/task';
@@ -9,6 +10,7 @@ import { TaskTopicModel } from '@/database/models/taskTopic';
 import { tasks } from '@/database/schemas';
 import { runHeartbeatTick } from '@/server/services/taskRunner/heartbeatTick';
 import { runScheduleTick } from '@/server/services/taskRunner/scheduleTick';
+import { watchdog } from '@/server/workflows-hono/task/handlers/watchdog';
 
 import { taskRouter } from '../../task';
 import {
@@ -31,11 +33,13 @@ const mockExecAgent = vi.fn().mockResolvedValue({
   success: true,
   topicId: 'tpc_test',
 });
+const mockOperationActive = vi.fn().mockResolvedValue(true);
 const mockInterruptTask = vi.fn().mockResolvedValue({ success: true });
 vi.mock('@/server/services/aiAgent', () => ({
   AiAgentService: vi.fn().mockImplementation(() => ({
     execAgent: mockExecAgent,
     interruptTask: mockInterruptTask,
+    isTaskOperationActive: mockOperationActive,
   })),
 }));
 
@@ -68,6 +72,7 @@ describe('Task Router Integration', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    mockOperationActive.mockReset().mockResolvedValue(true);
     mockInterruptTask.mockReset().mockResolvedValue({ success: true });
     serverDB = await getTestDB();
     testDB = serverDB;
@@ -695,6 +700,7 @@ describe('Task Router Integration', () => {
       }
       expect(mockInterruptTask).toHaveBeenCalledWith({
         operationId: 'op_test',
+        requireRemoteAcknowledgement: true,
         topicId: testTopicId,
       });
       expect((await caller.find({ id: task.data.id })).data).toMatchObject({
@@ -975,6 +981,96 @@ describe('Task Router Integration', () => {
     });
   });
 
+  describe('startup recovery and stop isolation', () => {
+    const createAssigned = (instruction: string) =>
+      caller.create({ assigneeAgentId: testAgentId, instruction });
+
+    it.each(['completed', 'scheduled'] as const)(
+      'does not replace a newer %s state after an executor failure',
+      async (status) => {
+        const task = await createAssigned('Keep newer state');
+        mockExecAgent.mockImplementationOnce(async () => {
+          await new TaskModel(serverDB, userId).updateStatus(task.data.id, status);
+          throw new Error('Old operation failed');
+        });
+        await expect(caller.run({ id: task.data.id })).rejects.toThrow();
+        expect((await caller.find({ id: task.data.id })).data).toMatchObject({
+          error: null,
+          status,
+        });
+      },
+    );
+
+    it('does not stamp the schedule cap while a paused task is still preparing', async () => {
+      const task = await createAssigned('Defer schedule arming');
+      const model = new TaskModel(serverDB, userId);
+      await model.update(task.data.id, { automationMode: 'schedule', status: 'paused' });
+      await model.claimRunStart(task.data.id, 'preparing');
+      expect(
+        (await caller.updateStatus({ id: task.data.id, status: 'scheduled' })).data.status,
+      ).toBe('paused');
+      expect((await caller.find({ id: task.data.id })).data.context).not.toHaveProperty(
+        'scheduler.scheduleStartedAt',
+      );
+    });
+
+    it('recovers a stopped worker with no heartbeat timeout before starting a new topic', async () => {
+      const task = await createAssigned('Recover abandoned native topic');
+      await caller.run({ id: task.data.id });
+      mockOperationActive.mockResolvedValueOnce(false);
+      const retryTopic = await createTestTopic(serverDB, userId, 'tpc_retry_after_worker_loss');
+      mockExecAgent.mockResolvedValueOnce({
+        operationId: 'op_retry',
+        success: true,
+        topicId: retryTopic,
+      });
+      await expect(caller.run({ id: task.data.id })).resolves.toMatchObject({
+        topicId: retryTopic,
+      });
+      const { data: topics } = await caller.getTopics({ id: task.data.id });
+      expect(topics.find((topic) => topic.id === testTopicId)?.status).toBe('timeout');
+      expect(topics.find((topic) => topic.id === retryTopic)?.status).toBe('running');
+    });
+
+    it('stops a topic after the runtime confirms that its operation is absent', async () => {
+      const task = await createAssigned('Stop missing runtime operation');
+      await caller.run({ id: task.data.id });
+      mockInterruptTask.mockResolvedValueOnce({ operationInactive: true, success: false });
+      await expect(
+        caller.updateStatus({ id: task.data.id, status: 'paused' }),
+      ).resolves.toMatchObject({ data: { status: 'paused' } });
+      expect((await caller.getTopics({ id: task.data.id })).data[0]?.status).toBe('canceled');
+    });
+
+    it.each(['completed', 'canceled'] as const)(
+      'records explicit %s status when an operation cannot be contacted',
+      async (status) => {
+        const task = await createAssigned('Respect terminal user action');
+        await caller.run({ id: task.data.id });
+        mockInterruptTask.mockRejectedValueOnce(new Error('Worker unreachable'));
+        await expect(caller.updateStatus({ id: task.data.id, status })).resolves.toMatchObject({
+          data: { status },
+        });
+        expect((await caller.getTopics({ id: task.data.id })).data[0]?.status).toBe('running');
+      },
+    );
+
+    it('clears the start lease and records topic timeout through the cron watchdog', async () => {
+      const task = await createAssigned('Run watchdog through its workflow handler');
+      await caller.run({ id: task.data.id });
+      const model = new TaskModel(serverDB, userId);
+      await model.update(task.data.id, { heartbeatTimeout: 10, lastHeartbeatAt: new Date(0) });
+      await model.claimRunStart(task.data.id, 'abandoned');
+      const app = new Hono().post('/watchdog', watchdog);
+      const response = await app.request('/watchdog', { method: 'POST' });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ failed: [task.data.identifier] });
+      expect(await model.renewRunStart(task.data.id, 'abandoned')).toBe(false);
+      expect((await caller.find({ id: task.data.id })).data.status).toBe('failed');
+      expect((await caller.getTopics({ id: task.data.id })).data[0]?.status).toBe('timeout');
+    });
+  });
+
   describe('run error rollback', () => {
     it('should rollback task status to paused on run failure', async () => {
       mockExecAgent.mockRejectedValueOnce(new Error('LLM failed'));
@@ -1143,6 +1239,7 @@ describe('Task Router Integration', () => {
       // The running topic should have been interrupted
       expect(mockInterruptTask).toHaveBeenCalledWith({
         operationId: 'op_test',
+        requireRemoteAcknowledgement: true,
         topicId: testTopicId,
       });
 

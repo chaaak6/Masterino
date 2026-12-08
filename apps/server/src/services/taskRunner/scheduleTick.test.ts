@@ -44,7 +44,7 @@ describe('runScheduleTick', () => {
   const userId = 'user-1';
 
   const mockTaskModel = {
-    updateStatus: vi.fn(),
+    completeIdleSchedule: vi.fn().mockResolvedValue(true),
   };
   const mockTaskTopicModel = {
     countByTask: vi.fn(),
@@ -127,7 +127,7 @@ describe('runScheduleTick', () => {
       since: new Date('2026-05-01T00:00:00Z'),
     });
     expect(mockRunner.runTask).toHaveBeenCalledWith({ taskId });
-    expect(mockTaskModel.updateStatus).not.toHaveBeenCalled();
+    expect(mockTaskModel.completeIdleSchedule).not.toHaveBeenCalled();
   });
 
   it('marks the task completed and skips when the run count has reached maxExecutions', async () => {
@@ -138,9 +138,7 @@ describe('runScheduleTick', () => {
 
     expect(outcome).toEqual({ ran: false, reason: 'max-executions-reached' });
     expect(mockRunner.runTask).not.toHaveBeenCalled();
-    expect(mockTaskModel.updateStatus).toHaveBeenCalledWith(taskId, 'completed', {
-      completedAt: expect.any(Date),
-    });
+    expect(mockTaskModel.completeIdleSchedule).toHaveBeenCalledWith(taskId, 'scheduled');
   });
 
   it('falls back to running when maxExecutions is set but scheduleStartedAt is missing', async () => {

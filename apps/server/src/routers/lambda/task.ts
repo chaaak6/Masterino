@@ -555,32 +555,9 @@ export const taskRouter = router({
 
   watchdog: taskProcedureWrite.mutation(async ({ ctx }) => {
     try {
-      const stuckTasks = await TaskModel.findStuckTasks(ctx.serverDB);
-      const failed: string[] = [];
-
-      for (const task of stuckTasks) {
-        const wsId = task.workspaceId ?? undefined;
-        const service = new TaskService(ctx.serverDB, task.createdByUserId, wsId);
-        const stopped = await service.stopTimedOutTask(task.id, 'failed');
-        if (stopped?.previousStatus !== 'running' || stopped.task.status !== 'failed') continue;
-
-        // Create error brief
-        const briefModel = new BriefModel(ctx.serverDB, task.createdByUserId, wsId);
-        await briefModel.create({
-          agentId: task.assigneeAgentId || undefined,
-          priority: 'urgent',
-          summary: `Task has been running without heartbeat update for more than ${task.heartbeatTimeout} seconds.`,
-          taskId: task.id,
-          title: `${task.identifier} heartbeat timeout`,
-          trigger: 'task',
-          type: 'error',
-        });
-
-        failed.push(task.identifier);
-      }
-
+      const { checked, failed } = await TaskService.sweepHeartbeatTimeouts(ctx.serverDB);
       return {
-        checked: stuckTasks.length,
+        checked,
         failed,
         message:
           failed.length > 0

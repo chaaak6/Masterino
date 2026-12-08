@@ -397,6 +397,16 @@ export class AgentRuntimeService {
     return true;
   }
 
+  async isOperationActive(operationId: string): Promise<boolean> {
+    const state = await this.coordinator.loadAgentState(operationId);
+    return (
+      !!state &&
+      state.status !== 'done' &&
+      state.status !== 'error' &&
+      state.status !== 'interrupted'
+    );
+  }
+
   // ==================== Operation Management ====================
 
   /**

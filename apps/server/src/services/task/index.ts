@@ -266,8 +266,16 @@ export class TaskService {
       const { operationId, topicId } = topic;
       if (operationId) {
         try {
-          const result = await aiAgentService.interruptTask({ operationId, topicId });
-          if (!result.success && !(await operationModel.findById(operationId))?.completedAt) {
+          const result = await aiAgentService.interruptTask({
+            operationId,
+            requireRemoteAcknowledgement: true,
+            topicId,
+          });
+          if (
+            !result.success &&
+            !result.operationInactive &&
+            !(await operationModel.findById(operationId))?.completedAt
+          ) {
             allInterrupted = false;
             continue;
           }
@@ -277,7 +285,7 @@ export class TaskService {
           continue;
         }
       }
-      await topicModel.cancelIfRunning(taskId, topicId, options.timeout ? 'timeout' : 'canceled');
+      await topicModel.finishIfRunning(taskId, topicId, options.timeout ? 'timeout' : 'canceled');
     }
     return allInterrupted;
   }
@@ -307,6 +315,31 @@ export class TaskService {
         this.isHeartbeatTimedOut(task) &&
         (await this.interruptRunningTopics(db, id, { timeout: true })),
     );
+  }
+
+  static async sweepHeartbeatTimeouts(db: LobeChatDatabase) {
+    const stuck = await TaskModel.findStuckTasks(db);
+    const failed: string[] = [];
+
+    for (const task of stuck) {
+      const workspaceId = task.workspaceId ?? undefined;
+      const service = new TaskService(db, task.createdByUserId, workspaceId);
+      const stopped = await service.stopTimedOutTask(task.id, 'failed');
+      if (stopped?.previousStatus !== 'running' || stopped.task.status !== 'failed') continue;
+
+      const briefModel = new BriefModel(db, task.createdByUserId, workspaceId);
+      await briefModel.create({
+        agentId: task.assigneeAgentId || undefined,
+        priority: 'urgent',
+        summary: `Task has been running without heartbeat update for more than ${task.heartbeatTimeout} seconds.`,
+        taskId: task.id,
+        title: `${task.identifier} heartbeat timeout`,
+        trigger: 'task',
+        type: 'error',
+      });
+      failed.push(task.identifier);
+    }
+    return { checked: stuck.length, failed };
   }
 
   /** Transition task status and start newly unlocked dependents on completion. */
@@ -351,7 +384,7 @@ export class TaskService {
       async (db, task, hasActiveLease) => {
         if (isStop) {
           interrupted = await this.interruptRunningTopics(db, resolved.id);
-          return interrupted;
+          return status !== 'paused' || interrupted;
         }
         const topicModel = new TaskTopicModel(db, this.userId, this.workspaceId);
         const topics = await topicModel.findByTaskId(resolved.id);
@@ -369,7 +402,7 @@ export class TaskService {
       },
     );
     if (!transition) throw new TRPCError({ code: 'NOT_FOUND', message: 'Task not found' });
-    if (!interrupted) this.throwUnconfirmedStop();
+    if (status === 'paused' && !interrupted) this.throwUnconfirmedStop();
     const { previousStatus, task } = transition;
 
     // Stamp the schedule run-count window each time the user (re)starts a
@@ -380,6 +413,7 @@ export class TaskService {
     // task_topics created since this timestamp.
     if (
       status === 'scheduled' &&
+      task.status === 'scheduled' &&
       task.automationMode === 'schedule' &&
       previousStatus !== 'running'
     ) {
