@@ -92,6 +92,7 @@ export type ContextCompressionOutcome =
 /** Redacted observability record: it carries ids/counts, never message or attachment content. */
 export interface ContextBudgetTrace {
   attempt: CompressionAttempt;
+  budgetTokens?: number;
   decision: ContextBudgetDecision;
   effectiveWindowSource: string;
   effectiveWindowTokens: number;

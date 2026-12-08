@@ -212,6 +212,19 @@ const ChatInput = memo<ChatInputProps>(
       s.stopGenerating,
     ]);
     const updateInputMessage = useConversationStore((s) => s.updateInputMessage);
+    const handleMarkdownChange = useCallback(
+      (content: string) => {
+        if (!content.trim()) queuedDraft.current = undefined;
+        updateInputMessage(content);
+      },
+      [updateInputMessage],
+    );
+    useEffect(
+      () => () => {
+        if (queuedDraft.current?.draftKey === draftKey) queuedDraft.current = undefined;
+      },
+      [draftKey],
+    );
     const setEditor = useConversationStore((s) => s.setEditor);
     const setChatInputOverlayHeight = useConversationStore((s) => s.setChatInputOverlayHeight);
 
@@ -475,7 +488,7 @@ const ChatInput = memo<ChatInputProps>(
             onEditorReady?.(instance);
           }
         }}
-        onMarkdownContentChange={updateInputMessage}
+        onMarkdownContentChange={handleMarkdownChange}
         onSend={handleSend}
       >
         {children ?? defaultContent}

@@ -154,10 +154,10 @@ const QueueTray = memo<QueueTrayProps>(({ onEdit }) => {
         message.warning(t('attachments.block.image-count'));
         return;
       }
-      onEdit(msg);
-      removeQueuedMessage(contextKey, msg.id, { preserveAttachments: true });
       if (msg.editorData) editor.setJSONState(msg.editorData);
       else editor.setDocument('markdown', msg.content);
+      onEdit(msg);
+      removeQueuedMessage(contextKey, msg.id, { preserveAttachments: true });
       editor.focus();
     },
     [contextKey, restoreChatUploadFiles, editor, onEdit, removeQueuedMessage, t],

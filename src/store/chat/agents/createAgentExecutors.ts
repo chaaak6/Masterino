@@ -280,11 +280,49 @@ export const createAgentExecutors = (context: {
     return null;
   };
 
-  const readSubAgentMessages = (run: UIChatMessage[], taskIds: string[]) => {
+  const createTaskMessage = async (value: CreateMessageParams, operationId: string) => {
+    const created = await context.get().optimisticCreateMessage(value, { operationId });
+    if (!created) return;
+    const time = value.createdAt ?? Date.now();
+    return (
+      created.messages?.find(({ id }) => id === created.id) ?? {
+        agentId: value.agentId,
+        content: value.content,
+        createdAt: time,
+        id: created.id,
+        metadata: value.metadata,
+        parentId: value.parentId,
+        role: 'task' as const,
+        topicId: value.topicId,
+        updatedAt: time,
+      }
+    );
+  };
+
+  const writeTaskMessage = async (message: UIChatMessage, content: string, operationId: string) => {
+    await context
+      .get()
+      .optimisticUpdateMessageContent(message.id, content, undefined, { operationId });
+    return { ...message, content };
+  };
+
+  const readSubAgentMessages = (run: UIChatMessage[], tasks: UIChatMessage[]) => {
     const latest = context.get().dbMessagesMap[context.messageKey] ?? [];
-    if (!context.preserveRunBranch && !missingConfirmedToolResult(run, latest)) return latest;
-    const tasks = new Set(taskIds);
-    return latest.filter(({ id }) => tasks.has(id)).reduce(upsertRunMessage, run);
+    const byId = new Map(latest.map((message) => [message.id, message]));
+    const history =
+      context.preserveRunBranch || missingConfirmedToolResult(run, latest) || latest.length === 0
+        ? run
+        : latest;
+    // Status polling supplies the result even when the renderer page lacks its task row.
+    return tasks.reduce((messages, task) => {
+      const cached = byId.get(task.id);
+      return upsertRunMessage(messages, {
+        ...task,
+        ...cached,
+        content: task.content || cached?.content || '',
+        taskDetail: task.taskDetail ?? cached?.taskDetail,
+      });
+    }, history);
   };
 
   const executors: Partial<Record<AgentInstruction['type'], InstructionExecutor>> = {
@@ -1754,7 +1792,7 @@ export const createAgentExecutors = (context: {
         // 1. Create task message as placeholder
         // IMPORTANT: Use operation context's agentId (current agent) for message creation
         // This ensures the task message appears in the current conversation
-        const taskMessageResult = await context.get().optimisticCreateMessage(
+        const createdTask = await createTaskMessage(
           {
             agentId, // Use current agent's ID (not targetAgentId)
             content: '',
@@ -1768,10 +1806,10 @@ export const createAgentExecutors = (context: {
             role: 'task',
             topicId,
           },
-          { operationId: state.operationId },
+          state.operationId,
         );
 
-        if (!taskMessageResult) {
+        if (!createdTask) {
           log('[%s] Failed to create task message', taskLogId);
           return {
             events,
@@ -1797,7 +1835,11 @@ export const createAgentExecutors = (context: {
           };
         }
 
-        const taskMessageId = taskMessageResult.id;
+        let taskMessage = createdTask;
+        const taskMessageId = taskMessage.id;
+        const updateTaskContent = async (content: string) => {
+          taskMessage = await writeTaskMessage(taskMessage, content, state.operationId);
+        };
         log('[%s] Created task message: %s', taskLogId, taskMessageId);
 
         // 2. Create and execute task on server
@@ -1814,17 +1856,11 @@ export const createAgentExecutors = (context: {
 
         if (!createResult.success) {
           log('[%s] Failed to create task: %s', taskLogId, createResult.error);
-          await context
-            .get()
-            .optimisticUpdateMessageContent(
-              taskMessageId,
-              `Task creation failed: ${createResult.error}`,
-              undefined,
-              { operationId: state.operationId },
-            );
+          await updateTaskContent(`Task creation failed: ${createResult.error}`);
+          const updatedMessages = readSubAgentMessages(state.messages, [taskMessage]);
           return {
             events,
-            newState: state,
+            newState: { ...state, messages: updatedMessages },
             nextContext: {
               payload: {
                 parentMessageId,
@@ -1837,7 +1873,7 @@ export const createAgentExecutors = (context: {
               } as SubAgentResultPayload,
               phase: 'sub_agent_result',
               session: {
-                messageCount: state.messages.length,
+                messageCount: updatedMessages.length,
                 sessionId: state.operationId,
                 status: 'running',
                 stepCount: state.stepCount + 1,
@@ -1868,16 +1904,9 @@ export const createAgentExecutors = (context: {
             }
 
             // Update task message to cancelled state
-            await context
-              .get()
-              .optimisticUpdateMessageContent(
-                taskMessageId,
-                'Task was cancelled by user.',
-                undefined,
-                { operationId: state.operationId },
-              );
+            await updateTaskContent('Task was cancelled by user.');
 
-            const updatedMessages = readSubAgentMessages(state.messages, [taskMessageId]);
+            const updatedMessages = readSubAgentMessages(state.messages, [taskMessage]);
             return {
               events,
               newState: { ...state, messages: updatedMessages },
@@ -1908,6 +1937,7 @@ export const createAgentExecutors = (context: {
 
           // Update taskDetail in message if available
           if (status.taskDetail) {
+            taskMessage = { ...taskMessage, taskDetail: status.taskDetail };
             context.get().internal_dispatchMessage(
               {
                 id: taskMessageId,
@@ -1922,13 +1952,9 @@ export const createAgentExecutors = (context: {
           if (status.status === 'completed') {
             log('[%s] Task completed successfully', taskLogId);
             if (status.result) {
-              await context
-                .get()
-                .optimisticUpdateMessageContent(taskMessageId, status.result, undefined, {
-                  operationId: state.operationId,
-                });
+              await updateTaskContent(status.result);
             }
-            const updatedMessages = readSubAgentMessages(state.messages, [taskMessageId]);
+            const updatedMessages = readSubAgentMessages(state.messages, [taskMessage]);
             return {
               events,
               newState: { ...state, messages: updatedMessages },
@@ -1957,15 +1983,8 @@ export const createAgentExecutors = (context: {
             // Extract error message (error is always a string in TaskStatusResult)
             const errorMessage = status.error || 'Unknown error';
             log('[%s] Task failed: %s', taskLogId, errorMessage);
-            await context
-              .get()
-              .optimisticUpdateMessageContent(
-                taskMessageId,
-                `Task failed: ${errorMessage}`,
-                undefined,
-                { operationId: state.operationId },
-              );
-            const updatedMessages = readSubAgentMessages(state.messages, [taskMessageId]);
+            await updateTaskContent(`Task failed: ${errorMessage}`);
+            const updatedMessages = readSubAgentMessages(state.messages, [taskMessage]);
             return {
               events,
               newState: { ...state, messages: updatedMessages },
@@ -1994,12 +2013,8 @@ export const createAgentExecutors = (context: {
             log('[%s] Task was cancelled', taskLogId);
             // Note: Don't fail the operation here - it was cancelled intentionally
             // The cancel handler already updated the message
-            await context
-              .get()
-              .optimisticUpdateMessageContent(taskMessageId, 'Task was cancelled', undefined, {
-                operationId: state.operationId,
-              });
-            const updatedMessages = readSubAgentMessages(state.messages, [taskMessageId]);
+            await updateTaskContent('Task was cancelled');
+            const updatedMessages = readSubAgentMessages(state.messages, [taskMessage]);
             return {
               events,
               newState: { ...state, messages: updatedMessages },
@@ -2039,16 +2054,9 @@ export const createAgentExecutors = (context: {
           log('[%s] Failed to interrupt timed out task: %O', taskLogId, err);
         }
 
-        await context
-          .get()
-          .optimisticUpdateMessageContent(
-            taskMessageId,
-            `Task timeout after ${maxWait}ms`,
-            undefined,
-            { operationId: state.operationId },
-          );
+        await updateTaskContent(`Task timeout after ${maxWait}ms`);
 
-        const updatedMessages = readSubAgentMessages(state.messages, [taskMessageId]);
+        const updatedMessages = readSubAgentMessages(state.messages, [taskMessage]);
         return {
           events,
           newState: { ...state, messages: updatedMessages },
@@ -2147,7 +2155,8 @@ export const createAgentExecutors = (context: {
         };
       }
 
-      // Execute all tasks in parallel
+      // Keep the task rows in dispatch order, regardless of when each finishes.
+      const taskMessages: UIChatMessage[] = [];
       const results = await pMap(
         tasks,
         async (task, taskIndex) => {
@@ -2156,7 +2165,7 @@ export const createAgentExecutors = (context: {
 
           try {
             // 1. Create task message as placeholder
-            const taskMessageResult = await context.get().optimisticCreateMessage(
+            const createdTask = await createTaskMessage(
               {
                 agentId,
                 content: '',
@@ -2166,10 +2175,10 @@ export const createAgentExecutors = (context: {
                 role: 'task',
                 topicId,
               },
-              { operationId: state.operationId },
+              state.operationId,
             );
 
-            if (!taskMessageResult) {
+            if (!createdTask) {
               log('[%s] Failed to create task message', taskLogId);
               return {
                 error: 'Failed to create task message',
@@ -2179,7 +2188,15 @@ export const createAgentExecutors = (context: {
               };
             }
 
-            const taskMessageId = taskMessageResult.id;
+            taskMessages[taskIndex] = createdTask;
+            const taskMessageId = createdTask.id;
+            const updateTaskContent = async (content: string) => {
+              taskMessages[taskIndex] = await writeTaskMessage(
+                taskMessages[taskIndex],
+                content,
+                state.operationId,
+              );
+            };
             log('[%s] Created task message: %s', taskLogId, taskMessageId);
 
             // 2. Create and execute task on server
@@ -2195,14 +2212,7 @@ export const createAgentExecutors = (context: {
             if (!createResult.success) {
               log('[%s] Failed to create task: %s', taskLogId, createResult.error);
               // Update task message with error
-              await context
-                .get()
-                .optimisticUpdateMessageContent(
-                  taskMessageId,
-                  `Task creation failed: ${createResult.error}`,
-                  undefined,
-                  { operationId: state.operationId },
-                );
+              await updateTaskContent(`Task creation failed: ${createResult.error}`);
               return {
                 error: createResult.error,
                 success: false,
@@ -2233,14 +2243,7 @@ export const createAgentExecutors = (context: {
                 }
 
                 // Update task message to cancelled state
-                await context
-                  .get()
-                  .optimisticUpdateMessageContent(
-                    taskMessageId,
-                    'Task was cancelled by user.',
-                    undefined,
-                    { operationId: state.operationId },
-                  );
+                await updateTaskContent('Task was cancelled by user.');
 
                 return {
                   error: 'Operation cancelled',
@@ -2256,6 +2259,10 @@ export const createAgentExecutors = (context: {
 
               // Update taskDetail in message if available
               if (status.taskDetail) {
+                taskMessages[taskIndex] = {
+                  ...taskMessages[taskIndex],
+                  taskDetail: status.taskDetail,
+                };
                 context.get().internal_dispatchMessage(
                   {
                     id: taskMessageId,
@@ -2271,11 +2278,7 @@ export const createAgentExecutors = (context: {
                 log('[%s] Task completed successfully', taskLogId);
                 // 5. Update task message with result
                 if (status.result) {
-                  await context
-                    .get()
-                    .optimisticUpdateMessageContent(taskMessageId, status.result, undefined, {
-                      operationId: state.operationId,
-                    });
+                  await updateTaskContent(status.result);
                 }
                 return {
                   result: status.result,
@@ -2289,14 +2292,7 @@ export const createAgentExecutors = (context: {
                 const errorMessage = status.error || 'Unknown error';
                 log('[%s] Task failed: %s', taskLogId, errorMessage);
                 // Update task message with error
-                await context
-                  .get()
-                  .optimisticUpdateMessageContent(
-                    taskMessageId,
-                    `Task failed: ${errorMessage}`,
-                    undefined,
-                    { operationId: state.operationId },
-                  );
+                await updateTaskContent(`Task failed: ${errorMessage}`);
                 return {
                   error: status.error,
                   success: false,
@@ -2309,11 +2305,7 @@ export const createAgentExecutors = (context: {
                 log('[%s] Task was cancelled', taskLogId);
                 // Note: Don't fail the operation here - it was cancelled intentionally
                 // The cancel handler already updated the message
-                await context
-                  .get()
-                  .optimisticUpdateMessageContent(taskMessageId, 'Task was cancelled', undefined, {
-                    operationId: state.operationId,
-                  });
+                await updateTaskContent('Task was cancelled');
                 return {
                   error: 'Task was cancelled',
                   success: false,
@@ -2338,14 +2330,7 @@ export const createAgentExecutors = (context: {
             }
 
             // Update task message with timeout error
-            await context
-              .get()
-              .optimisticUpdateMessageContent(
-                taskMessageId,
-                `Task timeout after ${maxWait}ms`,
-                undefined,
-                { operationId: state.operationId },
-              );
+            await updateTaskContent(`Task timeout after ${maxWait}ms`);
 
             return {
               error: `Task timeout after ${maxWait}ms`,
@@ -2368,11 +2353,7 @@ export const createAgentExecutors = (context: {
 
       log('[%s][exec_sub_agents] All tasks completed, results: %O', sessionLogId, results);
 
-      // Get latest messages from store
-      const updatedMessages = readSubAgentMessages(
-        state.messages,
-        results.map(({ taskMessageId }) => taskMessageId),
-      );
+      const updatedMessages = readSubAgentMessages(state.messages, taskMessages);
       const newState = { ...state, messages: updatedMessages };
 
       // Return sub_agents_batch_result phase

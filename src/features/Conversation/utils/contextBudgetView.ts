@@ -24,6 +24,7 @@ export type ContextBudgetFailDecision = Extract<ContextBudgetDecision, { kind: '
 /** Redacted diagnostics accepted by the UI: identifiers and counts only, never content. */
 export interface ContextBudgetDiagnosticsInput {
   attempt?: CompressionAttempt;
+  budgetTokens?: number;
   effectiveWindowSource?: string;
   effectiveWindowTokens?: number;
   estimatedPromptTokens?: number;
@@ -252,6 +253,7 @@ const sanitizeDiagnostics = (value: unknown): ContextBudgetDiagnosticsInput | un
 
   const diagnostics: ContextBudgetDiagnosticsInput = {
     attempt: sanitizeAttempt(value.attempt),
+    budgetTokens: sanitizeCount(value.budgetTokens),
     effectiveWindowSource: sanitizeIdentifier(value.effectiveWindowSource),
     effectiveWindowTokens: sanitizeCount(value.effectiveWindowTokens),
     estimatedPromptTokens: sanitizeCount(value.estimatedPromptTokens),
@@ -454,13 +456,13 @@ export const buildContextBudgetErrorViewModel = (
   const configurationSources = decision.offending.filter(
     ({ source }) => source === 'system' || source === 'tools',
   );
-  // Offending items are capped by the runtime. Their sum is a lower bound, so
-  // attribute the failure to configuration only when it alone fills the known window.
+  const budgetTokens = payload.trace?.budgetTokens || diagnostics.windowTokens;
+  // Offending items are capped. Treat their sum as a lower bound for the input budget.
   const configurationTooLarge =
     decision.code === 'TAIL_TOO_LARGE' &&
-    !!diagnostics.windowTokens &&
+    !!budgetTokens &&
     configurationSources.reduce((total, { estimatedTokens }) => total + estimatedTokens, 0) >=
-      diagnostics.windowTokens;
+      budgetTokens;
   const [dominantSource] = configurationTooLarge
     ? getDominantSources({ ...decision, offending: configurationSources })
     : diagnostics.dominantSources;
@@ -472,8 +474,7 @@ export const buildContextBudgetErrorViewModel = (
   const available = options.availableActions ? new Set(options.availableActions) : undefined;
   const disabledActions = new Set(options.disabledActions ?? []);
 
-  const actions = getActionMatrix(decision, largestSource?.source)
-    .filter(({ id }) => !configurationTooLarge || id === 'switch_model')
+  const supportedActions = getActionMatrix(decision, largestSource?.source)
     // A purposely disabled action stays visible so the user learns it will not help.
     .filter((action) => action.disabled || !available || available.has(action.id))
     .map<ContextBudgetErrorActionView>((action) => ({
@@ -484,6 +485,10 @@ export const buildContextBudgetErrorViewModel = (
       primary: false,
     }));
 
+  const switchModel = supportedActions.find(
+    ({ disabled, id }) => id === 'switch_model' && !disabled,
+  );
+  const actions = configurationTooLarge && switchModel ? [switchModel] : supportedActions;
   const primary = actions.find((action) => !action.disabled);
   if (primary) primary.primary = true;
 
@@ -495,7 +500,9 @@ export const buildContextBudgetErrorViewModel = (
     descKey: `contextBudget.desc.${copyKey}`,
     diagnostics,
     hintKeys: configurationTooLarge
-      ? [HINT_KEYS.switchModel]
+      ? switchModel
+        ? [HINT_KEYS.switchModel]
+        : []
       : getHintKeys(decision.code, largestSource?.source),
     largestSource,
     noteKey: NOTE_KEYS[decision.code],

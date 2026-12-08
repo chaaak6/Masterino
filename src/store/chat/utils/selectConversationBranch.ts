@@ -59,6 +59,8 @@ export const selectConversationBranch = (
       segments.push([group]);
     } else {
       if (last.children) {
+        // The display group borrows the first assistant row's ID. A persisted
+        // parentId names that row, including when the group's ID matches it.
         const childIndex = last.children.findIndex(
           (child) =>
             child.id === parentId || child.tools?.some((tool) => tool.result_msg_id === parentId),

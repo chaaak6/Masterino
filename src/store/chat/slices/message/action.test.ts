@@ -737,6 +737,50 @@ describe('chatMessage actions', () => {
       expect(rows.find(({ id }) => id === assistant.id)?.content).toBe('Saved reply');
     });
 
+    it.each([false, true])(
+      'projects acknowledged fields when the mutation page omits the reply (refresh: %s)',
+      async (refresh) => {
+        const { result } = renderHook(() => useChatStore());
+        const context = { agentId: 'session-id', topicId: 'topic-id' };
+        const original = {
+          content: 'earlier message',
+          createdAt: 1,
+          id: 'old',
+          role: 'user' as const,
+          updatedAt: 1,
+        };
+        const assistant = {
+          content: '',
+          createdAt: 2,
+          id: 'later-assistant',
+          parentId: original.id,
+          reasoning: { content: 'earlier', signature: 'old-signature' },
+          role: 'assistant' as const,
+          updatedAt: 2,
+        };
+        const response = Promise.withResolvers<{
+          messages: (typeof original)[];
+          success: boolean;
+        }>();
+        vi.spyOn(messageService, 'updateMessage').mockReturnValue(response.promise);
+        await act(async () => {
+          result.current.replaceMessages([original, assistant], { context });
+          const write = result.current.optimisticUpdateMessageContent(assistant.id, 'Saved reply', {
+            reasoning: { content: 'final' },
+          });
+          if (refresh) result.current.replaceMessages([original], { context });
+          response.resolve({ messages: [original], success: true });
+          await write;
+        });
+
+        const row = Object.values(result.current.dbMessagesMap)
+          .flat()
+          .find(({ id }) => id === assistant.id);
+        expect(row?.content).toBe('Saved reply');
+        expect(row?.reasoning).toEqual({ content: 'final' });
+      },
+    );
+
     it('should replace messages after updating content', async () => {
       const { result } = renderHook(() => useChatStore());
       const messageId = 'message-id';

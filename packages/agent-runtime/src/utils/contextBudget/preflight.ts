@@ -185,6 +185,7 @@ export const evaluateContextBudget = (
     tailTokens: tailAccounting.adjustedTotal,
     trace: {
       attempt: compressionAttempt,
+      budgetTokens,
       decision,
       effectiveWindowSource: window.source,
       effectiveWindowTokens: window.windowTokens,

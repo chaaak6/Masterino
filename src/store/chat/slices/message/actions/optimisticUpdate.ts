@@ -22,6 +22,7 @@ import { messageService } from '@/services/message';
 import { type ChatStore } from '@/store/chat/store';
 import { messageMapKey } from '@/store/chat/utils/messageMapKey';
 import { type StoreSetter } from '@/store/types';
+import { merge } from '@/utils/merge';
 
 import { dbMessageSelectors } from '../selectors';
 
@@ -161,6 +162,9 @@ export class MessageOptimisticUpdateActionImpl {
     context?: OptimisticUpdateContext,
   ): Promise<void> => {
     const { internal_dispatchMessage, refreshMessages, replaceMessages } = this.#get();
+    const ctx = this.#get().internal_getConversationContext(context);
+    const key = messageMapKey(ctx);
+    const beforeWrite = this.#get().dbMessagesMap[key]?.find((row) => row.id === id);
 
     // Due to the async update method and refresh need about 100ms
     // we need to update the message content at the frontend to avoid the update flick
@@ -185,34 +189,39 @@ export class MessageOptimisticUpdateActionImpl {
       );
     }
 
-    const ctx = this.#get().internal_getConversationContext(context);
+    const patch = {
+      content,
+      imageList: extra?.imageList,
+      metadata: extra?.metadata,
+      model: extra?.model,
+      provider: extra?.provider,
+      reasoning: extra?.reasoning,
+      search: extra?.search,
+      tools: extra?.tools,
+    };
+    const result = await messageService.updateMessage(id, patch, ctx);
 
-    const result = await messageService.updateMessage(
-      id,
-      {
-        content,
-        imageList: extra?.imageList,
-        metadata: extra?.metadata,
-        model: extra?.model,
-        provider: extra?.provider,
-        reasoning: extra?.reasoning,
-        search: extra?.search,
-        tools: extra?.tools,
-      },
-      ctx,
-    );
-
-    if (result && result.success && result.messages) {
-      const local = this.#get().dbMessagesMap[messageMapKey(ctx)] ?? [];
-      if (
-        !result.messages.some((message) => message.id === id) &&
-        local.some((row) => row.id === id)
-      ) {
-        // The write was acknowledged. Its first-page response cannot replace a later page.
-        internal_dispatchMessage(
-          { id, type: 'updateMessage', value: { ...extra, content } },
-          context,
-        );
+    if (result?.success && result.messages) {
+      const local = this.#get().dbMessagesMap[key] ?? [];
+      const index = local.findIndex((message) => message.id === id);
+      const row = local[index] ?? beforeWrite;
+      if (row && !result.messages.some((message) => message.id === id)) {
+        // Acknowledged writes may be outside the returned page. Apply the same
+        // replacement fields as persistence and merge only the metadata patch.
+        const updated = {
+          ...row,
+          ...Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)),
+          ...(patch.metadata && { metadata: merge(row.metadata ?? {}, patch.metadata) }),
+          updatedAt: Date.now(),
+        };
+        const messages = [...local];
+        if (index < 0) {
+          messages.push(updated);
+          messages.sort(
+            (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+          );
+        } else messages[index] = updated;
+        replaceMessages(messages, { action: 'optimisticUpdateMessageContent', context: ctx });
         return;
       }
       replaceMessages(result.messages, { action: 'optimisticUpdateMessageContent', context: ctx });

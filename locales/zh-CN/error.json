@@ -8,7 +8,7 @@
   "contextBudget.action.truncateToolResults": "截断工具结果",
   "contextBudget.actionFailed": "该恢复操作没有完成，其中的部分修改可能已经生效。请查看对话内容，然后重试或选择其他方式。",
   "contextBudget.actionsLabel": "恢复操作",
-  "contextBudget.desc.CONFIGURATION_TOO_LARGE": "助理的系统提示词和工具定义已超出当前模型的上下文窗口。请切换到上下文窗口更大的模型后继续。",
+  "contextBudget.desc.CONFIGURATION_TOO_LARGE": "助理的系统提示词和工具定义已超出当前模型上下文窗口的可用输入空间。",
   "contextBudget.desc.NO_CANDIDATES": "对话仍超出上下文窗口，且没有可供摘要的历史消息。你的消息未被改动。",
   "contextBudget.desc.RETRY_EXHAUSTED": "上下文已压缩一次，但模型仍拒绝了请求。不会再继续自动重试。",
   "contextBudget.desc.SUMMARY_FAILED": "摘要生成失败。原始消息没有被替换，仍完整保留。",

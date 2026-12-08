@@ -17,7 +17,7 @@ export default {
     'That recovery action did not finish. Some of its changes may already be applied — check the conversation, then retry or pick another option.',
   'contextBudget.actionsLabel': 'Recovery actions',
   'contextBudget.desc.CONFIGURATION_TOO_LARGE':
-    'The system instructions and tool definitions exceed this model’s context window. Switch to a model with a larger context window to continue.',
+    'The system instructions and tool definitions exceed the input space available in this model’s context window.',
   'contextBudget.desc.NO_CANDIDATES':
     'The conversation still exceeds the context window, and there is no earlier history that can be summarized. Your messages are unchanged.',
   'contextBudget.desc.RETRY_EXHAUSTED':
