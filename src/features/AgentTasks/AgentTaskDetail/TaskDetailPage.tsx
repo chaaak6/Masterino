@@ -1,4 +1,4 @@
-import { Button, Flexbox } from '@lobehub/ui';
+import { Button, Flexbox, Text } from '@lobehub/ui';
 import { memo, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
@@ -39,6 +39,10 @@ const TaskDetailPage = memo<TaskDetailPageProps>(({ taskId, showTaskAgentPanelTo
   const setActiveTaskId = useTaskStore((s) => s.setActiveTaskId);
   const useFetchTaskDetail = useTaskStore((s) => s.useFetchTaskDetail);
   const saveStatus = useTaskStore(taskDetailSelectors.taskSaveStatus);
+  const hasRunError = useTaskStore((s) => {
+    const task = s.taskDetailMap[taskId];
+    return task?.status === 'paused' && Boolean(task.error);
+  });
   const hasTaskDetail = useTaskStore((s) => !!s.taskDetailMap[taskId]);
   const [showTaskAgentPanel, toggleTaskAgentPanel] = useGlobalStore((s) => [
     systemStatusSelectors.showTaskAgentPanel(s),
@@ -122,6 +126,11 @@ const TaskDetailPage = memo<TaskDetailPageProps>(({ taskId, showTaskAgentPanelTo
                       <TaskModelConfig />
                     </Flexbox>
                     <TaskDetailRunPauseAction />
+                    {hasRunError && (
+                      <Text role={'status'} type={'warning'}>
+                        {t('taskDetail.runPausedWithError')}
+                      </Text>
+                    )}
                   </Flexbox>
                   <TaskProperties />
                 </Flexbox>

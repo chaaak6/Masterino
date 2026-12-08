@@ -22,6 +22,18 @@ import { buildTaskPrompt } from './buildTaskPrompt';
 const log = debug('task-runner');
 const RUN_START_RENEWAL_INTERVAL_MS = 60_000;
 
+class RunningTaskTopicError extends TRPCError {
+  constructor(message: string) {
+    super({ code: 'CONFLICT', message });
+  }
+}
+
+class TaskRunStartBusyError extends TRPCError {
+  constructor() {
+    super({ code: 'CONFLICT', message: 'Task is already starting a run.' });
+  }
+}
+
 export interface RunTaskParams {
   continueTopicId?: string;
   extraPrompt?: string;
@@ -72,22 +84,24 @@ export class TaskRunnerService {
 
     const taskId = resolved.id;
     const leaseId = randomUUID();
-    const task = await this.taskModel.claimRunStart(taskId, leaseId);
-    if (!task) {
-      throw new TRPCError({ code: 'CONFLICT', message: 'Task is already starting a run.' });
-    }
-
-    // Keep the lease through startup, including remote runtime calls and registering
-    // the topic. Once a topic is registered its running status takes over.
-    const renewalTimer = setInterval(() => {
-      void this.taskModel
-        .renewRunStart(taskId, leaseId)
-        .catch((error) => log('runTask: failed to renew start lease for %s: %O', taskId, error));
-    }, RUN_START_RENEWAL_INTERVAL_MS).unref();
-
+    let renewalTimer: ReturnType<typeof setInterval> | undefined;
+    let mayOwnLease = true;
     let weSetRunning = false;
 
     try {
+      const task = await this.taskModel.claimRunStart(taskId, leaseId);
+      if (!task) {
+        mayOwnLease = false;
+        throw new TaskRunStartBusyError();
+      }
+
+      // Extend the lease until the registered topic can prevent duplicate starts.
+      renewalTimer = setInterval(() => {
+        void this.taskModel
+          .renewRunStart(taskId, leaseId)
+          .catch((error) => log('runTask: failed to renew start lease for %s: %O', taskId, error));
+      }, RUN_START_RENEWAL_INTERVAL_MS).unref();
+
       if (!task.assigneeAgentId) {
         const inboxAgent = await this.agentModel.getBuiltinAgent(INBOX_SESSION_ID);
         if (!inboxAgent) {
@@ -105,18 +119,14 @@ export class TaskRunnerService {
       if (continueTopicId) {
         const target = existingTopics.find((t) => t.topicId === continueTopicId);
         if (target?.status === 'running') {
-          throw new TRPCError({
-            code: 'CONFLICT',
-            message: `Topic ${continueTopicId} is already running.`,
-          });
+          throw new RunningTaskTopicError(`Topic ${continueTopicId} is already running.`);
         }
       } else {
         const runningTopic = existingTopics.find((t) => t.status === 'running');
         if (runningTopic) {
-          throw new TRPCError({
-            code: 'CONFLICT',
-            message: `Task already has a running topic (${runningTopic.topicId}). Cancel it first or use --continue.`,
-          });
+          throw new RunningTaskTopicError(
+            `Task already has a running topic (${runningTopic.topicId}). Cancel it first or use --continue.`,
+          );
         }
       }
 
@@ -194,7 +204,7 @@ export class TaskRunnerService {
       }
 
       if (!(await this.taskModel.renewRunStart(taskId, leaseId))) {
-        throw new TRPCError({ code: 'CONFLICT', message: 'Task run startup lease expired.' });
+        throw new TRPCError({ code: 'CONFLICT', message: 'Task run startup lease was lost.' });
       }
 
       log('runTask: %s (continue=%s)', taskIdentifier, continueTopicId);
@@ -247,7 +257,7 @@ export class TaskRunnerService {
               log('runTask: failed to interrupt operation after losing %s: %O', taskId, error),
             );
         }
-        throw new TRPCError({ code: 'CONFLICT', message: 'Task run startup lease expired.' });
+        throw new TRPCError({ code: 'CONFLICT', message: 'Task run startup lease was lost.' });
       }
 
       if (result.topicId) {
@@ -288,9 +298,14 @@ export class TaskRunnerService {
       throw error;
     } finally {
       clearInterval(renewalTimer);
-      await this.taskModel
-        .releaseRunStart(taskId, leaseId)
-        .catch((error) => log('runTask: failed to release start lease for %s: %O', taskId, error));
+      // A claim may have committed before its response was lost.
+      if (mayOwnLease) {
+        await this.taskModel
+          .releaseRunStart(taskId, leaseId)
+          .catch((error) =>
+            log('runTask: failed to release start lease for %s: %O', taskId, error),
+          );
+      }
     }
   }
 
@@ -332,12 +347,17 @@ export class TaskRunnerService {
         await this.runTask({ taskId: task.id });
         result.started.push(task.identifier);
       } catch (error) {
-        if (error instanceof TRPCError && error.code === 'CONFLICT') continue;
-        const message = error instanceof Error ? error.message : 'Failed to start task';
+        if (error instanceof RunningTaskTopicError) continue;
+        const message =
+          error instanceof TaskRunStartBusyError
+            ? 'The task could not start automatically because another start was pending. Retry shortly.'
+            : error instanceof Error
+              ? error.message
+              : 'Failed to start task';
         log('cascadeOnCompletion: runTask failed for %s: %s', task.identifier, message);
         // Best-effort: mark as paused so the user can see why it didn't run.
         try {
-          await this.taskModel.updateStatus(task.id, 'paused', { error: message });
+          await this.taskModel.pauseUnstartedTask(task.id, message);
         } catch {
           /* ignore — surfaced via failed list */
         }

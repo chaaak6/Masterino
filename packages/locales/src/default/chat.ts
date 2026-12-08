@@ -890,6 +890,7 @@ export default {
   'taskDetail.pauseTask': 'Pause task',
   'taskDetail.rerunTask': 'Re-run task',
   'taskDetail.runNow': 'Run now',
+  'taskDetail.runPausedWithError': 'The task paused after an error. Try running it again.',
   'taskDetail.runTask': 'Run',
   'taskDetail.stopTask': 'Stop task',
   'taskDetail.navigation': 'Navigation',

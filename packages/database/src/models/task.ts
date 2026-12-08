@@ -10,13 +10,13 @@ import {
   and,
   desc,
   eq,
-  gt,
   gte,
   inArray,
   isNotNull,
   isNull,
   lte,
   ne,
+  notExists,
   notInArray,
   or,
   sql,
@@ -27,7 +27,7 @@ import { merge } from '@/utils/merge';
 
 import { documents } from '../schemas/file';
 import type { NewTaskComment, TaskCommentItem } from '../schemas/task';
-import { taskComments, taskDependencies, taskDocuments, tasks } from '../schemas/task';
+import { taskComments, taskDependencies, taskDocuments, taskTopics, tasks } from '../schemas/task';
 import type { LobeChatDatabase } from '../type';
 import { buildWorkspaceWhere } from '../utils/workspace';
 
@@ -451,17 +451,12 @@ export class TaskModel {
   }
 
   async renewRunStart(id: string, leaseId: string): Promise<boolean> {
+    // Expiry permits another caller to claim the row. The current owner can
+    // still renew if that claim has not happened; both updates serialize.
     const renewed = await this.db
       .update(tasks)
       .set({ runStartLeaseExpiresAt: RUN_START_LEASE_EXPIRATION })
-      .where(
-        and(
-          eq(tasks.id, id),
-          this.ownership(),
-          eq(tasks.runStartLeaseId, leaseId),
-          gt(tasks.runStartLeaseExpiresAt, sql`now()`),
-        ),
-      )
+      .where(and(eq(tasks.id, id), this.ownership(), eq(tasks.runStartLeaseId, leaseId)))
       .returning({ id: tasks.id });
     return renewed.length > 0;
   }
@@ -483,6 +478,25 @@ export class TaskModel {
           this.ownership(),
           eq(tasks.runStartLeaseId, leaseId),
           eq(tasks.status, 'running'),
+        ),
+      );
+  }
+
+  async pauseUnstartedTask(id: string, error: string): Promise<void> {
+    const activeTopics = this.db
+      .select({ id: taskTopics.id })
+      .from(taskTopics)
+      .where(and(eq(taskTopics.taskId, id), eq(taskTopics.status, 'running')));
+
+    await this.db
+      .update(tasks)
+      .set({ error, status: 'paused', updatedAt: new Date() })
+      .where(
+        and(
+          eq(tasks.id, id),
+          this.ownership(),
+          eq(tasks.status, 'backlog'),
+          notExists(activeTopics),
         ),
       );
   }

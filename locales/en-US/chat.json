@@ -763,6 +763,7 @@
   "taskDetail.runAll.skipped.ineligible": "{{count}} task(s) running or scheduled — skipped",
   "taskDetail.runAll.title": "Run subtasks in dependency order",
   "taskDetail.runNow": "Run now",
+  "taskDetail.runPausedWithError": "The task paused after an error. Try running it again.",
   "taskDetail.runTask": "Run",
   "taskDetail.saveModelConfig": "Save",
   "taskDetail.sendFollowUp": "Send follow up message",

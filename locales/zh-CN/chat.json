@@ -763,6 +763,7 @@
   "taskDetail.runAll.skipped.ineligible": "{{count}} 个任务正在运行或已排期 —— 已跳过",
   "taskDetail.runAll.title": "按依赖顺序运行子任务",
   "taskDetail.runNow": "立即运行",
+  "taskDetail.runPausedWithError": "任务因错误暂停，请稍后重新运行。",
   "taskDetail.runTask": "运行",
   "taskDetail.saveModelConfig": "保存",
   "taskDetail.sendFollowUp": "发送追加消息",

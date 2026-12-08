@@ -1,9 +1,11 @@
 // @vitest-environment node
 import { type LobeChatDatabase } from '@lobechat/database';
 import { getTestDB } from '@lobechat/database/test-utils';
+import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TaskModel } from '@/database/models/task';
+import { tasks } from '@/database/schemas';
 import { runHeartbeatTick } from '@/server/services/taskRunner/heartbeatTick';
 import { runScheduleTick } from '@/server/services/taskRunner/scheduleTick';
 
@@ -480,7 +482,7 @@ describe('Task Router Integration', () => {
       expect(topics[0]).toMatchObject({ operationId: 'op_resumed', status: 'running' });
     });
 
-    it('does not pause an already claimed task when its dependency completes', async () => {
+    it('surfaces a dependency start blocked by an abandoned lease and allows a retry', async () => {
       const prerequisite = await caller.create({ instruction: 'Complete the prerequisite' });
       const task = await caller.create({
         assigneeAgentId: testAgentId,
@@ -493,7 +495,99 @@ describe('Task Router Integration', () => {
       await caller.updateStatus({ id: prerequisite.data.id, status: 'completed' });
 
       expect(mockExecAgent).not.toHaveBeenCalled();
-      expect((await caller.find({ id: task.data.id })).data.status).toBe('backlog');
+      expect((await caller.find({ id: task.data.id })).data).toMatchObject({
+        error: expect.stringContaining('could not start automatically'),
+        status: 'paused',
+      });
+      await model.releaseRunStart(task.data.id, 'manual-start');
+      await expect(caller.run({ id: task.data.id })).resolves.toMatchObject({ success: true });
+      expect((await caller.find({ id: task.data.id })).data.error).toBeNull();
+    });
+
+    it('does not pause a task whose running topic is already registered', async () => {
+      const prerequisite = await caller.create({ instruction: 'Complete the prerequisite' });
+      const task = await caller.create({
+        assigneeAgentId: testAgentId,
+        instruction: 'Start early',
+      });
+      await caller.addDependency({ dependsOnId: prerequisite.data.id, taskId: task.data.id });
+      await caller.run({ id: task.data.id });
+      // Models can transition to backlog independently of their existing topic.
+      await new TaskModel(serverDB, userId).updateStatus(task.data.id, 'backlog');
+
+      await caller.updateStatus({ id: prerequisite.data.id, status: 'completed' });
+
+      expect(mockExecAgent).toHaveBeenCalledTimes(1);
+      expect((await caller.find({ id: task.data.id })).data).toMatchObject({
+        error: null,
+        status: 'backlog',
+      });
+    });
+
+    it('keeps the completed launch when only its own lease has expired', async () => {
+      const task = await caller.create({ assigneeAgentId: testAgentId, instruction: 'Slow start' });
+      const launch = holdNextLaunch();
+      const running = caller.run({ id: task.data.id });
+
+      try {
+        await Promise.race([launch.started, running]);
+        await serverDB
+          .update(tasks)
+          .set({ runStartLeaseExpiresAt: new Date(0) })
+          .where(eq(tasks.id, task.data.id));
+      } finally {
+        launch.release();
+      }
+
+      await expect(running).resolves.toMatchObject({ success: true });
+      expect(mockInterruptTask).not.toHaveBeenCalled();
+      expect((await caller.getTopics({ id: task.data.id })).data).toHaveLength(1);
+    });
+
+    it('interrupts the previous launch when another owner has claimed the expired lease', async () => {
+      const task = await caller.create({ assigneeAgentId: testAgentId, instruction: 'Slow start' });
+      const model = new TaskModel(serverDB, userId);
+      const launch = holdNextLaunch();
+      const running = caller.run({ id: task.data.id });
+
+      try {
+        await Promise.race([launch.started, running]);
+        await serverDB
+          .update(tasks)
+          .set({ runStartLeaseExpiresAt: new Date(0) })
+          .where(eq(tasks.id, task.data.id));
+        expect(await model.claimRunStart(task.data.id, 'replacement-lease')).not.toBeNull();
+      } finally {
+        launch.release();
+      }
+
+      await expect(running).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(mockInterruptTask).toHaveBeenCalledOnce();
+      expect((await model.findById(task.data.id))?.status).toBe('running');
+      expect(await model.renewRunStart(task.data.id, 'replacement-lease')).toBe(true);
+    });
+
+    it('releases a lease when the database commits the claim but the caller loses its response', async () => {
+      const task = await caller.create({
+        assigneeAgentId: testAgentId,
+        instruction: 'Retry a lost claim',
+      });
+      const claim = TaskModel.prototype.claimRunStart;
+      vi.spyOn(TaskModel.prototype, 'claimRunStart').mockImplementationOnce(async function (
+        this: TaskModel,
+        id,
+        leaseId,
+      ) {
+        await claim.call(this, id, leaseId);
+        throw new Error('Claim response lost');
+      });
+
+      await expect(caller.run({ id: task.data.id })).rejects.toMatchObject({
+        code: 'INTERNAL_SERVER_ERROR',
+      });
+      expect(mockExecAgent).not.toHaveBeenCalled();
+      await expect(caller.run({ id: task.data.id })).resolves.toMatchObject({ success: true });
+      expect(mockExecAgent).toHaveBeenCalledOnce();
     });
 
     it('should reject run when a topic is already running', async () => {
