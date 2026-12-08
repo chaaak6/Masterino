@@ -73,7 +73,7 @@ describe('Task Router Integration', () => {
     testAgentId = await createTestAgent(serverDB, userId, 'agt_test');
     testTopicId = await createTestTopic(serverDB, userId, 'tpc_test');
     // Update mock to return the real topic ID
-    mockExecAgent.mockResolvedValue({
+    mockExecAgent.mockReset().mockResolvedValue({
       operationId: 'op_test',
       success: true,
       topicId: testTopicId,
@@ -522,6 +522,92 @@ describe('Task Router Integration', () => {
         error: null,
         status: 'backlog',
       });
+    });
+
+    it('retries a dependency startup abandoned in running and surfaces a second failure', async () => {
+      const prerequisite = await caller.create({ instruction: 'Complete the prerequisite' });
+      const task = await caller.create({
+        assigneeAgentId: testAgentId,
+        instruction: 'Recover an abandoned dependent',
+      });
+      await caller.addDependency({ dependsOnId: prerequisite.data.id, taskId: task.data.id });
+      await serverDB
+        .update(tasks)
+        .set({
+          runStartLeaseExpiresAt: new Date(0),
+          runStartLeaseId: 'abandoned-running',
+          status: 'running',
+        })
+        .where(eq(tasks.id, task.data.id));
+      mockExecAgent.mockRejectedValueOnce(new Error('Recovered executor failed'));
+
+      await caller.updateStatus({ id: prerequisite.data.id, status: 'completed' });
+
+      expect(mockExecAgent).toHaveBeenCalledOnce();
+      expect((await caller.find({ id: task.data.id })).data).toMatchObject({
+        error: 'Recovered executor failed',
+        status: 'paused',
+      });
+      expect((await caller.getTopics({ id: task.data.id })).data).toHaveLength(0);
+      await expect(caller.run({ id: task.data.id })).resolves.toMatchObject({ success: true });
+      expect((await caller.find({ id: task.data.id })).data.error).toBeNull();
+    });
+
+    it.each(['live lease', 'running topic'] as const)(
+      'preserves a running dependent protected by a %s',
+      async (protection) => {
+        const prerequisite = await caller.create({ instruction: 'Complete the prerequisite' });
+        const task = await caller.create({
+          assigneeAgentId: testAgentId,
+          instruction: 'Already starting',
+        });
+        await caller.addDependency({ dependsOnId: prerequisite.data.id, taskId: task.data.id });
+
+        if (protection === 'running topic') await caller.run({ id: task.data.id });
+        await serverDB
+          .update(tasks)
+          .set({
+            runStartLeaseExpiresAt:
+              protection === 'live lease' ? new Date(Date.now() + 60_000) : new Date(0),
+            runStartLeaseId: 'existing-run',
+            status: 'running',
+          })
+          .where(eq(tasks.id, task.data.id));
+        mockExecAgent.mockClear();
+
+        await caller.updateStatus({ id: prerequisite.data.id, status: 'completed' });
+
+        expect(mockExecAgent).not.toHaveBeenCalled();
+        expect((await caller.find({ id: task.data.id })).data).toMatchObject({
+          error: null,
+          status: 'running',
+        });
+      },
+    );
+
+    it('rechecks dependency eligibility if a user cancels the task after selection', async () => {
+      const prerequisite = await caller.create({ instruction: 'Complete the prerequisite' });
+      const task = await caller.create({
+        assigneeAgentId: testAgentId,
+        instruction: 'Cancel before launch',
+      });
+      await caller.addDependency({ dependsOnId: prerequisite.data.id, taskId: task.data.id });
+      const getUnlockedTasks = TaskModel.prototype.getUnlockedTasks;
+      const selection = vi
+        .spyOn(TaskModel.prototype, 'getUnlockedTasks')
+        .mockImplementationOnce(async function (this: TaskModel, id) {
+          const candidates = await getUnlockedTasks.call(this, id);
+          await this.updateStatus(task.data.id, 'canceled');
+          return candidates;
+        });
+
+      try {
+        await caller.updateStatus({ id: prerequisite.data.id, status: 'completed' });
+        expect(mockExecAgent).not.toHaveBeenCalled();
+        expect((await caller.find({ id: task.data.id })).data.status).toBe('canceled');
+      } finally {
+        selection.mockRestore();
+      }
     });
 
     it('keeps the completed launch when only its own lease has expired', async () => {

@@ -35,6 +35,7 @@ class TaskRunStartBusyError extends TRPCError {
 }
 
 export interface RunTaskParams {
+  afterDependency?: boolean;
   continueTopicId?: string;
   extraPrompt?: string;
   taskId: string;
@@ -75,7 +76,7 @@ export class TaskRunnerService {
   }
 
   async runTask(params: RunTaskParams): Promise<RunTaskResult> {
-    const { taskId: idOrIdentifier, continueTopicId, extraPrompt } = params;
+    const { afterDependency, taskId: idOrIdentifier, continueTopicId, extraPrompt } = params;
 
     const resolved = await this.taskModel.resolve(idOrIdentifier);
     if (!resolved) {
@@ -86,14 +87,15 @@ export class TaskRunnerService {
     const leaseId = randomUUID();
     let renewalTimer: ReturnType<typeof setInterval> | undefined;
     let mayOwnLease = true;
-    let weSetRunning = false;
+    let leaseClaimed = false;
 
     try {
-      const task = await this.taskModel.claimRunStart(taskId, leaseId);
+      const task = await this.taskModel.claimRunStart(taskId, leaseId, afterDependency);
       if (!task) {
         mayOwnLease = false;
         throw new TaskRunStartBusyError();
       }
+      leaseClaimed = true;
 
       // Extend the lease until the registered topic can prevent duplicate starts.
       renewalTimer = setInterval(() => {
@@ -151,12 +153,11 @@ export class TaskRunnerService {
         extraPrompt,
       );
 
-      if (task.status !== 'running') {
+      if (task.status !== 'running' || afterDependency) {
         await this.taskModel.updateStatus(task.id, 'running', {
           error: null,
           startedAt: new Date(),
         });
-        weSetRunning = true;
       } else if (task.error) {
         await this.taskModel.update(task.id, { error: null });
       }
@@ -283,7 +284,7 @@ export class TaskRunnerService {
         taskIdentifier: task.identifier,
       };
     } catch (error) {
-      if (weSetRunning) {
+      if (leaseClaimed) {
         await this.taskModel
           .recordRunStartFailure(
             taskId,
@@ -338,13 +339,14 @@ export class TaskRunnerService {
 
     for (const task of unlocked) {
       if (await this.shouldHoldForCheckpoint(task)) {
-        await this.taskModel.updateStatus(task.id, 'paused');
-        result.paused.push(task.identifier);
+        if (await this.taskModel.pauseAtDependencyCheckpoint(task.id)) {
+          result.paused.push(task.identifier);
+        }
         continue;
       }
 
       try {
-        await this.runTask({ taskId: task.id });
+        await this.runTask({ afterDependency: true, taskId: task.id });
         result.started.push(task.identifier);
       } catch (error) {
         if (error instanceof RunningTaskTopicError) continue;

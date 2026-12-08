@@ -32,6 +32,8 @@ import type { LobeChatDatabase } from '../type';
 import { buildWorkspaceWhere } from '../utils/workspace';
 
 const RUN_START_LEASE_EXPIRATION = sql`now() + interval '5 minutes'`;
+const expiredRunStartLease = () => lte(tasks.runStartLeaseExpiresAt, sql`now()`);
+const availableRunStartLease = () => or(isNull(tasks.runStartLeaseId), expiredRunStartLease());
 
 export class TaskModel {
   private readonly userId: string;
@@ -435,7 +437,30 @@ export class TaskModel {
 
   // ========== Status ==========
 
-  async claimRunStart(id: string, leaseId: string): Promise<TaskItem | null> {
+  private withoutRunningTopic(id: string) {
+    return notExists(
+      this.db
+        .select({ id: taskTopics.id })
+        .from(taskTopics)
+        .where(and(eq(taskTopics.taskId, id), eq(taskTopics.status, 'running'))),
+    );
+  }
+
+  private canStartAfterDependency(id: string) {
+    return and(
+      this.withoutRunningTopic(id),
+      or(
+        eq(tasks.status, 'backlog'),
+        and(eq(tasks.status, 'running'), isNotNull(tasks.runStartLeaseId), expiredRunStartLease()),
+      ),
+    );
+  }
+
+  async claimRunStart(
+    id: string,
+    leaseId: string,
+    afterDependency = false,
+  ): Promise<TaskItem | null> {
     const claimed = await this.db
       .update(tasks)
       .set({ runStartLeaseExpiresAt: RUN_START_LEASE_EXPIRATION, runStartLeaseId: leaseId })
@@ -443,7 +468,8 @@ export class TaskModel {
         and(
           eq(tasks.id, id),
           this.ownership(),
-          or(isNull(tasks.runStartLeaseId), lte(tasks.runStartLeaseExpiresAt, sql`now()`)),
+          availableRunStartLease(),
+          afterDependency ? this.canStartAfterDependency(id) : undefined,
         ),
       )
       .returning();
@@ -478,16 +504,12 @@ export class TaskModel {
           this.ownership(),
           eq(tasks.runStartLeaseId, leaseId),
           eq(tasks.status, 'running'),
+          this.withoutRunningTopic(id),
         ),
       );
   }
 
   async pauseUnstartedTask(id: string, error: string): Promise<void> {
-    const activeTopics = this.db
-      .select({ id: taskTopics.id })
-      .from(taskTopics)
-      .where(and(eq(taskTopics.taskId, id), eq(taskTopics.status, 'running')));
-
     await this.db
       .update(tasks)
       .set({ error, status: 'paused', updatedAt: new Date() })
@@ -496,9 +518,30 @@ export class TaskModel {
           eq(tasks.id, id),
           this.ownership(),
           eq(tasks.status, 'backlog'),
-          notExists(activeTopics),
+          this.withoutRunningTopic(id),
         ),
       );
+  }
+
+  async pauseAtDependencyCheckpoint(id: string): Promise<boolean> {
+    const paused = await this.db
+      .update(tasks)
+      .set({
+        runStartLeaseExpiresAt: null,
+        runStartLeaseId: null,
+        status: 'paused',
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(tasks.id, id),
+          this.ownership(),
+          availableRunStartLease(),
+          this.canStartAfterDependency(id),
+        ),
+      )
+      .returning({ id: tasks.id });
+    return paused.length > 0;
   }
 
   async updateStatus(
@@ -718,11 +761,16 @@ export class TaskModel {
       const allDone = await this.areAllDependenciesCompleted(dep.taskId);
       if (!allDone) continue;
 
-      // Get the task itself — only unlock if it's in backlog
-      const task = await this.findById(dep.taskId);
-      if (task && task.status === 'backlog') {
-        unlocked.push(task);
-      }
+      // Retry a running task only when its startup lease expired before any
+      // running topic was registered. Claiming the lease rechecks this state.
+      const [task] = await this.db
+        .select()
+        .from(tasks)
+        .where(
+          and(eq(tasks.id, dep.taskId), this.ownership(), this.canStartAfterDependency(dep.taskId)),
+        )
+        .limit(1);
+      if (task) unlocked.push(task);
     }
 
     return unlocked;

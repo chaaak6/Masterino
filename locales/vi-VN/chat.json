@@ -763,6 +763,7 @@
   "taskDetail.runAll.skipped.ineligible": "{{count}} nhiệm vụ đang chạy hoặc đã được lên lịch — bỏ qua",
   "taskDetail.runAll.title": "Chạy các nhiệm vụ con theo thứ tự phụ thuộc",
   "taskDetail.runNow": "Chạy ngay bây giờ",
+  "taskDetail.runPausedWithError": "Tác vụ đã tạm dừng do lỗi. Vui lòng thử chạy lại.",
   "taskDetail.runTask": "Chạy tác vụ",
   "taskDetail.saveModelConfig": "Lưu",
   "taskDetail.sendFollowUp": "Gửi tin nhắn tiếp theo",
