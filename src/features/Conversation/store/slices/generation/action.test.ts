@@ -989,6 +989,49 @@ describe('Generation Actions', () => {
       );
     });
 
+    it.each(['cache', 'fresh page'])(
+      'regenerates with the confirmed edit when the prompt comes from the %s',
+      async (source) => {
+        const context = { agentId: 'session-1', topicId: 'topic-1' };
+        const store = createStore({ context });
+        const prompt = {
+          content: 'Older prompt',
+          createdAt: 1,
+          id: 'msg-1',
+          role: 'user' as const,
+          updatedAt: 1,
+        };
+        const reply = {
+          ...prompt,
+          createdAt: 2,
+          id: 'old-reply',
+          parentId: prompt.id,
+          role: 'assistant' as const,
+        };
+        const fresh = vi
+          .spyOn(messageService, 'getMessages')
+          .mockResolvedValueOnce([prompt, reply]);
+        try {
+          if (source === 'cache') store.getState().replaceMessages([prompt, reply]);
+
+          await store.getState().regenerateUserMessage(prompt.id, { content: 'Confirmed prompt' });
+
+          expect(fresh).toHaveBeenCalledTimes(source === 'cache' ? 0 : 1);
+          expect(mockSwitchMessageBranch).toHaveBeenCalledWith(prompt.id, 1, {
+            operationId: 'test-op-id',
+          });
+          expect(mockExecuteClientAgent).toHaveBeenCalledWith(
+            expect.objectContaining({
+              messages: [expect.objectContaining({ content: 'Confirmed prompt', id: prompt.id })],
+              parentMessageId: prompt.id,
+            }),
+          );
+        } finally {
+          fresh.mockRestore();
+        }
+      },
+    );
+
     it('should restore mention-based initialContext when regenerating a user message', async () => {
       const { useChatStore } = await import('@/store/chat');
       vi.mocked(useChatStore.getState).mockReturnValue({

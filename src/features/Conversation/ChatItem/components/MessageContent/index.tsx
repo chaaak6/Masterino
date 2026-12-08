@@ -145,16 +145,17 @@ const MessageContent = memo<MessageContentProps>(
                   !validateMessageImages(attachmentMessage)
                 )
                   return;
-                const saved = await updateMessageContent(id, value, {
-                  editorData: newEditorData as Record<string, any> | undefined,
-                }).catch(() => false);
+                const editorData = newEditorData as Record<string, any> | undefined;
+                const saved = await updateMessageContent(id, value, { editorData }).catch(
+                  () => false,
+                );
                 if (!saved) {
                   toast.error(t('feedback.errors.submitFailed'));
                   return;
                 }
                 onEditingChange(false);
                 if (canCreate && shouldSendOnConfirm) {
-                  await regenerateUserMessage(id);
+                  await regenerateUserMessage(id, { content: value, editorData });
                 }
               }}
             />

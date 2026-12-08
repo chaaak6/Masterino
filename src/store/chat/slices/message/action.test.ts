@@ -983,6 +983,80 @@ describe('chatMessage actions', () => {
       ).toEqual(['first saved', 'second saved']);
     });
 
+    it('repairs a late pre-compression page when the final reply is confirmed', async () => {
+      const context = { agentId: 'session-id', topicId: 'topic-id' };
+      const historical: UIChatMessage = {
+        content: 'History already summarized',
+        createdAt: 1,
+        id: 'archived-history',
+        role: 'user',
+        updatedAt: 1,
+      };
+      const group: UIChatMessage = {
+        ...historical,
+        compressedMessageIds: [historical.id],
+        compressedMessages: [historical],
+        id: 'persisted-summary',
+        role: 'compressedGroup',
+      };
+      const prompt: UIChatMessage = {
+        ...historical,
+        content: 'Run the tool',
+        createdAt: 2,
+        id: 'current-prompt',
+        parentId: historical.id,
+      };
+      const assistant: UIChatMessage = {
+        ...historical,
+        content: '',
+        createdAt: 3,
+        id: 'tool-calling-assistant',
+        parentId: prompt.id,
+        role: 'assistant',
+      };
+      const tool: UIChatMessage = {
+        ...historical,
+        content: 'Actual command output',
+        createdAt: 4,
+        id: 'confirmed-tool-output',
+        parentId: assistant.id,
+        role: 'tool',
+        toolResultAcknowledged: true,
+      };
+      const finalReply: UIChatMessage = {
+        ...assistant,
+        content: 'Final answer',
+        createdAt: 5,
+        id: 'continuation-reply',
+        parentId: tool.id,
+      };
+      vi.spyOn(messageService, 'updateMessage').mockResolvedValueOnce({
+        messages: [group, prompt, assistant, tool, finalReply],
+        success: true,
+      });
+      vi.spyOn(messageService, 'getMessages').mockImplementation(async ({ messageIds }) =>
+        [group, prompt, assistant, tool, finalReply].filter(
+          (message) =>
+            messageIds?.includes(message.id) ||
+            message.compressedMessageIds?.some((id) => messageIds?.includes(id)),
+        ),
+      );
+
+      await act(async () => {
+        const store = useChatStore.getState();
+        store.replaceMessages([historical, prompt, assistant], { context });
+        await store.optimisticUpdateMessageContent(finalReply.id, finalReply.content);
+      });
+
+      expect(useChatStore.getState().dbMessagesMap[messageMapKey(context)]).toEqual([
+        group,
+        prompt,
+        assistant,
+        tool,
+        expect.objectContaining({ content: 'Final answer', parentId: tool.id }),
+      ]);
+    });
+
     it('keeps the current transcript when the acknowledged target is absent from storage', async () => {
       const context = { agentId: 'session-id', topicId: 'topic-id' };
       const row = {

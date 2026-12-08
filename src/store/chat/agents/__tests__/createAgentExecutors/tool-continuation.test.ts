@@ -51,6 +51,7 @@ it.each<{
   queuedFollowUp?: boolean;
   dropAssistant?: boolean;
   dropBeforeResultSync?: boolean;
+  deleteAssistantRemotely?: boolean;
   partialArchive?: 'in-cache' | 'missing-from-cache';
   dropAfterCompression?: boolean;
   retryCommit?: boolean;
@@ -74,6 +75,12 @@ it.each<{
     snapshot: 'after the tool was archived during commit backoff',
   },
   { callCount: 1, dropAssistant: true, snapshot: 'before assistant creation' },
+  {
+    assertCachedAcknowledgement: true,
+    callCount: 1,
+    deleteAssistantRemotely: true,
+    snapshot: 'after the server reparented the live tool',
+  },
   {
     assertCachedAcknowledgement: true,
     callCount: 1,
@@ -127,6 +134,7 @@ it.each<{
     assertCachedAcknowledgement,
     callCount,
     compression,
+    deleteAssistantRemotely,
     dropAfterCompression,
     dropAssistant,
     dropBeforeResultSync,
@@ -433,6 +441,13 @@ it.each<{
           }),
         ]);
       }
+      if (deleteAssistantRemotely) {
+        persistedThroughCommit = persistedThroughCommit
+          .filter(({ id }) => id !== 'msg_assistant_1')
+          .map((message) =>
+            message.role === 'tool' ? { ...message, parentId: userMessage.id } : message,
+          );
+      }
       if (archivedDuringBackoff || partialArchive) {
         const archived = persistedThroughCommit.filter(
           ({ role }) => role === 'assistant' || (!partialArchive && role === 'tool'),
@@ -498,7 +513,7 @@ it.each<{
       for (const { id } of calls) {
         expect(cachedTools.find(({ tool_call_id }) => tool_call_id === id)).toMatchObject({
           content: `Saved output: ${toolOutput(id)}`,
-          parentId: 'msg_assistant_1',
+          parentId: deleteAssistantRemotely ? userMessage.id : 'msg_assistant_1',
           ...(toolFailure && { pluginError: toolError }),
           toolResultAcknowledged: true,
         });
@@ -508,9 +523,13 @@ it.each<{
             .find(({ role }) => role === 'compressedGroup')
             ?.compressedMessages?.find(({ id }) => id === 'msg_assistant_1')
         : cached.find(({ id }) => id === 'msg_assistant_1');
-      expect(assistant?.tools).toEqual(
-        expect.arrayContaining(calls.map(({ id }) => expect.objectContaining({ id }))),
-      );
+      if (deleteAssistantRemotely) {
+        expect(assistant).toBeUndefined();
+      } else {
+        expect(assistant?.tools).toEqual(
+          expect.arrayContaining(calls.map(({ id }) => expect.objectContaining({ id }))),
+        );
+      }
       if (partialArchive) {
         expect(cached.some(({ id }) => id === 'msg_assistant_1')).toBe(false);
       }

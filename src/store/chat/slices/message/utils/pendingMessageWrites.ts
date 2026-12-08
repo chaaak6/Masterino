@@ -187,6 +187,35 @@ const readMessageMembership = async (
   return { groups, rows };
 };
 
+/** Look up only the missing ancestors needed to reconnect a reply to its persisted summary. */
+const getStaleCompressionRecoveryIds = (
+  local: UIChatMessage[],
+  confirmedPage: UIChatMessage[],
+  id: string,
+) => {
+  const localIds = new Set(local.map((message) => message.id));
+  const shadowedArchiveIds = archivedMessageIds(
+    confirmedPage.filter(
+      (message) =>
+        message.role === 'compressedGroup' &&
+        !localIds.has(message.id) &&
+        getCompressedMessageIds(message).some((memberId) => localIds.has(memberId)),
+    ),
+  );
+  if (!shadowedArchiveIds.size) return [];
+
+  const byId = new Map(confirmedPage.map((message) => [message.id, message]));
+  const missing: string[] = [];
+  const visited = new Set<string>();
+  for (let parentId = byId.get(id)?.parentId; parentId && !visited.has(parentId); ) {
+    if (shadowedArchiveIds.has(parentId)) return [...missing, parentId];
+    visited.add(parentId);
+    if (!localIds.has(parentId)) missing.push(parentId);
+    parentId = byId.get(parentId)?.parentId;
+  }
+  return [];
+};
+
 interface AcknowledgedMessageProjection {
   assistant?: UIChatMessage;
   local: UIChatMessage[];
@@ -199,6 +228,7 @@ export const projectAcknowledgedMessageWrite = async ({
   context,
   key,
   readLocal,
+  recoveryIds = [],
   replaceMessages,
   signal,
   write,
@@ -207,6 +237,7 @@ export const projectAcknowledgedMessageWrite = async ({
   context: MessageQueryContext;
   key: string;
   readLocal: () => UIChatMessage[];
+  recoveryIds?: string[];
   replaceMessages: (messages: UIChatMessage[]) => void;
   signal?: AbortSignal;
   write: PendingMessageWrite;
@@ -214,13 +245,14 @@ export const projectAcknowledgedMessageWrite = async ({
   await waitForMessageDeletions(key, write);
   if (write.removed || signal?.aborted) return;
 
-  const ids = write.assistantId ? [write.id, write.assistantId] : [write.id];
+  const ids = new Set([write.id, ...recoveryIds]);
+  if (write.assistantId) ids.add(write.assistantId);
   const needsRead = (local: UIChatMessage[], archived: ReadonlySet<string>) =>
-    ids.filter(
+    [...ids].filter(
       (id) =>
         write.archivedIds.has(id) ||
         (id === write.id && archived.has(id)) ||
-        (!archived.has(id) && !local.some((row) => row.id === id)),
+        (!archived.has(id) && (recoveryIds.includes(id) || !local.some((row) => row.id === id))),
     );
 
   let local = readLocal();
@@ -232,7 +264,7 @@ export const projectAcknowledgedMessageWrite = async ({
     if (write.branchChanged) return;
     let membership: Awaited<ReturnType<typeof readMessageMembership>>;
     try {
-      membership = await readMessageMembership(ids, context, signal);
+      membership = await readMessageMembership([...ids], context, signal);
     } catch {
       // The active run already has the durable acknowledgement.
       return;
@@ -249,9 +281,16 @@ export const projectAcknowledgedMessageWrite = async ({
     if (groups.length) {
       const groupIds = new Set(groups.map(({ id }) => id));
       const grouped = archivedMessageIds(groups);
-      local = [...local.filter(({ id }) => !groupIds.has(id) && !grouped.has(id)), ...groups].sort(
-        byCreation,
-      );
+      const localIds = new Set(local.map(({ id }) => id));
+      const activeAncestors = recoveryIds.flatMap((id) => {
+        const row = membership.rows.get(id);
+        return row && !localIds.has(id) && !grouped.has(id) ? [row] : [];
+      });
+      local = [
+        ...local.filter(({ id }) => !groupIds.has(id) && !grouped.has(id)),
+        ...groups,
+        ...activeAncestors,
+      ].sort(byCreation);
       archived = archivedMessageIds(local);
     }
     readRows = membership.rows;
@@ -263,16 +302,21 @@ export const projectAcknowledgedMessageWrite = async ({
     if (archived.has(id) || (write.archivedIds.has(id) && !readRows?.has(id))) return;
     return local.find((row) => row.id === id) ?? readRows?.get(id);
   };
-  const row = findLive(write.id);
-  const needsAssistant =
-    write.assistantId &&
-    !archived.has(write.assistantId) &&
-    !local.some(({ id }) => id === write.assistantId);
-  const assistant = needsAssistant && write.assistantId ? findLive(write.assistantId) : undefined;
-  if (!row || (needsAssistant && !assistant)) {
+  const current = findLive(write.id);
+  if (!current) {
     if (local !== currentCache) replaceMessages(local);
     return;
   }
+  const persisted = readRows?.get(write.id);
+  const row =
+    current.role === 'tool' && persisted && persisted.parentId !== current.parentId
+      ? { ...current, parentId: persisted.parentId }
+      : current;
+  const assistantId = write.assistantId;
+  const assistant =
+    assistantId && row.parentId === assistantId && !local.some(({ id }) => id === assistantId)
+      ? findLive(assistantId)
+      : undefined;
   apply({ assistant, local, row });
 };
 
@@ -319,7 +363,6 @@ export const saveMessageContent = async ({
       await refreshOnFailure?.();
       return false;
     }
-    let applied = false;
     await projectAcknowledgedMessageWrite({
       apply: ({ assistant, local, row }) => {
         const updated = {
@@ -329,15 +372,15 @@ export const saveMessageContent = async ({
           updatedAt: Date.now(),
         };
         replaceMessages(putAcknowledgedMessage(local, updated, assistant));
-        applied = true;
       },
       context,
       key,
       readLocal,
+      recoveryIds: getStaleCompressionRecoveryIds(readLocal(), result.messages, id),
       replaceMessages,
       write: pending.write,
     });
-    return applied;
+    return true;
   } finally {
     pending.release();
   }

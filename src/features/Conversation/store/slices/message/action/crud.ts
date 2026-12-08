@@ -100,7 +100,7 @@ export interface MessageCRUDAction {
 
   // ===== Update Content ===== //
   /**
-   * Save content and report whether it is available in the current conversation.
+   * Save content and report whether the server accepted the write.
    */
   updateMessageContent: (
     id: string,

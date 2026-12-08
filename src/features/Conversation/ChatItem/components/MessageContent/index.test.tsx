@@ -13,10 +13,10 @@ vi.mock('@/features/EditorModal', () => ({
   ),
 }));
 
-it.each(['confirmed', 'rejected', 'offline'])(
+it.each(['confirmed', 'rejected', 'offline', 'temporarily unavailable'])(
   'sends only the confirmed edit (%s)',
   async (outcome) => {
-    const success = outcome === 'confirmed';
+    const success = outcome === 'confirmed' || outcome === 'temporarily unavailable';
     const store = createStore({ context: { agentId: 'edit-agent', topicId: 'edit-topic' } });
     const original = {
       content: 'Original prompt',
@@ -30,8 +30,8 @@ it.each(['confirmed', 'rejected', 'offline'])(
     const prompts: string[] = [];
     const closeEditor = vi.fn();
     store.setState({
-      regenerateUserMessage: async () => {
-        prompts.push(store.getState().displayMessages[0].content);
+      regenerateUserMessage: async (_id, edit) => {
+        prompts.push(edit?.content ?? '');
       },
       toggleMessageEditing: closeEditor,
     });
@@ -50,6 +50,12 @@ it.each(['confirmed', 'rejected', 'offline'])(
       if (outcome === 'offline') {
         save.reject(new Error('Offline'));
         return;
+      }
+      if (outcome === 'temporarily unavailable') {
+        vi.spyOn(messageService, 'getMessages').mockRejectedValueOnce(
+          new Error('Temporary read failure'),
+        );
+        store.getState().replaceMessages([]);
       }
       save.resolve({
         messages: [{ ...original, content: 'Edited prompt' }],
