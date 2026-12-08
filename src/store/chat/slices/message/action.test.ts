@@ -743,6 +743,7 @@ describe('chatMessage actions', () => {
       'legacy-second-page',
       'compacted',
       'compacted-then-stale',
+      'compacted-then-stale-raw',
       'rolled-back-compaction',
       'deleted',
       'delete-failed',
@@ -791,7 +792,7 @@ describe('chatMessage actions', () => {
         .mockResolvedValue(
           scenario === 'remote-deleted'
             ? []
-            : scenario === 'compacted-then-stale'
+            : scenario.startsWith('compacted-then-stale')
               ? [summary]
               : [assistant],
         );
@@ -819,6 +820,9 @@ describe('chatMessage actions', () => {
         });
         if (scenario.startsWith('compacted')) {
           result.current.replaceMessages([summary], { context });
+        }
+        if (scenario === 'compacted-then-stale-raw') {
+          result.current.replaceMessages([original, assistant], { context });
         }
         if (scenario === 'rolled-back-compaction') {
           result.current.replaceMessages([{ ...summary, content: '...' }], { context });
@@ -979,20 +983,23 @@ describe('chatMessage actions', () => {
       ).toEqual(['first saved', 'second saved']);
     });
 
-    it('should replace messages after updating content', async () => {
-      const { result } = renderHook(() => useChatStore());
-      const messageId = 'message-id';
-      const newContent = 'Updated content';
-      const replaceMessagesSpy = vi.spyOn(result.current, 'replaceMessages');
-
+    it('keeps the current transcript when the acknowledged target is absent from storage', async () => {
+      const context = { agentId: 'session-id', topicId: 'topic-id' };
+      const row = {
+        content: 'An unrelated loaded message',
+        createdAt: 1,
+        id: 'unrelated-loaded-message',
+        role: 'user' as const,
+        updatedAt: 1,
+      };
+      vi.spyOn(messageService, 'getMessages').mockResolvedValueOnce([]);
       await act(async () => {
-        await result.current.optimisticUpdateMessageContent(messageId, newContent);
+        const store = useChatStore.getState();
+        store.replaceMessages([row], { context });
+        await store.optimisticUpdateMessageContent('missing-message', 'Updated content');
       });
 
-      expect(replaceMessagesSpy).toHaveBeenCalledWith([], {
-        action: 'optimisticUpdateMessageContent',
-        context: { agentId: 'session-id', topicId: 'topic-id', threadId: undefined },
-      });
+      expect(useChatStore.getState().dbMessagesMap[messageMapKey(context)]).toEqual([row]);
     });
   });
 

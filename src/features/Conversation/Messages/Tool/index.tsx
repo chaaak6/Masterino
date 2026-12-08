@@ -5,6 +5,7 @@ import { memo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { usePermission } from '@/hooks/usePermission';
+import { getCompressedMessageIds } from '@/store/chat/utils/compression';
 
 import { dataSelectors, useConversationStore } from '../../store';
 import Tool from './Tool';
@@ -20,6 +21,15 @@ const ToolMessage = memo<ToolMessageProps>(({ disableEditing, id, index }) => {
   const { allowed: canEdit } = usePermission('edit_own_content');
   const item = useConversationStore(dataSelectors.getDbMessageById(id), isEqual) as UIChatMessage;
   const deleteToolMessage = useConversationStore((s) => s.deleteToolMessage);
+  const parentId = item?.parentId;
+  const parentArchived = useConversationStore(
+    (s) =>
+      !!parentId &&
+      s.dbMessages.some(
+        (message) =>
+          message.role === 'compressedGroup' && getCompressedMessageIds(message).includes(parentId),
+      ),
+  );
   const [loading, setLoading] = useState(false);
 
   const handleDelete = async () => {
@@ -33,7 +43,7 @@ const ToolMessage = memo<ToolMessageProps>(({ disableEditing, id, index }) => {
 
   return (
     <Flexbox gap={4} paddingBlock={12}>
-      {canEdit && !disableEditing && (
+      {canEdit && !disableEditing && !parentArchived && (
         <Alert
           title={t('inspector.orphanedToolCall')}
           type={'secondary'}

@@ -1,4 +1,5 @@
 import { Flexbox } from '@lobehub/ui';
+import { toast } from '@lobehub/ui/base-ui';
 import { createStaticStyles, cx } from 'antd-style';
 import { type ReactNode } from 'react';
 import { memo, Suspense, useCallback } from 'react';
@@ -144,17 +145,17 @@ const MessageContent = memo<MessageContentProps>(
                   !validateMessageImages(attachmentMessage)
                 )
                   return;
-                onEditingChange(false);
-                // updateMessageContent does an optimistic state update synchronously before
-                // awaiting the DB round trip. Kick off regenerate in parallel so the old
-                // assistant reply is replaced by switchMessageBranch without waiting for persistence.
-                const save = updateMessageContent(id, value, {
+                const saved = await updateMessageContent(id, value, {
                   editorData: newEditorData as Record<string, any> | undefined,
-                });
+                }).catch(() => false);
+                if (!saved) {
+                  toast.error(t('feedback.errors.submitFailed'));
+                  return;
+                }
+                onEditingChange(false);
                 if (canCreate && shouldSendOnConfirm) {
                   await regenerateUserMessage(id);
                 }
-                await save;
               }}
             />
           )}

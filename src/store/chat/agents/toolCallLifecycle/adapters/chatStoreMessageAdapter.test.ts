@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { messageService } from '@/services/message';
 import { archiveToolResultViaServer } from '@/services/toolResultArchive';
+import { messageMapKey } from '@/store/chat/utils/messageMapKey';
 
 import { createChatStoreToolCallMessageAdapter } from './chatStoreMessageAdapter';
 
@@ -267,9 +268,12 @@ describe('createChatStoreToolCallMessageAdapter', () => {
 
   it('archives and projects one result while retrying the same strict commit payload', async () => {
     const internal_dispatchMessage = vi.fn();
+    const context = { agentId: 'agent-1', topicId: 'topic-1' };
+    const row = { content: '', id: 'tool-message-1', role: 'tool' };
+    const dbMessagesMap = { [messageMapKey(context)]: [row] };
     const adapter = createChatStoreToolCallMessageAdapter({
-      context: { agentId: 'agent-1', topicId: 'topic-1' },
-      get: () => ({ internal_dispatchMessage }) as any,
+      context,
+      get: () => ({ dbMessagesMap, internal_dispatchMessage }) as any,
     });
     vi.mocked(archiveToolResultViaServer).mockResolvedValue('archived result');
     vi.mocked(messageService.commitToolResult)
@@ -326,9 +330,12 @@ describe('createChatStoreToolCallMessageAdapter', () => {
 
   it('projects the committed failure after a refresh between commit attempts', async () => {
     const dispatch = vi.fn();
+    const context = { agentId: 'agent-1', topicId: 'topic-1' };
+    const row = { content: '', id: 'tool-message-1', role: 'tool' };
+    const dbMessagesMap = { [messageMapKey(context)]: [row] };
     const adapter = createChatStoreToolCallMessageAdapter({
-      context: { agentId: 'agent-1', topicId: 'topic-1' },
-      get: () => ({ internal_dispatchMessage: dispatch }) as any,
+      context,
+      get: () => ({ dbMessagesMap, internal_dispatchMessage: dispatch }) as any,
     });
     vi.mocked(archiveToolResultViaServer).mockResolvedValue('exit status 1');
     vi.mocked(messageService.commitToolResult)

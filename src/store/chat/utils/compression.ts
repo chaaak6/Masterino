@@ -17,6 +17,7 @@ export const getCompressionCandidateMessageIds = (messages: UIChatMessage[]) =>
 
 /** Persisted row IDs represented inside a compressed group, including nested tool results. */
 export const getCompressedMessageIds = (group: UIChatMessage): string[] => {
+  if (group.compressedMessageIds) return group.compressedMessageIds;
   const ids: string[] = [];
   for (const message of group.compressedMessages ?? []) {
     ids.push(message.id);

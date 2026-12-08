@@ -86,8 +86,13 @@ export const createChatStoreToolCallMessageAdapter = ({
   const key = messageMapKey(context);
 
   return {
-    beginResultSync: ({ executionAttemptId, messageId }) => {
-      const pending = trackMessageWrite(key, messageId, get().dbMessagesMap?.[key] ?? []);
+    trackResultWrite: ({ executionAttemptId, messageId, parentMessageId }) => {
+      const pending = trackMessageWrite(
+        key,
+        messageId,
+        get().dbMessagesMap?.[key] ?? [],
+        parentMessageId,
+      );
       pendingResultWrites.set(executionAttemptId, pending);
       return () => {
         pending.release();
@@ -275,7 +280,7 @@ export const createChatStoreToolCallMessageAdapter = ({
           );
         }
         await projectAcknowledgedMessageWrite({
-          apply: ({ assistant, current, local, row }) => {
+          apply: ({ assistant, local, row }) => {
             const event = {
               id: messageId,
               type: 'updateMessage' as const,
@@ -285,13 +290,14 @@ export const createChatStoreToolCallMessageAdapter = ({
                 toolResultAcknowledged: true,
               },
             };
-            if (row && (!current || assistant)) {
+            const state = get();
+            if (!assistant && state.dbMessagesMap?.[key] === local && local.includes(row)) {
+              state.internal_dispatchMessage(event, { operationId });
+            } else {
               const [acknowledged] = messagesReducer([row], event);
-              get().replaceMessages(putAcknowledgedMessage(local, acknowledged, assistant), {
+              state.replaceMessages(putAcknowledgedMessage(local, acknowledged, assistant), {
                 context,
               });
-            } else {
-              get().internal_dispatchMessage(event, { operationId });
             }
           },
           context,

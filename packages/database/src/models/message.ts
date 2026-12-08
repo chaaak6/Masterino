@@ -1401,6 +1401,7 @@ export class MessageModel {
         const lastMessageId = groupMsgIds.at(-1);
 
         return {
+          compressedMessageIds: groupMsgIds,
           compressedMessages,
           content: group.content,
           createdAt: group.createdAt,

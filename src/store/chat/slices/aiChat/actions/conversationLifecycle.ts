@@ -77,7 +77,7 @@ import { dbMessageSelectors, displayMessageSelectors, topicSelectors } from '../
 import { messageMapKey } from '../../../utils/messageMapKey';
 import { selectConversationBranch } from '../../../utils/selectConversationBranch';
 import { topicMapKey } from '../../../utils/topicMapKey';
-import { invalidateMessageWrites } from '../../message/utils/pendingMessageWrites';
+import { recordMessageArchive } from '../../message/utils/pendingMessageWrites';
 import { AI_RUNTIME_OPERATION_TYPES, type QueuedFile } from '../../operation/types';
 import type { CommandSendOverrides, SingleAgentMentionDirectRoute } from './commandBus';
 import {
@@ -1766,7 +1766,7 @@ export class ConversationLifecycleActionImpl {
         topicId,
       });
 
-      invalidateMessageWrites(contextKey, messageIds);
+      recordMessageArchive(contextKey, messageIds);
       if (finalResult.messages) {
         this.#get().replaceMessages(finalResult.messages, { context: context as any });
       }

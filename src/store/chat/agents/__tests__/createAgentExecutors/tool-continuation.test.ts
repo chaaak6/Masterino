@@ -50,6 +50,8 @@ it.each<{
   explicitBranch?: boolean;
   queuedFollowUp?: boolean;
   dropAssistant?: boolean;
+  dropBeforeResultSync?: boolean;
+  partialArchive?: 'in-cache' | 'missing-from-cache';
   dropAfterCompression?: boolean;
   retryCommit?: boolean;
   snapshot: string;
@@ -72,6 +74,25 @@ it.each<{
     snapshot: 'after the tool was archived during commit backoff',
   },
   { callCount: 1, dropAssistant: true, snapshot: 'before assistant creation' },
+  {
+    assertCachedAcknowledgement: true,
+    callCount: 1,
+    dropBeforeResultSync: true,
+    snapshot: 'during tool execution before result synchronization begins',
+  },
+  {
+    assertCachedAcknowledgement: true,
+    callCount: 1,
+    partialArchive: 'in-cache',
+    snapshot: 'with the assistant archived and the live tool still pending',
+    toolFailure: true,
+  },
+  {
+    assertCachedAcknowledgement: true,
+    callCount: 1,
+    partialArchive: 'missing-from-cache',
+    snapshot: 'without the archived assistant or its live tool result',
+  },
   {
     callCount: 1,
     compression: 'final-preflight',
@@ -108,7 +129,9 @@ it.each<{
     compression,
     dropAfterCompression,
     dropAssistant,
+    dropBeforeResultSync,
     explicitBranch,
+    partialArchive,
     queuedFollowUp,
     retryCommit,
     snapshot,
@@ -156,11 +179,17 @@ it.each<{
     };
     const toolError = { message: 'Command failed', type: 'PluginServerError' as const };
     const executeTool = vi.fn<ChatStore['internal_executeDifferentTypePlugin']>(
-      async (_id, toolCall) => ({
-        content: toolOutput(toolCall.id),
-        error: toolFailure ? toolError : undefined,
-        success: !toolFailure,
-      }),
+      async (_id, toolCall) => {
+        if (dropBeforeResultSync) {
+          persistedThroughCommit = [...store.dbMessagesMap[messageKey]];
+          query.replaceMessages(rendererMessages, { context });
+        }
+        return {
+          content: toolOutput(toolCall.id),
+          error: toolFailure ? toolError : undefined,
+          success: !toolFailure,
+        };
+      },
     );
     const store = createMockStore({ internal_executeDifferentTypePlugin: executeTool });
     const query = messageQuery(
@@ -404,11 +433,12 @@ it.each<{
           }),
         ]);
       }
-      if (archivedDuringBackoff) {
+      if (archivedDuringBackoff || partialArchive) {
         const archived = persistedThroughCommit.filter(
-          ({ role }) => role === 'assistant' || role === 'tool',
+          ({ role }) => role === 'assistant' || (!partialArchive && role === 'tool'),
         );
         archive = createAssistantMessage({
+          compressedMessageIds: archived.map(({ id }) => id),
           compressedMessages: archived,
           content: 'The command and its recorded output were archived.',
           id: 'summary-during-retry',
@@ -422,7 +452,12 @@ it.each<{
           : snapshot === 'without the tool parent'
             ? pendingSnapshot.filter(({ id }) => id !== 'msg_assistant_1')
             : rendererMessages;
-      if (unrelatedBranch) {
+      if (partialArchive === 'in-cache') {
+        query.replaceMessages(
+          [...rendererMessages, archive!, ...pendingSnapshot.filter(({ role }) => role === 'tool')],
+          { context },
+        );
+      } else if (unrelatedBranch) {
         const unrelated = createUserMessage({ id: 'other-branch-parent' });
         query.replaceMessages([...store.dbMessagesMap[messageKey], unrelated], { context });
         query.replaceMessages(
@@ -468,9 +503,17 @@ it.each<{
           toolResultAcknowledged: true,
         });
       }
-      expect(cached.find(({ id }) => id === 'msg_assistant_1')?.tools).toEqual(
+      const assistant = partialArchive
+        ? cached
+            .find(({ role }) => role === 'compressedGroup')
+            ?.compressedMessages?.find(({ id }) => id === 'msg_assistant_1')
+        : cached.find(({ id }) => id === 'msg_assistant_1');
+      expect(assistant?.tools).toEqual(
         expect.arrayContaining(calls.map(({ id }) => expect.objectContaining({ id }))),
       );
+      if (partialArchive) {
+        expect(cached.some(({ id }) => id === 'msg_assistant_1')).toBe(false);
+      }
     }
 
     if (archivedDuringBackoff) {

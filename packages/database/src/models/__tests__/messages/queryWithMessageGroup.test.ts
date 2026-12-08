@@ -166,6 +166,7 @@ describe('MessageModel.query with MessageGroup aggregation', () => {
         { ...row, id: 'unrequested' },
         { ...row, id: 'selected' },
         { ...row, id: 'archived', messageGroupId: 'archived-membership-group' },
+        { ...row, id: 'live-tool', parentId: 'archived', role: 'tool' },
         { ...row, id: 'different-topic', topicId: otherTopic },
         { ...row, id: 'different-owner', userId: otherUser },
       ]);
@@ -174,6 +175,7 @@ describe('MessageModel.query with MessageGroup aggregation', () => {
         messageIds: [
           'selected',
           'archived',
+          'live-tool',
           'different-topic',
           'different-owner',
           'already-deleted',
@@ -182,10 +184,11 @@ describe('MessageModel.query with MessageGroup aggregation', () => {
       });
 
       expect(result.map(({ id }) => id)).toEqual(
-        expect.arrayContaining(['selected', 'archived-membership-group']),
+        expect.arrayContaining(['selected', 'live-tool', 'archived-membership-group']),
       );
-      expect(result).toHaveLength(2);
+      expect(result).toHaveLength(3);
       expect(result.find(({ id }) => id === 'archived-membership-group')).toMatchObject({
+        compressedMessageIds: ['archived'],
         compressedMessages: [expect.objectContaining({ id: 'archived' })],
         role: 'compressedGroup',
       });

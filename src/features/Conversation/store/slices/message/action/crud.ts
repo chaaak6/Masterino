@@ -100,7 +100,7 @@ export interface MessageCRUDAction {
 
   // ===== Update Content ===== //
   /**
-   * Update message content with optimistic update
+   * Save content and report whether it is available in the current conversation.
    */
   updateMessageContent: (
     id: string,
@@ -115,7 +115,7 @@ export interface MessageCRUDAction {
       search?: GroundingSearch;
       tools?: ChatToolPayload[];
     },
-  ) => Promise<void>;
+  ) => Promise<boolean>;
 
   /**
    * Update message error with optimistic update
@@ -401,7 +401,7 @@ export const messageCRUDSlice: StateCreator<
   // ===== Update Content ===== //
   updateMessageContent: async (id, content, extra) => {
     const { context, replaceMessages } = get();
-    await saveMessageContent({
+    return saveMessageContent({
       context,
       id,
       patch: {

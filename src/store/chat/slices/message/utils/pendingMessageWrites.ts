@@ -7,12 +7,12 @@ import { merge } from '@/utils/merge';
 
 interface PendingMessageWrite {
   ancestors: ReadonlySet<string>;
-  assistant?: UIChatMessage;
+  archivedIds: Set<string>;
+  assistantId?: string;
   branchChanged?: boolean;
   id: string;
   parentId?: string;
   removed: boolean;
-  row?: UIChatMessage;
 }
 
 interface PendingMessageDeletion {
@@ -23,25 +23,27 @@ interface PendingMessageDeletion {
 const pendingWrites = new Map<string, Set<PendingMessageWrite>>();
 const pendingDeletions = new Map<string, Set<PendingMessageDeletion>>();
 
-export const trackMessageWrite = (key: string, id: string, rows: UIChatMessage[]) => {
+export const trackMessageWrite = (
+  key: string,
+  id: string,
+  rows: UIChatMessage[],
+  toolParentId?: string,
+) => {
   const byId = new Map(rows.map((message) => [message.id, message]));
   const row = byId.get(id);
+  const parentId = row?.parentId ?? toolParentId;
   const ancestors = new Set<string>();
-  for (let parentId = row?.parentId; parentId && !ancestors.has(parentId); ) {
-    ancestors.add(parentId);
-    parentId = byId.get(parentId)?.parentId;
+  for (let ancestorId = parentId; ancestorId && !ancestors.has(ancestorId); ) {
+    ancestors.add(ancestorId);
+    ancestorId = byId.get(ancestorId)?.parentId;
   }
-  const assistant =
-    row?.role === 'tool'
-      ? rows.find((message) => message.id === row.parentId && message.role === 'assistant')
-      : undefined;
   const write: PendingMessageWrite = {
     ancestors,
-    assistant,
+    archivedIds: new Set(),
+    assistantId: row?.role === 'tool' ? parentId : toolParentId,
     id,
-    parentId: row?.parentId,
+    parentId,
     removed: false,
-    row,
   };
   const pending = pendingWrites.get(key) ?? new Set<PendingMessageWrite>();
   pending.add(write);
@@ -68,6 +70,17 @@ export const invalidateMessageWrites = (key: string, ids?: readonly string[]) =>
   }
 };
 
+export const recordMessageArchive = (key: string, ids: readonly string[]) => {
+  if (!pendingWrites.has(key)) return;
+  const archived = new Set(ids);
+  for (const write of pendingWrites.get(key) ?? []) {
+    if (archived.has(write.id)) write.archivedIds.add(write.id);
+    if (write.assistantId && archived.has(write.assistantId)) {
+      write.archivedIds.add(write.assistantId);
+    }
+  }
+};
+
 export const recordConfirmedBranchChange = (key: string, forkId: string) => {
   for (const write of pendingWrites.get(key) ?? []) {
     if (write.ancestors.has(forkId)) write.branchChanged = true;
@@ -82,6 +95,9 @@ export const recordMessageSnapshot = (
   if (!pendingWrites.has(key)) return;
   const byId = new Map(before.map((message) => [message.id, message]));
   for (const message of messages) {
+    if (message.role === 'compressedGroup') {
+      recordMessageArchive(key, getCompressedMessageIds(message));
+    }
     const old = byId.get(message.id);
     const selectedBranch = message.metadata?.activeBranchIndex;
     if (
@@ -131,22 +147,25 @@ const waitForMessageDeletions = async (key: string, write: PendingMessageWrite) 
   }
 };
 
-const isArchivedIn = (messages: UIChatMessage[], write: PendingMessageWrite) =>
-  messages.some(
-    (message) =>
-      message.role === 'compressedGroup' &&
-      overlapsWrite(new Set(getCompressedMessageIds(message)), write),
+const archivedMessageIds = (messages: UIChatMessage[]) =>
+  new Set(
+    messages.flatMap((message) =>
+      message.role === 'compressedGroup' ? getCompressedMessageIds(message) : [],
+    ),
   );
 
-const confirmMembership = async (
+const byCreation = (a: UIChatMessage, b: UIChatMessage) =>
+  new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+
+const readMessageMembership = async (
   ids: string[],
   context: MessageQueryContext,
   signal?: AbortSignal,
 ) => {
   const remaining = new Set(ids);
-  const groups = new Map<string, UIChatMessage>();
-  // New servers filter by ID. Older servers return their regular pages, so
-  // still require positive evidence for every restored row.
+  const groups: UIChatMessage[] = [];
+  const rows = new Map<string, UIChatMessage>();
+  // New servers filter by ID. Older servers return their regular pages.
   const pageSize = 1000;
   for (let current = 0; remaining.size > 0; current++) {
     const page = await messageService.getMessages(
@@ -154,24 +173,24 @@ const confirmMembership = async (
       signal && { signal },
     );
     for (const row of page) {
-      remaining.delete(row.id);
-      if (row.role !== 'compressedGroup') continue;
-      const archived = getCompressedMessageIds(row);
-      const relevant = archived.filter((id) => remaining.has(id));
+      if (row.role !== 'compressedGroup') {
+        if (remaining.delete(row.id)) rows.set(row.id, row);
+        continue;
+      }
+      const relevant = getCompressedMessageIds(row).filter((id) => remaining.has(id));
       if (!relevant.length) continue;
-      groups.set(row.id, row);
       for (const id of relevant) remaining.delete(id);
+      groups.push(row);
     }
     if (page.length < pageSize) break;
   }
-  return { confirmed: remaining.size === 0, groups: [...groups.values()] };
+  return { groups, rows };
 };
 
 interface AcknowledgedMessageProjection {
   assistant?: UIChatMessage;
-  current?: UIChatMessage;
   local: UIChatMessage[];
-  row?: UIChatMessage;
+  row: UIChatMessage;
 }
 
 /** Verify membership and apply the acknowledgement against the latest cache in one turn. */
@@ -195,49 +214,66 @@ export const projectAcknowledgedMessageWrite = async ({
   await waitForMessageDeletions(key, write);
   if (write.removed || signal?.aborted) return;
 
-  const missingFrom = (rows: UIChatMessage[]) =>
-    [write.row, write.assistant].flatMap((row) =>
-      row && !rows.some(({ id }) => id === row.id) ? [row.id] : [],
+  const ids = write.assistantId ? [write.id, write.assistantId] : [write.id];
+  const needsRead = (local: UIChatMessage[], archived: ReadonlySet<string>) =>
+    ids.filter(
+      (id) =>
+        write.archivedIds.has(id) ||
+        (id === write.id && archived.has(id)) ||
+        (!archived.has(id) && !local.some((row) => row.id === id)),
     );
 
   let local = readLocal();
-  // Pending compression can roll back. A snapshot hides the rows only while
-  // they are grouped; a successful finalize explicitly invalidates the write.
-  if (isArchivedIn(local, write)) return;
-  const ids = missingFrom(local);
-  if (ids.length) {
+  let archived = archivedMessageIds(local);
+  const requested = needsRead(local, archived);
+  let readRows: ReadonlyMap<string, UIChatMessage> | undefined;
+  let currentCache = local;
+  if (requested.length) {
     if (write.branchChanged) return;
-    let membership: Awaited<ReturnType<typeof confirmMembership>>;
+    let membership: Awaited<ReturnType<typeof readMessageMembership>>;
     try {
-      membership = await confirmMembership(ids, context, signal);
+      membership = await readMessageMembership(ids, context, signal);
     } catch {
-      // Continue the run with its acknowledged result while the renderer lacks
-      // enough information to restore a row.
+      // The active run already has the durable acknowledgement.
       return;
     }
     await waitForMessageDeletions(key, write);
     if (write.removed || write.branchChanged || signal?.aborted) return;
-    local = readLocal();
-    if (isArchivedIn(local, write)) return;
-    const missing = missingFrom(local);
-    if (membership.groups.length && missing.length) {
-      const groups = new Map(membership.groups.map((group) => [group.id, group]));
-      const archivedIds = new Set(membership.groups.flatMap(getCompressedMessageIds));
-      const kept = local.filter(({ id }) => !groups.has(id) && !archivedIds.has(id));
-      replaceMessages(
-        [...kept, ...groups.values()].sort(
-          (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
-        ),
+    currentCache = readLocal();
+    local = currentCache;
+    archived = archivedMessageIds(local);
+    const stillNeeded = new Set(needsRead(local, archived));
+    const groups = membership.groups.filter((group) =>
+      getCompressedMessageIds(group).some((id) => stillNeeded.has(id)),
+    );
+    if (groups.length) {
+      const groupIds = new Set(groups.map(({ id }) => id));
+      const grouped = archivedMessageIds(groups);
+      local = [...local.filter(({ id }) => !groupIds.has(id) && !grouped.has(id)), ...groups].sort(
+        byCreation,
       );
-      return;
+      archived = archivedMessageIds(local);
     }
-    if (!membership.confirmed || missing.some((id) => !ids.includes(id))) return;
+    readRows = membership.rows;
   }
 
-  const current = local.find(({ id }) => id === write.id);
-  const assistant =
-    write.assistant && ids.includes(write.assistant.id) ? write.assistant : undefined;
-  apply({ assistant, current, local, row: current ?? write.row });
+  // A pending group may roll back. Treat seen archive membership as a reason
+  // to read again, even if a late page has shown an old raw row.
+  const findLive = (id: string) => {
+    if (archived.has(id) || (write.archivedIds.has(id) && !readRows?.has(id))) return;
+    return local.find((row) => row.id === id) ?? readRows?.get(id);
+  };
+  const row = findLive(write.id);
+  const needsAssistant =
+    write.assistantId &&
+    !archived.has(write.assistantId) &&
+    !local.some(({ id }) => id === write.assistantId);
+  const assistant = needsAssistant && write.assistantId ? findLive(write.assistantId) : undefined;
+  if (!row || (needsAssistant && !assistant)) {
+    if (local !== currentCache) replaceMessages(local);
+    return;
+  }
+  apply({ assistant, local, row });
 };
 
 export const putAcknowledgedMessage = (
@@ -252,7 +288,7 @@ export const putAcknowledgedMessage = (
   if (index < 0) restored.push(row);
   else restored[index + (missingAssistant ? 1 : 0)] = row;
   if (index < 0 || missingAssistant) {
-    restored.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+    restored.sort(byCreation);
   }
   return restored;
 };
@@ -281,22 +317,19 @@ export const saveMessageContent = async ({
     const result = await messageService.updateMessage(id, patch, context);
     if (!result?.success || !result.messages) {
       await refreshOnFailure?.();
-      return;
+      return false;
     }
-    const savedPage = result.messages;
+    let applied = false;
     await projectAcknowledgedMessageWrite({
       apply: ({ assistant, local, row }) => {
-        if (row) {
-          const updated = {
-            ...row,
-            ...Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)),
-            ...(patch.metadata && { metadata: merge(row.metadata ?? {}, patch.metadata) }),
-            updatedAt: Date.now(),
-          };
-          replaceMessages(putAcknowledgedMessage(local, updated, assistant));
-        } else if (!pending.write.branchChanged) {
-          replaceMessages(savedPage);
-        }
+        const updated = {
+          ...row,
+          ...Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)),
+          ...(patch.metadata && { metadata: merge(row.metadata ?? {}, patch.metadata) }),
+          updatedAt: Date.now(),
+        };
+        replaceMessages(putAcknowledgedMessage(local, updated, assistant));
+        applied = true;
       },
       context,
       key,
@@ -304,6 +337,7 @@ export const saveMessageContent = async ({
       replaceMessages,
       write: pending.write,
     });
+    return applied;
   } finally {
     pending.release();
   }
