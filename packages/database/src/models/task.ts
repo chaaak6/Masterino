@@ -6,16 +6,36 @@ import type {
   WorkspaceDocNode,
   WorkspaceTreeNode,
 } from '@lobechat/types';
-import { and, desc, eq, gte, inArray, isNotNull, isNull, ne, notInArray, sql } from 'drizzle-orm';
+import {
+  and,
+  desc,
+  eq,
+  exists,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  ne,
+  notExists,
+  notInArray,
+  or,
+  sql,
+} from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 
 import { merge } from '@/utils/merge';
 
 import { documents } from '../schemas/file';
 import type { NewTaskComment, TaskCommentItem } from '../schemas/task';
-import { taskComments, taskDependencies, taskDocuments, tasks } from '../schemas/task';
+import { taskComments, taskDependencies, taskDocuments, taskTopics, tasks } from '../schemas/task';
 import type { LobeChatDatabase } from '../type';
 import { buildWorkspaceWhere } from '../utils/workspace';
+
+const RUN_START_LEASE_EXPIRATION = sql`now() + interval '5 minutes'`;
+const expiredRunStartLease = () => lte(tasks.runStartLeaseExpiresAt, sql`now()`);
+const availableRunStartLease = () => or(isNull(tasks.runStartLeaseId), expiredRunStartLease());
+const withoutPauseReason = sql`coalesce(${tasks.context}, '{}'::jsonb) - 'pauseReason'`;
 
 export class TaskModel {
   private readonly userId: string;
@@ -419,12 +439,248 @@ export class TaskModel {
 
   // ========== Status ==========
 
+  private withoutRunningTopic(id: string) {
+    return notExists(
+      this.db
+        .select({ id: taskTopics.id })
+        .from(taskTopics)
+        .where(and(eq(taskTopics.taskId, id), eq(taskTopics.status, 'running'))),
+    );
+  }
+
+  private canStartAfterDependency(id: string) {
+    return and(
+      availableRunStartLease(),
+      this.withoutRunningTopic(id),
+      or(
+        eq(tasks.status, 'backlog'),
+        and(eq(tasks.status, 'running'), isNotNull(tasks.runStartLeaseId), expiredRunStartLease()),
+      ),
+    );
+  }
+
+  async beginRunStart(id: string, leaseId: string, expectedStatus: string, restartClock: boolean) {
+    const started = await this.db
+      .update(tasks)
+      .set({
+        context: withoutPauseReason,
+        currentTopicId: null,
+        error: null,
+        lastHeartbeatAt: new Date(),
+        runStartLeaseExpiresAt: RUN_START_LEASE_EXPIRATION,
+        startedAt: restartClock ? new Date() : undefined,
+        status: 'running',
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(tasks.id, id),
+          this.ownership(),
+          eq(tasks.runStartLeaseId, leaseId),
+          eq(tasks.status, expectedStatus),
+        ),
+      )
+      .returning({ id: tasks.id });
+    return started.length > 0;
+  }
+
+  async claimRunStart(
+    id: string,
+    leaseId: string,
+    afterDependency = false,
+  ): Promise<TaskItem | null> {
+    const claimed = await this.db
+      .update(tasks)
+      .set({ runStartLeaseExpiresAt: RUN_START_LEASE_EXPIRATION, runStartLeaseId: leaseId })
+      .where(
+        and(
+          eq(tasks.id, id),
+          this.ownership(),
+          afterDependency ? this.canStartAfterDependency(id) : availableRunStartLease(),
+        ),
+      )
+      .returning();
+    return claimed[0] ?? null;
+  }
+
+  async renewRunStart(id: string, leaseId: string): Promise<boolean> {
+    // Expiry permits another caller to claim the row. The current owner can
+    // still renew if that claim has not happened; both updates serialize.
+    const renewed = await this.db
+      .update(tasks)
+      .set({ runStartLeaseExpiresAt: RUN_START_LEASE_EXPIRATION })
+      .where(and(eq(tasks.id, id), this.ownership(), eq(tasks.runStartLeaseId, leaseId)))
+      .returning({ id: tasks.id });
+    return renewed.length > 0;
+  }
+
+  async releaseRunStart(id: string, leaseId: string): Promise<void> {
+    await this.db
+      .update(tasks)
+      .set({ runStartLeaseExpiresAt: null, runStartLeaseId: null })
+      .where(and(eq(tasks.id, id), this.ownership(), eq(tasks.runStartLeaseId, leaseId)));
+  }
+
+  async hasActiveRunStart(id: string): Promise<boolean> {
+    const [row] = await this.db
+      .select({ id: tasks.id })
+      .from(tasks)
+      .where(
+        and(
+          eq(tasks.id, id),
+          this.ownership(),
+          sql`not coalesce(${availableRunStartLease()}, false)`,
+        ),
+      );
+    return !!row;
+  }
+
+  async updateCurrentRun(
+    id: string,
+    topicId: string,
+    operationId: string,
+    changes: { completedAt?: Date; error?: string | null; lastHeartbeatAt?: Date; status?: string },
+  ): Promise<TaskItem | null> {
+    const run = this.db
+      .select({ id: taskTopics.id })
+      .from(taskTopics)
+      .where(
+        and(
+          eq(taskTopics.taskId, id),
+          eq(taskTopics.topicId, topicId),
+          eq(taskTopics.operationId, operationId),
+        ),
+      );
+    const [row] = await this.db
+      .update(tasks)
+      .set({ ...changes, updatedAt: new Date() })
+      .where(
+        and(
+          eq(tasks.id, id),
+          this.ownership(),
+          eq(tasks.status, 'running'),
+          eq(tasks.currentTopicId, topicId),
+          exists(run),
+        ),
+      )
+      .returning();
+    return row ?? null;
+  }
+
+  async recordRunStartFailure(
+    id: string,
+    leaseId: string,
+    expectedStatus: string,
+    error: string,
+  ): Promise<void> {
+    await this.db
+      .update(tasks)
+      .set({ context: withoutPauseReason, error, status: 'paused', updatedAt: new Date() })
+      .where(
+        and(
+          eq(tasks.id, id),
+          this.ownership(),
+          eq(tasks.runStartLeaseId, leaseId),
+          eq(tasks.status, expectedStatus),
+          this.withoutRunningTopic(id),
+        ),
+      );
+  }
+
+  async pauseUnstartedTask(id: string, error: string): Promise<void> {
+    await this.db
+      .update(tasks)
+      .set({ context: withoutPauseReason, error, status: 'paused', updatedAt: new Date() })
+      .where(
+        and(
+          eq(tasks.id, id),
+          this.ownership(),
+          eq(tasks.status, 'backlog'),
+          isNull(tasks.runStartLeaseId),
+          this.withoutRunningTopic(id),
+        ),
+      );
+  }
+
+  async pauseAtDependencyCheckpoint(id: string): Promise<boolean> {
+    const paused = await this.db
+      .update(tasks)
+      .set({
+        context: sql`coalesce(${tasks.context}, '{}'::jsonb) || '{"pauseReason":"dependency-checkpoint"}'::jsonb`,
+        error: null,
+        runStartLeaseExpiresAt: null,
+        runStartLeaseId: null,
+        status: 'paused',
+        updatedAt: new Date(),
+      })
+      .where(and(eq(tasks.id, id), this.ownership(), this.canStartAfterDependency(id)))
+      .returning({ id: tasks.id });
+    return paused.length > 0;
+  }
+
+  async updateUserStatus(
+    id: string,
+    status: string,
+    extra: { completedAt?: Date; error?: string | null; lastHeartbeatAt?: Date; startedAt?: Date },
+    prepare: (db: LobeChatDatabase, task: TaskItem, hasActiveLease: boolean) => Promise<boolean>,
+  ) {
+    return this.db.transaction(async (tx) => {
+      const where = and(eq(tasks.id, id), this.ownership());
+      const [locked] = await tx
+        .select({
+          hasActiveLease: sql<boolean>`not coalesce(${availableRunStartLease()}, false)`,
+          task: tasks,
+        })
+        .from(tasks)
+        .where(where)
+        .for('update');
+      if (!locked) return null;
+      const { hasActiveLease, task: previous } = locked;
+      // Topic registration takes the same row lock before linking its operation.
+      if (!(await prepare(tx as unknown as LobeChatDatabase, previous, hasActiveLease))) {
+        return { previousStatus: previous.status, task: previous };
+      }
+
+      const [task] = await tx
+        .update(tasks)
+        .set({
+          ...extra,
+          context: withoutPauseReason,
+          runStartLeaseExpiresAt: null,
+          runStartLeaseId: null,
+          status,
+          updatedAt: new Date(),
+        })
+        .where(where)
+        .returning();
+      return { previousStatus: previous.status, task };
+    });
+  }
+
   async updateStatus(
     id: string,
     status: string,
     extra?: { completedAt?: Date; error?: string | null; startedAt?: Date },
   ): Promise<TaskItem | null> {
     return this.update(id, { status, ...extra });
+  }
+
+  async completeIdleSchedule(id: string, expectedStatus: string): Promise<boolean> {
+    const updated = await this.db
+      .update(tasks)
+      .set({ completedAt: new Date(), status: 'completed', updatedAt: new Date() })
+      .where(
+        and(
+          eq(tasks.id, id),
+          this.ownership(),
+          eq(tasks.automationMode, 'schedule'),
+          eq(tasks.status, expectedStatus),
+          availableRunStartLease(),
+          this.withoutRunningTopic(id),
+        ),
+      )
+      .returning({ id: tasks.id });
+    return updated.length > 0;
   }
 
   async batchUpdateStatus(ids: string[], status: string): Promise<number> {
@@ -636,11 +892,16 @@ export class TaskModel {
       const allDone = await this.areAllDependenciesCompleted(dep.taskId);
       if (!allDone) continue;
 
-      // Get the task itself — only unlock if it's in backlog
-      const task = await this.findById(dep.taskId);
-      if (task && task.status === 'backlog') {
-        unlocked.push(task);
-      }
+      // Retry a running task only when its startup lease expired before any
+      // running topic was registered. Claiming the lease rechecks this state.
+      const [task] = await this.db
+        .select()
+        .from(tasks)
+        .where(
+          and(eq(tasks.id, dep.taskId), this.ownership(), this.canStartAfterDependency(dep.taskId)),
+        )
+        .limit(1);
+      if (task) unlocked.push(task);
     }
 
     return unlocked;

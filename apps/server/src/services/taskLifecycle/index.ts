@@ -64,6 +64,7 @@ const isTerminal = (status: string) => TERMINAL_STATUSES.has(status);
 // move to task.config later if it needs to be tunable per-task.
 const HEARTBEAT_FAILURE_FUSE = 3;
 const AUTOMATION_STOP_REASONS = new Set([
+  'cost_limit',
   'max_steps',
   'repeated_error',
   'time_limit',
@@ -112,18 +113,52 @@ export class TaskLifecycleService {
    * Flow: updateHeartbeat → updateTopicStatus → handoff → review → checkpoint
    */
   async onTopicComplete(params: TopicCompleteParams): Promise<void> {
-    const { taskId, taskIdentifier, topicId, reason, lastAssistantContent, errorMessage } = params;
-
+    const {
+      taskId,
+      taskIdentifier,
+      topicId,
+      operationId,
+      reason,
+      lastAssistantContent,
+      errorMessage,
+    } = params;
+    if (!topicId) return;
+    const failed = reason === 'error' || AUTOMATION_STOP_REASONS.has(reason);
+    const canceled = reason === 'interrupted' || reason === 'canceled';
+    if (reason !== 'done' && !failed && !canceled) return;
     log('onTopicComplete: task=%s topic=%s reason=%s', taskIdentifier, topicId, reason);
 
-    await this.taskModel.updateHeartbeat(taskId);
+    const link = await this.taskTopicModel.findByTopicId(topicId);
+    if (link?.taskId !== taskId || link.operationId !== operationId) {
+      // A queued callback can arrive before startup has committed the link.
+      // The workflow retries this delivery; callbacks for old runs do nothing.
+      if (await this.taskModel.hasActiveRunStart(taskId))
+        throw new Error('Task run registration is pending.');
+      return;
+    }
+    const topicStatus =
+      reason === 'done'
+        ? 'completed'
+        : reason === 'time_limit'
+          ? 'timeout'
+          : failed
+            ? 'failed'
+            : 'canceled';
+    if (link.status !== 'running' && link.status !== topicStatus) return;
+    if (
+      link.status === 'running' &&
+      !(await this.taskTopicModel.finishIfRunning(taskId, topicId, topicStatus, operationId))
+    )
+      return;
 
-    const currentTask = await this.taskModel.findById(taskId);
+    // Compare both identifiers under the task row update. A new start can
+    // replace the operation after the completion was delivered (or during review).
+    const currentTask = await this.taskModel.updateCurrentRun(taskId, topicId, operationId, {
+      lastHeartbeatAt: new Date(),
+    });
+    if (!currentTask) return;
 
     if (reason === 'done') {
-      // 1. Update topic status
-      if (topicId) await this.taskTopicModel.updateStatus(taskId, topicId, 'completed');
-
       // 2. Generate handoff summary + topic title
       if (topicId && lastAssistantContent) {
         await this.generateHandoff(
@@ -146,6 +181,7 @@ export class TaskLifecycleService {
               topicId,
               lastAssistantContent,
               currentTask,
+              operationId,
             )
           : false;
 
@@ -188,22 +224,23 @@ export class TaskLifecycleService {
           (await this.scheduleCapReached(currentTask))
         ) {
           log('cap reached for task=%s — marking completed post-tick', taskIdentifier);
-          await this.taskModel.updateStatus(taskId, 'completed', { completedAt: new Date() });
+          await this.taskModel.updateCurrentRun(taskId, topicId, operationId, {
+            completedAt: new Date(),
+            status: 'completed',
+          });
         } else if (currentTask.automationMode) {
-          await this.taskModel.updateStatus(taskId, 'scheduled', { error: null });
+          await this.taskModel.updateCurrentRun(taskId, topicId, operationId, {
+            error: null,
+            status: 'scheduled',
+          });
         } else if (this.taskModel.shouldPauseOnTopicComplete(currentTask)) {
-          await this.taskModel.updateStatus(taskId, 'paused', { error: null });
+          await this.taskModel.updateCurrentRun(taskId, topicId, operationId, {
+            error: null,
+            status: 'paused',
+          });
         }
       }
-    } else if (reason === 'error' || AUTOMATION_STOP_REASONS.has(reason)) {
-      if (topicId) {
-        await this.taskTopicModel.updateStatus(
-          taskId,
-          topicId,
-          reason === 'time_limit' ? 'timeout' : 'failed',
-        );
-      }
-
+    } else if (failed) {
       const topicSeq = currentTask?.totalTopics || '?';
       const topicRef = topicId ? ` #${topicSeq} (${topicId})` : '';
       const operation = AUTOMATION_STOP_REASONS.has(reason)
@@ -231,14 +268,21 @@ export class TaskLifecycleService {
         type: 'error',
       });
 
-      await this.taskModel.updateStatus(taskId, 'paused');
+      await this.taskModel.updateCurrentRun(taskId, topicId, operationId, { status: 'paused' });
+    } else if (canceled) {
+      await this.taskModel.updateCurrentRun(taskId, topicId, operationId, { status: 'paused' });
     }
 
     // Heartbeat re-arm: re-read task state (status / context may have just
     // been mutated by the branches above) and decide whether to publish the
     // next tick.
     const finalTask = await this.taskModel.findById(taskId);
-    if (finalTask) await this.maybeRearmHeartbeat(finalTask, reason);
+    if (
+      finalTask?.currentTopicId === topicId &&
+      (await this.taskTopicModel.findByTopicId(topicId))?.operationId === operationId
+    ) {
+      await this.maybeRearmHeartbeat(finalTask, reason);
+    }
   }
 
   /**
@@ -631,7 +675,8 @@ export class TaskLifecycleService {
     taskIdentifier: string,
     topicId: string,
     content: string,
-    currentTask: any,
+    currentTask: TaskItem,
+    operationId: string,
   ): Promise<boolean> {
     const reviewConfig = this.taskModel.getReviewConfig(currentTask);
     if (!reviewConfig?.enabled || !reviewConfig.rubrics?.length) return false;
@@ -671,6 +716,13 @@ export class TaskLifecycleService {
         // Judge is a trusted accept signal — the brief is created already-resolved
         // (no actionable buttons in the UI) and the task transitions to 'completed'.
         const now = new Date();
+        const completed = await this.taskModel.updateCurrentRun(taskId, topicId, operationId, {
+          completedAt: now,
+          error: null,
+          status: 'completed',
+        });
+        if (!completed) return true;
+        await this.cascadeAfterAutoComplete(taskId);
         await this.briefModel.create({
           agentId: currentTask?.assigneeAgentId || undefined,
           priority: 'info',
@@ -683,8 +735,6 @@ export class TaskLifecycleService {
           trigger: 'task',
           type: 'result',
         });
-        await this.taskModel.updateStatus(taskId, 'completed', { error: null });
-        await this.cascadeAfterAutoComplete(taskId);
         return true;
       }
 
@@ -700,7 +750,10 @@ export class TaskLifecycleService {
         });
 
         // Pause so the webhook / polling loop can pick up and re-run
-        await this.taskModel.updateStatus(taskId, 'paused', { error: null });
+        await this.taskModel.updateCurrentRun(taskId, topicId, operationId, {
+          error: null,
+          status: 'paused',
+        });
         return true;
       }
 
@@ -717,7 +770,10 @@ export class TaskLifecycleService {
         trigger: 'task',
         type: 'result',
       });
-      await this.taskModel.updateStatus(taskId, 'paused', { error: null });
+      await this.taskModel.updateCurrentRun(taskId, topicId, operationId, {
+        error: null,
+        status: 'paused',
+      });
       return true;
     } catch (e) {
       console.warn('[TaskLifecycle] auto-review failed:', e);
