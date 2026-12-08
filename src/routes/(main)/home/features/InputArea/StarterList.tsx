@@ -11,6 +11,7 @@ import {
 } from '@/business/client/hooks/useBusinessAgentMode';
 import type { HomeNewModelItem } from '@/business/client/hooks/useHomeNewModels';
 import { useHomeNewModels } from '@/business/client/hooks/useHomeNewModels';
+import { useChatEligibleModelList } from '@/components/ModelSelect/hooks';
 import { isProductFeatureEnabled } from '@/config/productFeatures';
 import { usePermission } from '@/hooks/usePermission';
 import { useStableNavigate } from '@/hooks/useStableNavigate';
@@ -19,7 +20,12 @@ import { useAgentStore } from '@/store/agent';
 import { agentByIdSelectors } from '@/store/agent/selectors';
 
 import { useResolvedHomeAgentId } from '../AgentSelect/useResolvedHomeAgentId';
-import { DEFAULT_HOME_NEW_MODELS, NEW_CHAT_PROVIDER } from './starterModels';
+import {
+  DEFAULT_HOME_NEW_MODELS,
+  NEW_CHAT_MODEL,
+  NEW_CHAT_PROVIDER,
+  resolveAihubDefaultModel,
+} from './starterModels';
 
 const styles = createStaticStyles(({ css, cssVar }) => ({
   button: css`
@@ -47,16 +53,22 @@ const getStarterItemProvider = (item: HomeNewModelItem) => item.provider ?? NEW_
 const skeletonWidths = [112, 150, 126, 138];
 
 const StarterList = memo(() => {
-  const { t } = useTranslation('home');
+  const { t } = useTranslation(['home', 'components']);
   const navigate = useStableNavigate();
   const { message } = App.useApp();
   const { agentId: activeAgentId } = useResolvedHomeAgentId();
   const { allowed: canCreateContent, reason } = usePermission('create_content');
   const updateAgentConfigById = useAgentStore((s) => s.updateAgentConfigById);
   const [switchingKey, setSwitchingKey] = useState<string | null>(null);
+  const defaultModel = resolveAihubDefaultModel(useChatEligibleModelList());
   const defaultItems = useMemo(
-    () => DEFAULT_HOME_NEW_MODELS.map((item) => ({ ...item, title: t('starter.aihubDefault') })),
-    [t],
+    () =>
+      DEFAULT_HOME_NEW_MODELS.map((item) => ({
+        ...item,
+        model: defaultModel ?? item.model,
+        title: t('starter.aihubDefault'),
+      })),
+    [defaultModel, t],
   );
   const { isLoading, items } = useHomeNewModels(defaultItems);
   const applyBusinessModelModeConfig = useBusinessModelModeConfig();
@@ -154,10 +166,18 @@ const StarterList = memo(() => {
         : visibleItems.map((item) => {
             const key = getStarterItemKey(item);
             const isSwitching = switchingKey === key;
+            const unavailable =
+              !defaultModel &&
+              item.type === 'chat' &&
+              item.model === NEW_CHAT_MODEL &&
+              getStarterItemProvider(item) === NEW_CHAT_PROVIDER;
+            const disabledReason = canCreateContent
+              ? unavailable && t('components:ModelSwitchPanel.detail.managed.unavailable')
+              : reason;
             const button = (
               <Button
                 className={cx(styles.button)}
-                disabled={!canCreateContent || (!!switchingKey && !isSwitching)}
+                disabled={!canCreateContent || unavailable || (!!switchingKey && !isSwitching)}
                 icon={<ModelIcon model={item.iconModel ?? item.model} size={18} />}
                 key={key}
                 loading={isSwitching}
@@ -169,9 +189,9 @@ const StarterList = memo(() => {
               </Button>
             );
 
-            if (!canCreateContent) {
+            if (disabledReason) {
               return (
-                <Tooltip key={key} title={reason}>
+                <Tooltip key={key} title={disabledReason}>
                   <div>{button}</div>
                 </Tooltip>
               );
