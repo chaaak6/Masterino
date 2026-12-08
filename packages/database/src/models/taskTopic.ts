@@ -82,6 +82,7 @@ export class TaskTopicModel {
     taskId: string,
     topicId: string,
     status: 'canceled' | 'completed' | 'failed' | 'timeout' = 'canceled',
+    operationId?: string,
   ): Promise<boolean> {
     const result = await this.db
       .update(taskTopics)
@@ -91,6 +92,7 @@ export class TaskTopicModel {
           eq(taskTopics.taskId, taskId),
           eq(taskTopics.topicId, topicId),
           eq(taskTopics.status, 'running'),
+          operationId ? eq(taskTopics.operationId, operationId) : undefined,
           this.ownership(),
         ),
       )

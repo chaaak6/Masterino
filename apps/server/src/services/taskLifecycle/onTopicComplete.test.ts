@@ -18,6 +18,7 @@ const baseTask = (overrides: Partial<TaskItem> = {}): TaskItem =>
     automationMode: 'heartbeat',
     config: {},
     context: {},
+    currentTopicId: 'topic-1',
     error: null,
     heartbeatInterval: 30,
     heartbeatTimeout: 600,
@@ -33,8 +34,6 @@ describe('TaskLifecycleService.onTopicComplete', () => {
   let service: TaskLifecycleService;
   let updateStatus: ReturnType<typeof vi.fn>;
   let findById: ReturnType<typeof vi.fn>;
-  let updateHeartbeat: ReturnType<typeof vi.fn>;
-  let updateTopicStatus: ReturnType<typeof vi.fn>;
   let createBrief: ReturnType<typeof vi.fn>;
   let getReviewConfig: ReturnType<typeof vi.fn>;
 
@@ -45,20 +44,27 @@ describe('TaskLifecycleService.onTopicComplete', () => {
 
     updateStatus = vi.fn().mockResolvedValue(null);
     findById = vi.fn();
-    updateHeartbeat = vi.fn().mockResolvedValue(undefined);
-    updateTopicStatus = vi.fn().mockResolvedValue(undefined);
     createBrief = vi.fn().mockResolvedValue(undefined);
     getReviewConfig = vi.fn().mockReturnValue(undefined);
 
     const taskModel = (service as any).taskModel;
     taskModel.updateStatus = updateStatus;
     taskModel.findById = findById;
-    taskModel.updateHeartbeat = updateHeartbeat;
+    taskModel.updateCurrentRun = vi.fn(async (id, topicId, _operationId, { status, ...extra }) => {
+      const task = await findById(id);
+      if (task?.currentTopicId !== topicId || task.status !== 'running') return null;
+      if (status)
+        return updateStatus(id, status, Object.keys(extra).length ? extra : undefined, 'running');
+      return task;
+    });
     taskModel.getReviewConfig = getReviewConfig;
     // Default checkpoint behavior: pause after topic complete
     taskModel.shouldPauseOnTopicComplete = vi.fn().mockReturnValue(true);
     // Avoid generateHandoff side effects by skipping when lastAssistantContent is undefined
-    (service as any).taskTopicModel.updateStatus = updateTopicStatus;
+    (service as any).taskTopicModel.findByTopicId = vi
+      .fn()
+      .mockResolvedValue({ operationId: 'op-1', status: 'running', taskId: 'task-1' });
+    (service as any).taskTopicModel.finishIfRunning = vi.fn().mockResolvedValue(true);
     (service as any).briefModel.create = createBrief;
     (service as any).briefModel.hasUnresolvedUrgentByTask = vi.fn().mockResolvedValue(false);
   });
@@ -81,7 +87,7 @@ describe('TaskLifecycleService.onTopicComplete', () => {
         topicId: 'topic-1',
       });
 
-      expect(finishIfRunning).toHaveBeenCalledWith('task-1', 'topic-1', 'completed');
+      expect(finishIfRunning).toHaveBeenCalledWith('task-1', 'topic-1', 'completed', 'op-1');
       expect(updateStatus).not.toHaveBeenCalled();
       expect(createBrief).not.toHaveBeenCalled();
     });

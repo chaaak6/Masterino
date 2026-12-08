@@ -1001,6 +1001,51 @@ describe('Task Router Integration', () => {
       },
     );
 
+    it('keeps a healthy task unchanged when the requested continuation does not belong to it', async () => {
+      const task = await createAssigned('Reject stale continuations');
+      await expect(
+        caller.run({ continueTopicId: testTopicId, id: task.data.id }),
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      expect((await caller.find({ id: task.data.id })).data).toMatchObject({
+        error: null,
+        status: 'backlog',
+      });
+      expect(mockExecAgent).not.toHaveBeenCalled();
+    });
+
+    it('ignores an old completion arriving after a new operation registers', async () => {
+      const task = await createAssigned('Late completion belongs only to the original run');
+      await caller.run({ id: task.data.id });
+      await caller.updateStatus({ id: task.data.id, status: 'paused' });
+      const newTopic = await createTestTopic(serverDB, userId, 'tpc_new_run');
+      mockExecAgent.mockResolvedValueOnce({
+        operationId: 'op_new',
+        success: true,
+        topicId: newTopic,
+      });
+      await caller.run({ id: task.data.id });
+
+      const { TaskLifecycleService } = await vi.importActual<
+        typeof import('@/server/services/taskLifecycle')
+      >('@/server/services/taskLifecycle');
+      const lifecycle = new TaskLifecycleService(serverDB, userId);
+      await lifecycle.onTopicComplete({
+        operationId: 'op_test',
+        reason: 'done',
+        taskId: task.data.id,
+        taskIdentifier: task.data.identifier,
+        topicId: testTopicId,
+      });
+
+      const { data: topics } = await caller.getTopics({ id: task.data.id });
+      expect(topics.find((topic) => topic.id === testTopicId)?.status).toBe('canceled');
+      expect(topics.find((topic) => topic.id === newTopic)?.status).toBe('running');
+      expect((await caller.find({ id: task.data.id })).data).toMatchObject({
+        currentTopicId: newTopic,
+        status: 'running',
+      });
+    });
+
     it('does not stamp the schedule cap while a paused task is still preparing', async () => {
       const task = await createAssigned('Defer schedule arming');
       const model = new TaskModel(serverDB, userId);

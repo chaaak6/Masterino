@@ -2057,7 +2057,7 @@ export class AiAgentService {
           completionWebhook: hooks?.find((h) => h.type === 'onComplete')?.webhook,
           // Store deviceId + heteroType so interruptTask can cancel remote processes
           ...(isRemoteHetero && remoteDeviceId
-            ? { deviceId: remoteDeviceId, heteroType }
+            ? { deviceId: remoteDeviceId, heteroType, startedAt: new Date().toISOString() }
             : undefined),
           operationId,
           scope: appContext?.scope ?? undefined,
@@ -4414,12 +4414,32 @@ export class AiAgentService {
     return usage.llm?.tokens?.total;
   }
 
-  async isTaskOperationActive(operationId: string, topicId: string): Promise<boolean> {
+  async isTaskOperationActive(
+    operationId: string,
+    topicId: string,
+    lastHeartbeatAt?: Date | null,
+  ): Promise<boolean> {
     const topic = await this.topicModel.findById(topicId);
-    const remote = topic?.metadata?.runningOperation as
-      | { heteroType?: string; operationId?: string }
-      | undefined;
-    if (remote?.operationId === operationId && remote.heteroType) return true;
+    const remote = topic?.metadata?.runningOperation;
+    if (
+      topic &&
+      remote?.operationId === operationId &&
+      remote.deviceId &&
+      remote.heteroType &&
+      isRemoteHeterogeneousType(remote.heteroType)
+    ) {
+      // Metadata can outlive the device process. The runner still requires an
+      // acknowledged cancellation before reclaiming a run with an older signal.
+      const lastSignal = Math.max(
+        new Date(topic.updatedAt).getTime(),
+        lastHeartbeatAt?.getTime() ?? 0,
+      );
+      const completed =
+        remote.startedAt &&
+        topic.completedAt &&
+        new Date(topic.completedAt) >= new Date(remote.startedAt);
+      return !completed && Date.now() - lastSignal < 5 * 60_000;
+    }
     return this.agentRuntimeService.isOperationActive(operationId);
   }
 
@@ -4466,14 +4486,18 @@ export class AiAgentService {
     // is independent of the local operation registry.
     if (topicId) {
       const topic = await this.topicModel.findById(topicId);
-      const runningOp = (topic?.metadata as any)?.runningOperation as
-        | { deviceId?: string; heteroType?: string; operationId?: string }
-        | undefined;
+      const runningOp = topic?.metadata?.runningOperation;
 
       if (
         runningOp?.deviceId &&
         runningOp.heteroType &&
-        isRemoteHeterogeneousType(runningOp.heteroType)
+        isRemoteHeterogeneousType(runningOp.heteroType) &&
+        (!runningOp.operationId || runningOp.operationId === resolvedOperationId) &&
+        !(
+          runningOp.startedAt &&
+          topic?.completedAt &&
+          new Date(topic.completedAt) >= new Date(runningOp.startedAt)
+        )
       ) {
         const taskId = runningOp.operationId ?? resolvedOperationId;
         log(
@@ -4482,7 +4506,7 @@ export class AiAgentService {
           runningOp.deviceId,
           taskId,
         );
-        await deviceGateway
+        const remoteResult = await deviceGateway
           .executeToolCall(
             { deviceId: runningOp.deviceId, userId: this.userId },
             {
@@ -4495,7 +4519,11 @@ export class AiAgentService {
           .catch((err) => {
             if (requireRemoteAcknowledgement) throw err;
             log('interruptTask: cancelHeteroTask dispatch failed: %O', err);
+            return undefined;
           });
+        if (requireRemoteAcknowledgement && !remoteResult?.success) {
+          throw new Error('Could not confirm that the device stopped the task.');
+        }
       }
     }
 

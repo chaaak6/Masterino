@@ -28,6 +28,12 @@ class RunningTaskTopicError extends TRPCError {
   }
 }
 
+class InvalidContinuationError extends TRPCError {
+  constructor() {
+    super({ code: 'NOT_FOUND', message: 'Task topic not found.' });
+  }
+}
+
 class TaskRunStartBusyError extends TRPCError {
   constructor() {
     super({ code: 'CONFLICT', message: 'Task is already starting a run.' });
@@ -89,6 +95,7 @@ export class TaskRunnerService {
     let mayOwnLease = true;
     let unregisteredOperation: ExecAgentResult | undefined;
     let expectedFailureStatus = resolved.status;
+    const registration = Promise.withResolvers<boolean>();
 
     try {
       const task = await this.taskModel.claimRunStart(taskId, leaseId, afterDependency);
@@ -105,6 +112,13 @@ export class TaskRunnerService {
           .catch((error) => log('runTask: failed to renew start lease for %s: %O', taskId, error));
       }, RUN_START_RENEWAL_INTERVAL_MS).unref();
 
+      const existingTopics = await this.taskTopicModel.findByTaskId(task.id);
+      const target =
+        continueTopicId && existingTopics.find((topic) => topic.topicId === continueTopicId);
+      if (continueTopicId && !target) {
+        throw new InvalidContinuationError();
+      }
+
       if (!task.assigneeAgentId) {
         const inboxAgent = await this.agentModel.getBuiltinAgent(INBOX_SESSION_ID);
         if (!inboxAgent) {
@@ -120,12 +134,6 @@ export class TaskRunnerService {
       const aiAgentService = new AiAgentService(this.db, this.userId, {
         workspaceId: this.workspaceId,
       });
-      const existingTopics = await this.taskTopicModel.findByTaskId(task.id);
-      const target =
-        continueTopicId && existingTopics.find((topic) => topic.topicId === continueTopicId);
-      if (continueTopicId && !target) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Task topic not found.' });
-      }
       const timedOut =
         !!task.lastHeartbeatAt &&
         !!task.heartbeatTimeout &&
@@ -134,18 +142,22 @@ export class TaskRunnerService {
       for (const topic of target ? [target] : existingTopics) {
         if (topic.status !== 'running') continue;
         const { operationId, topicId } = topic;
-        if (topicId && operationId) {
-          if (timedOut) {
-            const interrupted = await aiAgentService.interruptTask({
+        if (
+          topicId &&
+          operationId &&
+          (timedOut ||
+            !(await aiAgentService.isTaskOperationActive(
               operationId,
-              requireRemoteAcknowledgement: true,
               topicId,
-            });
-            if (interrupted.success || interrupted.operationInactive) {
-              await this.taskTopicModel.finishIfRunning(task.id, topicId, 'timeout');
-              continue;
-            }
-          } else if (!(await aiAgentService.isTaskOperationActive(operationId, topicId))) {
+              task.lastHeartbeatAt,
+            )))
+        ) {
+          const interrupted = await aiAgentService.interruptTask({
+            operationId,
+            requireRemoteAcknowledgement: true,
+            topicId,
+          });
+          if (interrupted.success || interrupted.operationInactive) {
             await this.taskTopicModel.finishIfRunning(task.id, topicId, 'timeout');
             continue;
           }
@@ -230,6 +242,7 @@ export class TaskRunnerService {
         hooks: [
           {
             handler: async (event) => {
+              if (!(await registration.promise)) return;
               await taskLifecycle.onTopicComplete({
                 errorMessage: event.errorMessage,
                 lastAssistantContent: event.lastAssistantContent,
@@ -297,6 +310,7 @@ export class TaskRunnerService {
         throw new TRPCError({ code: 'CONFLICT', message: 'Task run startup lease was lost.' });
       }
       unregisteredOperation = undefined;
+      registration.resolve(true);
 
       return {
         ...result,
@@ -322,7 +336,10 @@ export class TaskRunnerService {
             ),
           );
       }
-      if (mayOwnLease && !(error instanceof RunningTaskTopicError)) {
+      if (
+        mayOwnLease &&
+        !(error instanceof RunningTaskTopicError || error instanceof InvalidContinuationError)
+      ) {
         await this.taskModel
           .recordRunStartFailure(
             taskId,
@@ -337,6 +354,7 @@ export class TaskRunnerService {
 
       throw error;
     } finally {
+      registration.resolve(false);
       clearInterval(renewalTimer);
       // A claim may have committed before its response was lost.
       if (mayOwnLease) {

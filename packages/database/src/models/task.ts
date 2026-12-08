@@ -10,6 +10,7 @@ import {
   and,
   desc,
   eq,
+  exists,
   gte,
   inArray,
   isNotNull,
@@ -170,20 +171,13 @@ export class TaskModel {
   async update(
     id: string,
     data: Partial<Omit<NewTask, 'id' | 'identifier' | 'seq' | 'createdByUserId'>>,
-    expectedStatus?: string,
   ): Promise<TaskItem | null> {
     if (Object.keys(data).length === 0) return this.findById(id);
 
     const updated = await this.db
       .update(tasks)
       .set({ ...data, updatedAt: new Date() })
-      .where(
-        and(
-          eq(tasks.id, id),
-          this.ownership(),
-          expectedStatus ? eq(tasks.status, expectedStatus) : undefined,
-        ),
-      )
+      .where(and(eq(tasks.id, id), this.ownership()))
       .returning();
     return updated[0] || null;
   }
@@ -470,6 +464,7 @@ export class TaskModel {
       .update(tasks)
       .set({
         context: withoutPauseReason,
+        currentTopicId: null,
         error: null,
         lastHeartbeatAt: new Date(),
         runStartLeaseExpiresAt: RUN_START_LEASE_EXPIRATION,
@@ -524,6 +519,52 @@ export class TaskModel {
       .update(tasks)
       .set({ runStartLeaseExpiresAt: null, runStartLeaseId: null })
       .where(and(eq(tasks.id, id), this.ownership(), eq(tasks.runStartLeaseId, leaseId)));
+  }
+
+  async hasActiveRunStart(id: string): Promise<boolean> {
+    const [row] = await this.db
+      .select({ id: tasks.id })
+      .from(tasks)
+      .where(
+        and(
+          eq(tasks.id, id),
+          this.ownership(),
+          sql`not coalesce(${availableRunStartLease()}, false)`,
+        ),
+      );
+    return !!row;
+  }
+
+  async updateCurrentRun(
+    id: string,
+    topicId: string,
+    operationId: string,
+    changes: { completedAt?: Date; error?: string | null; lastHeartbeatAt?: Date; status?: string },
+  ): Promise<TaskItem | null> {
+    const run = this.db
+      .select({ id: taskTopics.id })
+      .from(taskTopics)
+      .where(
+        and(
+          eq(taskTopics.taskId, id),
+          eq(taskTopics.topicId, topicId),
+          eq(taskTopics.operationId, operationId),
+        ),
+      );
+    const [row] = await this.db
+      .update(tasks)
+      .set({ ...changes, updatedAt: new Date() })
+      .where(
+        and(
+          eq(tasks.id, id),
+          this.ownership(),
+          eq(tasks.status, 'running'),
+          eq(tasks.currentTopicId, topicId),
+          exists(run),
+        ),
+      )
+      .returning();
+    return row ?? null;
   }
 
   async recordRunStartFailure(
@@ -620,9 +661,8 @@ export class TaskModel {
     id: string,
     status: string,
     extra?: { completedAt?: Date; error?: string | null; startedAt?: Date },
-    expectedStatus?: string,
   ): Promise<TaskItem | null> {
-    return this.update(id, { status, ...extra }, expectedStatus);
+    return this.update(id, { status, ...extra });
   }
 
   async completeIdleSchedule(id: string, expectedStatus: string): Promise<boolean> {
