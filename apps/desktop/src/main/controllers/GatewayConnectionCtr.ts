@@ -65,7 +65,6 @@ import {
   validateOfficeDocument,
   validatePresentation,
   type ValidatePresentationParams,
-  waitForPlatformTaskStatus,
 } from '@lobechat/local-file-shell';
 import { type ILocalSystemService, LocalSystemExecutionRuntime } from '@lobechat/tool-runtime';
 
@@ -1347,14 +1346,12 @@ export default class GatewayConnectionCtr extends ControllerModule {
 
       case 'getHeteroTaskStatus': {
         const { pid, taskId, waitMs } = args as { pid?: number; taskId: string; waitMs?: number };
-        const trackedPid =
-          this.platformTasks.get(taskId)?.pid ??
-          this.recentlyClosedPlatformTasks.get(taskId) ??
-          pid;
-        const state = {
-          status: await waitForPlatformTaskStatus(trackedPid, waitMs),
-          taskId,
-        };
+        const status = await this.recentlyClosedPlatformTasks.getStatus(taskId, {
+          activePid: this.platformTasks.get(taskId)?.pid,
+          fallbackPid: pid,
+          waitMs,
+        });
+        const state = { status, taskId };
         return finish({ content: JSON.stringify(state), state, success: true });
       }
 

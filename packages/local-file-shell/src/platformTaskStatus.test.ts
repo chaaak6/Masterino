@@ -1,14 +1,61 @@
 // @vitest-environment node
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
+import fs from 'node:fs';
 import { promisify } from 'node:util';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 
 import {
+  createRecentPlatformTaskProcesses,
   getPlatformTaskStatus,
   signalDetachedPlatformTask,
   waitForPlatformTaskStatus,
 } from './platformTaskStatus';
+
+it('keeps operation-owned exit evidence when a PID is reused', async () => {
+  const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+    throw Object.assign(new Error('exited'), { code: 'ESRCH' });
+  });
+  try {
+    const history = createRecentPlatformTaskProcesses();
+    history.remember('operation-1', 51);
+    kill.mockClear().mockReturnValue(true);
+
+    await expect(history.getStatus('operation-1', { fallbackPid: 51 })).resolves.toBe('stopped');
+    expect(kill).not.toHaveBeenCalled();
+  } finally {
+    kill.mockRestore();
+  }
+});
+
+it('ignores a Linux zombie while preserving the actual work of any live group member', () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  let descendantState = 'S';
+  const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+  const readdir = vi.spyOn(fs, 'readdirSync').mockReturnValue(['51', '61'] as never);
+  const read = vi
+    .spyOn(fs, 'readFileSync')
+    .mockImplementation((path) =>
+      String(path).endsWith('/51/stat')
+        ? '51 (test leader) Z 1 51 rest'
+        : `61 (test descendant) ${descendantState} 1 51 rest`,
+    );
+  Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
+  try {
+    expect(getPlatformTaskStatus(51)).toBe('running');
+    descendantState = 'Z';
+    expect(getPlatformTaskStatus(51)).toBe('stopped');
+    read.mockImplementation(() => {
+      throw Object.assign(new Error('unreadable'), { code: 'EACCES' });
+    });
+    expect(getPlatformTaskStatus(51)).toBe('unknown');
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+    kill.mockRestore();
+    readdir.mockRestore();
+    read.mockRestore();
+  }
+});
 
 it('detects a detached task after the process that registered it exits', async () => {
   const { stdout } = await promisify(execFile)(process.execPath, [

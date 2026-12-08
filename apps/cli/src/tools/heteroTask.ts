@@ -7,7 +7,6 @@ import type { RemoteHeterogeneousAgentType } from '@lobechat/heterogeneous-agent
 import {
   createRecentPlatformTaskProcesses,
   signalDetachedPlatformTask,
-  waitForPlatformTaskStatus,
 } from '@lobechat/local-file-shell';
 
 import { getTrpcClient } from '../api/client';
@@ -337,8 +336,12 @@ export async function getHeteroTaskStatus({
   taskId: string;
   waitMs?: number;
 }) {
-  const trackedPid = getTask(taskId)?.pid ?? recentlyClosedTasks.get(taskId) ?? pid;
-  return { status: await waitForPlatformTaskStatus(trackedPid, waitMs), taskId };
+  const status = await recentlyClosedTasks.getStatus(taskId, {
+    activePid: getTask(taskId)?.pid,
+    fallbackPid: pid,
+    waitMs,
+  });
+  return { status, taskId };
 }
 
 export async function cancelHeteroTask(params: CancelHeteroTaskParams): Promise<string> {
