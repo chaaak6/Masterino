@@ -82,6 +82,29 @@ describe('Message CRUD Actions', () => {
     expect(store.getState().dbMessages).toEqual(chosen);
   });
 
+  it.each([false, true])('rolls back a failed content save (throws: %s)', async (throws) => {
+    const store = createTestStore({ topicId: 'topic-for-failed-edit' });
+    const row: UIChatMessage = {
+      content: 'Persisted text',
+      createdAt: 1,
+      id: 'message',
+      role: 'user',
+      updatedAt: 1,
+    };
+    const save = vi.spyOn(messageServiceModule.messageService, 'updateMessage');
+    if (throws) save.mockRejectedValue(new Error('Offline'));
+    else save.mockResolvedValue({ success: false });
+
+    await act(async () => {
+      store.getState().replaceMessages([row]);
+      const editing = store.getState().modifyMessageContent(row.id, 'Unsaved edit');
+      if (throws) await expect(editing).rejects.toThrow('Offline');
+      else await editing;
+    });
+
+    expect(store.getState().dbMessages).toEqual([row]);
+  });
+
   describe('createMessage', () => {
     it('should create a message with optimistic update', async () => {
       const createMessageSpy = vi

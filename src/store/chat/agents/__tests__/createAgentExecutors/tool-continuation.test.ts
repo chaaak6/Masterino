@@ -54,6 +54,7 @@ it.each<{
   retryCommit?: boolean;
   snapshot: string;
   toolFailure?: boolean;
+  unrelatedBranch?: boolean;
 }>([
   { assertCachedAcknowledgement: true, callCount: 1, snapshot: 'before tool creation' },
   { assertCachedAcknowledgement: true, callCount: 1, snapshot: 'without the tool parent' },
@@ -81,6 +82,13 @@ it.each<{
   { callCount: 1, snapshot: 'with a pending tool message' },
   { assertCachedAcknowledgement: true, callCount: 2, snapshot: 'before parallel tool creation' },
   { callCount: 1, explicitBranch: true, snapshot: 'on the sibling branch' },
+  {
+    assertCachedAcknowledgement: true,
+    callCount: 1,
+    explicitBranch: true,
+    snapshot: 'after an unrelated branch changed',
+    unrelatedBranch: true,
+  },
   { callCount: 1, compression: 'threshold', snapshot: 'before tool creation' },
   { callCount: 1, compression: 'threshold', snapshot: 'with a pending tool message' },
   { callCount: 1, compression: 'final-preflight', snapshot: 'before tool creation' },
@@ -105,6 +113,7 @@ it.each<{
     retryCommit,
     snapshot,
     toolFailure,
+    unrelatedBranch,
   }) => {
     vi.spyOn(agentService, 'queryAgents').mockResolvedValue([]);
     vi.spyOn(getAgentStoreState(), 'ensureAgentDocuments').mockResolvedValue([]);
@@ -247,6 +256,7 @@ it.each<{
     const commitReceived = Promise.withResolvers<void>();
     const allowCommitResponse = Promise.withResolvers<void>();
     const committedContent = new Map<string, string>();
+    let archive: UIChatMessage | undefined;
     let persistedThroughCommit: UIChatMessage[] = [];
     let failedCommits = 0;
     vi.mocked(messageService.commitToolResult)
@@ -278,9 +288,13 @@ it.each<{
         }
         return { disposition: retryCommit ? 'existing' : 'committed', id };
       });
-    vi.mocked(messageService.getMessages).mockImplementation(async ({ messageIds }) =>
-      persistedThroughCommit.filter(({ id }) => messageIds?.includes(id)),
-    );
+    vi.mocked(messageService.getMessages).mockImplementation(async ({ messageIds }) => {
+      const archivedIds = new Set(archive?.compressedMessages?.map(({ id }) => id));
+      const found = persistedThroughCommit.filter(
+        ({ id }) => messageIds?.includes(id) && !archivedIds.has(id),
+      );
+      return archive && messageIds?.some((id) => archivedIds.has(id)) ? [...found, archive] : found;
+    });
     vi.mocked(messageService.createCompressionGroup).mockResolvedValue({
       messageGroupId: groupId,
       messages: [],
@@ -391,19 +405,16 @@ it.each<{
         ]);
       }
       if (archivedDuringBackoff) {
-        query.replaceMessages(
-          [
-            ...rendererMessages,
-            createAssistantMessage({
-              compressedMessages: persistedThroughCommit.filter(
-                ({ role }) => role === 'assistant' || role === 'tool',
-              ),
-              id: 'summary-during-retry',
-              role: 'compressedGroup',
-            }),
-          ],
-          { context },
+        const archived = persistedThroughCommit.filter(
+          ({ role }) => role === 'assistant' || role === 'tool',
         );
+        archive = createAssistantMessage({
+          compressedMessages: archived,
+          content: 'The command and its recorded output were archived.',
+          id: 'summary-during-retry',
+          role: 'compressedGroup',
+        });
+        query.replaceMessages([...rendererMessages, archive], { context });
       }
       const staleMessages =
         snapshot === 'with a pending tool message'
@@ -411,7 +422,16 @@ it.each<{
           : snapshot === 'without the tool parent'
             ? pendingSnapshot.filter(({ id }) => id !== 'msg_assistant_1')
             : rendererMessages;
-      query.replaceMessages(staleMessages, { context });
+      if (unrelatedBranch) {
+        const unrelated = createUserMessage({ id: 'other-branch-parent' });
+        query.replaceMessages([...store.dbMessagesMap[messageKey], unrelated], { context });
+        query.replaceMessages(
+          [...staleMessages, { ...unrelated, metadata: { activeBranchIndex: 1 } }],
+          { context },
+        );
+      } else {
+        query.replaceMessages(staleMessages, { context });
+      }
     } finally {
       allowCommitResponse.resolve();
       releaseBackoff.resolve();
@@ -454,7 +474,11 @@ it.each<{
     }
 
     if (archivedDuringBackoff) {
-      expect(store.dbMessagesMap[messageKey].filter(({ role }) => role === 'tool')).toEqual([]);
+      const cached = store.dbMessagesMap[messageKey];
+      expect(cached.filter(({ role }) => role === 'tool')).toEqual([]);
+      expect(cached.find(({ role }) => role === 'compressedGroup')?.compressedMessages).toEqual(
+        expect.arrayContaining(expectedResults),
+      );
     }
 
     const continuation = toolStep.nextContext!;

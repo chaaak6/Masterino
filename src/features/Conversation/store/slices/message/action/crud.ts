@@ -20,9 +20,9 @@ import { type StateCreator } from 'zustand';
 
 import { messageService } from '@/services/message';
 import {
-  blockMissingRowRestoration,
   invalidateMessageWrites,
-  saveOptimisticMessageContent,
+  recordConfirmedBranchChange,
+  saveMessageContent,
   withMessageDeletion,
 } from '@/store/chat/slices/message/utils/pendingMessageWrites';
 import { messageMapKey } from '@/store/chat/utils/messageMapKey';
@@ -400,16 +400,10 @@ export const messageCRUDSlice: StateCreator<
 
   // ===== Update Content ===== //
   updateMessageContent: async (id, content, extra) => {
-    const { context, internal_dispatchMessage, replaceMessages } = get();
-    await saveOptimisticMessageContent({
+    const { context, replaceMessages } = get();
+    await saveMessageContent({
       context,
       id,
-      onOptimisticUpdate: () =>
-        internal_dispatchMessage({
-          id,
-          type: 'updateMessage',
-          value: extra?.tools ? { tools: extra.tools } : { content, editorData: extra?.editorData },
-        }),
       patch: {
         content,
         editorData: extra?.editorData,
@@ -447,17 +441,17 @@ export const messageCRUDSlice: StateCreator<
   updateMessageMetadata: async (id, metadata) => {
     const { internal_dispatchMessage, replaceMessages, context } = get();
 
-    if (metadata.activeBranchIndex !== undefined) {
-      blockMissingRowRestoration(messageMapKey(context));
+    const changesBranch = metadata.activeBranchIndex !== undefined;
+    if (!changesBranch) {
+      internal_dispatchMessage({ id, type: 'updateMessageMetadata', value: metadata });
     }
 
-    // Optimistic update
-    internal_dispatchMessage({ id, type: 'updateMessageMetadata', value: metadata });
-
-    // Persist to database
     const result = await messageService.updateMessageMetadata(id, metadata, context);
-
     if (result?.success && result.messages) {
+      const row = get().dbMessages.find((message) => message.id === id);
+      if (changesBranch && (row?.metadata?.activeBranchIndex ?? 0) !== metadata.activeBranchIndex) {
+        recordConfirmedBranchChange(messageMapKey(context), id);
+      }
       replaceMessages(result.messages);
     }
   },

@@ -297,6 +297,7 @@ export const createChatStoreToolCallMessageAdapter = ({
           context,
           key,
           readLocal: () => get().dbMessagesMap?.[key] ?? [],
+          replaceMessages: (rows) => get().replaceMessages(rows, { context }),
           signal,
           write: pending.write,
         });

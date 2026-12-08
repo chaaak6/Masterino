@@ -149,7 +149,7 @@ describe('MessageModel.query with MessageGroup aggregation', () => {
       expect(normalMessages.map((m) => m.id)).toEqual(['msg-normal-1', 'msg-normal-2']);
     });
 
-    it('checks requested live message IDs within the current topic and owner', async () => {
+    it('checks requested live and compressed message IDs within the current topic and owner', async () => {
       const otherTopic = 'other-message-topic';
       const otherUser = 'other-message-user';
       await serverDB.insert(users).values({ id: otherUser });
@@ -181,7 +181,14 @@ describe('MessageModel.query with MessageGroup aggregation', () => {
         topicId,
       });
 
-      expect(result.map(({ id }) => id)).toEqual(['selected']);
+      expect(result.map(({ id }) => id)).toEqual(
+        expect.arrayContaining(['selected', 'archived-membership-group']),
+      );
+      expect(result).toHaveLength(2);
+      expect(result.find(({ id }) => id === 'archived-membership-group')).toMatchObject({
+        compressedMessages: [expect.objectContaining({ id: 'archived' })],
+        role: 'compressedGroup',
+      });
     });
 
     it('should handle multiple compression groups correctly', async () => {

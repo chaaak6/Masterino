@@ -25,8 +25,8 @@ import { type StoreSetter } from '@/store/types';
 
 import { dbMessageSelectors } from '../selectors';
 import {
-  blockMissingRowRestoration,
-  saveOptimisticMessageContent,
+  recordConfirmedBranchChange,
+  saveMessageContent,
   withMessageDeletion,
 } from '../utils/pendingMessageWrites';
 
@@ -144,9 +144,11 @@ export class MessageOptimisticUpdateActionImpl {
       const message = dbMessageSelectors.getDbMessageById(id)(this.#get());
       return message ? [message] : [];
     });
-    this.#get().internal_dispatchMessage({ ids, type: 'deleteMessages' }, context);
     const ctx = this.#get().internal_getConversationContext(context);
-    const result = await messageService.removeMessages(ids, ctx);
+    const result = await withMessageDeletion(messageMapKey(ctx), ids, () => {
+      this.#get().internal_dispatchMessage({ ids, type: 'deleteMessages' }, context);
+      return messageService.removeMessages(ids, ctx);
+    });
     if (result?.success) await releaseLocalMessageAttachments(localMessages);
     if (result?.success && result.messages) {
       this.#get().replaceMessages(result.messages, { context: ctx });
@@ -171,7 +173,7 @@ export class MessageOptimisticUpdateActionImpl {
     const ctx = this.#get().internal_getConversationContext(context);
     const key = messageMapKey(ctx);
 
-    await saveOptimisticMessageContent({
+    await saveMessageContent({
       context: ctx,
       id,
       onOptimisticUpdate: () => {
@@ -224,12 +226,24 @@ export class MessageOptimisticUpdateActionImpl {
     const { internal_dispatchMessage, refreshMessages, replaceMessages } = this.#get();
 
     const ctx = this.#get().internal_getConversationContext(context);
-    if (metadata.activeBranchIndex !== undefined) blockMissingRowRestoration(messageMapKey(ctx));
-    internal_dispatchMessage({ id, type: 'updateMessageMetadata', value: metadata }, context);
+    const key = messageMapKey(ctx);
+    const changesBranch = metadata.activeBranchIndex !== undefined;
+    if (!changesBranch) {
+      internal_dispatchMessage({ id, type: 'updateMessageMetadata', value: metadata }, context);
+    }
 
     const result = await messageService.updateMessageMetadata(id, metadata, ctx);
 
     if (result?.success && result.messages) {
+      if (changesBranch) {
+        const row = this.#get().dbMessagesMap[key]?.find((message) => message.id === id);
+        if ((row?.metadata?.activeBranchIndex ?? 0) !== metadata.activeBranchIndex) {
+          recordConfirmedBranchChange(key, id);
+        }
+        if (context?.preserveLoadedMessages) {
+          internal_dispatchMessage({ id, type: 'updateMessageMetadata', value: metadata }, context);
+        }
+      }
       if (!context?.preserveLoadedMessages) replaceMessages(result.messages, { context: ctx });
     } else {
       await refreshMessages();

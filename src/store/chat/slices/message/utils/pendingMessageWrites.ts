@@ -2,10 +2,11 @@ import type { UIChatMessage, UpdateMessageParams } from '@lobechat/types';
 
 import { type MessageQueryContext, messageService } from '@/services/message';
 import { getCompressedMessageIds } from '@/store/chat/utils/compression';
-import { messageMapKey,type MessageMapKeyInput } from '@/store/chat/utils/messageMapKey';
+import { messageMapKey, type MessageMapKeyInput } from '@/store/chat/utils/messageMapKey';
 import { merge } from '@/utils/merge';
 
 interface PendingMessageWrite {
+  ancestors: ReadonlySet<string>;
   assistant?: UIChatMessage;
   branchChanged?: boolean;
   id: string;
@@ -23,12 +24,19 @@ const pendingWrites = new Map<string, Set<PendingMessageWrite>>();
 const pendingDeletions = new Map<string, Set<PendingMessageDeletion>>();
 
 export const trackMessageWrite = (key: string, id: string, rows: UIChatMessage[]) => {
-  const row = rows.find((message) => message.id === id);
+  const byId = new Map(rows.map((message) => [message.id, message]));
+  const row = byId.get(id);
+  const ancestors = new Set<string>();
+  for (let parentId = row?.parentId; parentId && !ancestors.has(parentId); ) {
+    ancestors.add(parentId);
+    parentId = byId.get(parentId)?.parentId;
+  }
   const assistant =
     row?.role === 'tool'
       ? rows.find((message) => message.id === row.parentId && message.role === 'assistant')
       : undefined;
   const write: PendingMessageWrite = {
+    ancestors,
     assistant,
     id,
     parentId: row?.parentId,
@@ -60,8 +68,10 @@ export const invalidateMessageWrites = (key: string, ids?: readonly string[]) =>
   }
 };
 
-export const blockMissingRowRestoration = (key: string) => {
-  for (const write of pendingWrites.get(key) ?? []) write.branchChanged = true;
+export const recordConfirmedBranchChange = (key: string, forkId: string) => {
+  for (const write of pendingWrites.get(key) ?? []) {
+    if (write.ancestors.has(forkId)) write.branchChanged = true;
+  }
 };
 
 export const recordMessageSnapshot = (
@@ -72,10 +82,6 @@ export const recordMessageSnapshot = (
   if (!pendingWrites.has(key)) return;
   const byId = new Map(before.map((message) => [message.id, message]));
   for (const message of messages) {
-    if (message.role === 'compressedGroup') {
-      invalidateMessageWrites(key, getCompressedMessageIds(message));
-    }
-
     const old = byId.get(message.id);
     const selectedBranch = message.metadata?.activeBranchIndex;
     if (
@@ -84,7 +90,7 @@ export const recordMessageSnapshot = (
       (old.metadata?.activeBranchIndex ?? 0) !== selectedBranch &&
       new Date(message.updatedAt).getTime() >= new Date(old.updatedAt).getTime()
     ) {
-      blockMissingRowRestoration(key);
+      recordConfirmedBranchChange(key, message.id);
     }
   }
 };
@@ -125,12 +131,20 @@ const waitForMessageDeletions = async (key: string, write: PendingMessageWrite) 
   }
 };
 
+const isArchivedIn = (messages: UIChatMessage[], write: PendingMessageWrite) =>
+  messages.some(
+    (message) =>
+      message.role === 'compressedGroup' &&
+      overlapsWrite(new Set(getCompressedMessageIds(message)), write),
+  );
+
 const confirmMembership = async (
   ids: string[],
   context: MessageQueryContext,
   signal?: AbortSignal,
 ) => {
   const remaining = new Set(ids);
+  const groups = new Map<string, UIChatMessage>();
   // New servers filter by ID. Older servers return their regular pages, so
   // still require positive evidence for every restored row.
   const pageSize = 1000;
@@ -139,10 +153,18 @@ const confirmMembership = async (
       { ...context, current, messageIds: ids, pageSize },
       signal && { signal },
     );
-    for (const { id } of page) remaining.delete(id);
+    for (const row of page) {
+      remaining.delete(row.id);
+      if (row.role !== 'compressedGroup') continue;
+      const archived = getCompressedMessageIds(row);
+      const relevant = archived.filter((id) => remaining.has(id));
+      if (!relevant.length) continue;
+      groups.set(row.id, row);
+      for (const id of relevant) remaining.delete(id);
+    }
     if (page.length < pageSize) break;
   }
-  return remaining.size === 0;
+  return { confirmed: remaining.size === 0, groups: [...groups.values()] };
 };
 
 interface AcknowledgedMessageProjection {
@@ -158,6 +180,7 @@ export const projectAcknowledgedMessageWrite = async ({
   context,
   key,
   readLocal,
+  replaceMessages,
   signal,
   write,
 }: {
@@ -165,6 +188,7 @@ export const projectAcknowledgedMessageWrite = async ({
   context: MessageQueryContext;
   key: string;
   readLocal: () => UIChatMessage[];
+  replaceMessages: (messages: UIChatMessage[]) => void;
   signal?: AbortSignal;
   write: PendingMessageWrite;
 }) => {
@@ -177,11 +201,15 @@ export const projectAcknowledgedMessageWrite = async ({
     );
 
   let local = readLocal();
+  // Pending compression can roll back. A snapshot hides the rows only while
+  // they are grouped; a successful finalize explicitly invalidates the write.
+  if (isArchivedIn(local, write)) return;
   const ids = missingFrom(local);
   if (ids.length) {
     if (write.branchChanged) return;
+    let membership: Awaited<ReturnType<typeof confirmMembership>>;
     try {
-      if (!(await confirmMembership(ids, context, signal))) return;
+      membership = await confirmMembership(ids, context, signal);
     } catch {
       // Continue the run with its acknowledged result while the renderer lacks
       // enough information to restore a row.
@@ -190,7 +218,20 @@ export const projectAcknowledgedMessageWrite = async ({
     await waitForMessageDeletions(key, write);
     if (write.removed || write.branchChanged || signal?.aborted) return;
     local = readLocal();
-    if (missingFrom(local).some((id) => !ids.includes(id))) return;
+    if (isArchivedIn(local, write)) return;
+    const missing = missingFrom(local);
+    if (membership.groups.length && missing.length) {
+      const groups = new Map(membership.groups.map((group) => [group.id, group]));
+      const archivedIds = new Set(membership.groups.flatMap(getCompressedMessageIds));
+      const kept = local.filter(({ id }) => !groups.has(id) && !archivedIds.has(id));
+      replaceMessages(
+        [...kept, ...groups.values()].sort(
+          (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+        ),
+      );
+      return;
+    }
+    if (!membership.confirmed || missing.some((id) => !ids.includes(id))) return;
   }
 
   const current = local.find(({ id }) => id === write.id);
@@ -216,7 +257,7 @@ export const putAcknowledgedMessage = (
   return restored;
 };
 
-export const saveOptimisticMessageContent = async ({
+export const saveMessageContent = async ({
   context,
   id,
   onOptimisticUpdate,
@@ -227,7 +268,7 @@ export const saveOptimisticMessageContent = async ({
 }: {
   context: MessageMapKeyInput & MessageQueryContext;
   id: string;
-  onOptimisticUpdate: () => void;
+  onOptimisticUpdate?: () => void;
   patch: Partial<UpdateMessageParams>;
   readLocal: () => UIChatMessage[];
   refreshOnFailure?: () => Promise<void>;
@@ -236,7 +277,7 @@ export const saveOptimisticMessageContent = async ({
   const key = messageMapKey(context);
   const pending = trackMessageWrite(key, id, readLocal());
   try {
-    onOptimisticUpdate();
+    onOptimisticUpdate?.();
     const result = await messageService.updateMessage(id, patch, context);
     if (!result?.success || !result.messages) {
       await refreshOnFailure?.();
@@ -260,6 +301,7 @@ export const saveOptimisticMessageContent = async ({
       context,
       key,
       readLocal,
+      replaceMessages,
       write: pending.write,
     });
   } finally {

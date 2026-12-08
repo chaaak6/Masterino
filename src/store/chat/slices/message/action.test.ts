@@ -743,11 +743,15 @@ describe('chatMessage actions', () => {
       'legacy-second-page',
       'compacted',
       'compacted-then-stale',
+      'rolled-back-compaction',
       'deleted',
       'delete-failed',
       'delete-failed-after-write-ack',
       'deleted-after-write-ack',
+      'bulk-deleted-after-write-ack',
       'remote-deleted',
+      'unrelated-branch',
+      'failed-branch',
       'switched-branch',
       'switched-branch-with-loaded-siblings',
     ])('keeps the current transcript when a content write returns late (%s)', async (scenario) => {
@@ -780,9 +784,17 @@ describe('chatMessage actions', () => {
       };
       const otherBranch = { ...assistant, id: 'sibling-assistant' };
       const switched = [{ ...original, metadata: { activeBranchIndex: 1 } }, otherBranch];
+      const unrelated = { ...original, id: 'unrelated' };
+      const changedUnrelated = { ...unrelated, metadata: { activeBranchIndex: 1 } };
       const verifyMembership = vi
         .spyOn(messageService, 'getMessages')
-        .mockResolvedValue(scenario === 'remote-deleted' ? [] : [assistant]);
+        .mockResolvedValue(
+          scenario === 'remote-deleted'
+            ? []
+            : scenario === 'compacted-then-stale'
+              ? [summary]
+              : [assistant],
+        );
       if (scenario === 'legacy-second-page') {
         verifyMembership.mockResolvedValueOnce(
           Array.from({ length: 1000 }, (_, i) => ({ ...original, id: `page-row-${i}` })),
@@ -794,7 +806,12 @@ describe('chatMessage actions', () => {
       }>();
       vi.spyOn(messageService, 'updateMessage').mockReturnValue(response.promise);
       await act(async () => {
-        result.current.replaceMessages([original, assistant], { context });
+        result.current.replaceMessages(
+          scenario === 'unrelated-branch'
+            ? [original, assistant, unrelated]
+            : [original, assistant],
+          { context },
+        );
         const write = result.current.optimisticUpdateMessageContent(assistant.id, 'Saved reply', {
           imageList: [],
           reasoning: { content: 'final' },
@@ -802,6 +819,10 @@ describe('chatMessage actions', () => {
         });
         if (scenario.startsWith('compacted')) {
           result.current.replaceMessages([summary], { context });
+        }
+        if (scenario === 'rolled-back-compaction') {
+          result.current.replaceMessages([{ ...summary, content: '...' }], { context });
+          result.current.replaceMessages([original, assistant], { context });
         }
         if (
           scenario === 'stale-page' ||
@@ -837,18 +858,42 @@ describe('chatMessage actions', () => {
           });
           await result.current.switchMessageBranch(original.id, 1);
         }
+        if (scenario === 'unrelated-branch') {
+          vi.spyOn(messageService, 'updateMessageMetadata').mockResolvedValueOnce({
+            messages: [original, changedUnrelated],
+            success: true,
+          });
+          await result.current.switchMessageBranch(unrelated.id, 1);
+        }
+        if (scenario === 'failed-branch') {
+          vi.spyOn(messageService, 'updateMessageMetadata').mockRejectedValueOnce(
+            new Error('Branch update failed'),
+          );
+          await expect(result.current.switchMessageBranch(original.id, 1)).rejects.toThrow(
+            'Branch update failed',
+          );
+          result.current.replaceMessages([original], { context });
+        }
         if (scenario.endsWith('after-write-ack')) {
           const removal =
             Promise.withResolvers<Awaited<ReturnType<typeof messageService.removeMessage>>>();
-          vi.spyOn(messageService, 'removeMessage').mockReturnValueOnce(removal.promise);
-          const deleting = result.current.optimisticDeleteMessage(assistant.id);
+          const bulk = scenario.startsWith('bulk-');
+          vi.spyOn(messageService, bulk ? 'removeMessages' : 'removeMessage').mockReturnValueOnce(
+            removal.promise,
+          );
+          const deleting = bulk
+            ? result.current.deleteMessage(assistant.id, undefined, assistant)
+            : result.current.optimisticDeleteMessage(assistant.id);
           response.resolve({ messages: [original, assistant], success: true });
 
           // A reply from the save must wait while the deletion is unresolved.
-          await Promise.resolve();
-          await Promise.resolve();
-          expect(useChatStore.getState().dbMessagesMap[messageMapKey(context)]).toEqual([original]);
-          if (scenario === 'deleted-after-write-ack') {
+          const rowsWhileDeleting = await new Promise<UIChatMessage[]>((resolve) =>
+            setTimeout(
+              () => resolve(useChatStore.getState().dbMessagesMap[messageMapKey(context)]),
+              0,
+            ),
+          );
+          if (scenario !== 'delete-failed-after-write-ack') {
             removal.resolve({ messages: [original], success: true });
             await deleting;
           } else {
@@ -856,6 +901,7 @@ describe('chatMessage actions', () => {
             await expect(deleting).rejects.toThrow('Delete failed');
           }
           await write;
+          expect(rowsWhileDeleting).toEqual([original]);
           return;
         }
         response.resolve({
@@ -875,7 +921,10 @@ describe('chatMessage actions', () => {
           'stale-page',
           'legacy-second-page',
           'delete-failed',
+          'rolled-back-compaction',
           'delete-failed-after-write-ack',
+          'failed-branch',
+          'unrelated-branch',
           'switched-branch-with-loaded-siblings',
         ].includes(scenario)
       ) {
@@ -893,7 +942,7 @@ describe('chatMessage actions', () => {
       } else if (scenario === 'switched-branch') {
         expect(rows).toEqual(switched);
       } else {
-        expect(rows).toEqual([scenario === 'compacted' ? summary : original]);
+        expect(rows).toEqual([scenario.startsWith('compacted') ? summary : original]);
       }
     });
 
