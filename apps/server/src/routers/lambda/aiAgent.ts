@@ -436,6 +436,7 @@ const HeteroFinishSchema = z.object({
       type: z.string(),
     })
     .optional(),
+  final: z.literal(true).optional(),
   operationId: z.string().min(1),
   result: z.enum(['success', 'error', 'cancelled']),
   sessionId: z.string().optional(),
@@ -1377,7 +1378,7 @@ export const aiAgentRouter = router({
    * CLI's own end-event was lost mid-flight.
    */
   heteroFinish: heteroAgentProcedure.input(HeteroFinishSchema).mutation(async ({ input, ctx }) => {
-    const { agentType, error, operationId, result, sessionId, topicId } = input;
+    const { agentType, error, final, operationId, result, sessionId, topicId } = input;
 
     log('heteroFinish: topic=%s op=%s type=%s result=%s', topicId, operationId, agentType, result);
 
@@ -1397,15 +1398,15 @@ export const aiAgentRouter = router({
       const lastAssistantContent = await heteroService.heteroFinish({
         agentType,
         error,
+        ...(final && { final }),
         operationId,
         result,
         sessionId,
         topicId,
       });
 
-      // The signal handler reports cancellation before the CLI sends the
-      // process exit result. Leave the task open for that final delivery.
-      if (result === 'cancelled') return { ack: true as const };
+      // Older CLIs send a provisional cancellation when forwarding the signal.
+      if (result === 'cancelled' && !final) return { ack: true as const };
 
       // Trigger task lifecycle transition — mirrors the onComplete hook that the
       // normal LLM execAgent path dispatches after AgentRuntimeService finishes.
@@ -1433,7 +1434,8 @@ export const aiAgentRouter = router({
               errorMessage: error?.message,
               lastAssistantContent,
               operationId,
-              reason: result === 'success' ? 'done' : 'error',
+              reason:
+                result === 'success' ? 'done' : result === 'cancelled' ? 'interrupted' : 'error',
               taskId: task.id,
               taskIdentifier: task.identifier,
               topicId,

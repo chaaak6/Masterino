@@ -174,6 +174,7 @@ export interface ChatTopicMetadata {
       url: string;
     };
     deviceId?: string;
+    deviceProcessId?: number;
     heteroType?: string;
     operationId: string;
     scope?: string;

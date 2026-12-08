@@ -64,6 +64,7 @@ const isTerminal = (status: string) => TERMINAL_STATUSES.has(status);
 // move to task.config later if it needs to be tunable per-task.
 const HEARTBEAT_FAILURE_FUSE = 3;
 const AUTOMATION_STOP_REASONS = new Set([
+  'cost_limit',
   'max_steps',
   'repeated_error',
   'time_limit',

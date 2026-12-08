@@ -35,6 +35,7 @@ export interface HeterogeneousIngestParams {
 export interface HeterogeneousFinishParams {
   agentType: HeterogeneousAgentType;
   error?: { message: string; type: string };
+  final?: true;
   operationId: string;
   result: HeterogeneousFinishResult;
   /**
@@ -147,7 +148,7 @@ export class HeterogeneousAgentService {
   }
 
   async heteroFinish(params: HeterogeneousFinishParams): Promise<string | undefined> {
-    const { agentType, error, operationId, result, sessionId, topicId } = params;
+    const { agentType, error, final, operationId, result, sessionId, topicId } = params;
 
     log(
       'heteroFinish: user=%s topic=%s op=%s type=%s result=%s sessionId=%s',
@@ -195,7 +196,7 @@ export class HeterogeneousAgentService {
     // completion — mirrors RuntimeExecutors cleanup for the normal LLM path.
     // Transport-level retries of the same result are accepted: BotCallbackService
     // reads the latest DB content each time, so duplicates are idempotent.
-    if (result === 'cancelled') return;
+    if (result === 'cancelled' && !final) return;
 
     let completionWebhook: AgentHookWebhook | undefined;
     let assistantMessageId: string | undefined;
@@ -236,7 +237,8 @@ export class HeterogeneousAgentService {
     if (completionWebhook?.url) {
       try {
         // Map hetero result → reason expected by handleCompletion
-        const reason = result === 'success' ? 'done' : 'error';
+        const reason =
+          result === 'success' ? 'done' : result === 'cancelled' ? 'interrupted' : 'error';
 
         await deliverWebhook(completionWebhook, {
           // Dynamic completion fields (event-like payload)

@@ -42,6 +42,7 @@ import {
   type CreateSpreadsheetParams,
   ExecutionBoundaryError,
   type ExecutionBoundaryTrace,
+  getPlatformTaskStatus,
   inspectOfficeDocument,
   inspectPresentation,
   type InspectPresentationParams,
@@ -1339,6 +1340,15 @@ export default class GatewayConnectionCtr extends ControllerModule {
       case 'cancelHeteroTask': {
         const json = await this.cancelHeteroTask(args as { signal?: string; taskId: string });
         return finish({ content: json, state: safeJsonParse(json), success: true });
+      }
+
+      case 'getHeteroTaskStatus': {
+        const { pid, taskId } = args as { pid?: number; taskId: string };
+        const state = {
+          status: getPlatformTaskStatus(this.platformTasks.get(taskId)?.pid ?? pid),
+          taskId,
+        };
+        return finish({ content: JSON.stringify(state), state, success: true });
       }
 
       default: {

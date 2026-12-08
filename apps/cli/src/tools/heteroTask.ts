@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import type { RemoteHeterogeneousAgentType } from '@lobechat/heterogeneous-agents';
+import { getPlatformTaskStatus } from '@lobechat/local-file-shell';
 
 import { getTrpcClient } from '../api/client';
 import { getTask, listTasks, removeTask, saveTask } from '../daemon/taskRegistry';
@@ -312,6 +313,10 @@ export async function runHeteroTask(params: RunHeteroTaskParams): Promise<string
   }
 
   throw new Error(`Unsupported agentType: ${agentType as string}`);
+}
+
+export async function getHeteroTaskStatus({ pid, taskId }: { pid?: number; taskId: string }) {
+  return { status: getPlatformTaskStatus(getTask(taskId)?.pid ?? pid), taskId };
 }
 
 export async function cancelHeteroTask(params: CancelHeteroTaskParams): Promise<string> {

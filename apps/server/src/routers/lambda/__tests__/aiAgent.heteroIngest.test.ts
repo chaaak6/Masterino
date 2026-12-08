@@ -134,7 +134,7 @@ describe('aiAgentRouter.heteroIngest / heteroFinish', () => {
   });
 
   describe('heteroFinish', () => {
-    it.each(['success', 'error'] as const)(
+    it.each(['success', 'error', 'cancelled'] as const)(
       'leaves a signal notification open for the final %s',
       async (result) => {
         const topicId = await createTestTopic(serverDB, userId);
@@ -155,9 +155,14 @@ describe('aiAgentRouter.heteroIngest / heteroFinish', () => {
         expect(await taskTopicModel.findByTopicId(topicId)).toMatchObject({ status: 'running' });
         expect(await taskModel.findById(task.id)).toMatchObject({ status: 'running' });
 
-        await caller.heteroFinish({ ...input, result });
+        await caller.heteroFinish({
+          ...input,
+          ...(result === 'cancelled' && { final: true as const }),
+          result,
+        });
         expect(await taskTopicModel.findByTopicId(topicId)).toMatchObject({
-          status: result === 'success' ? 'completed' : 'failed',
+          status:
+            result === 'success' ? 'completed' : result === 'cancelled' ? 'canceled' : 'failed',
         });
         expect(await taskModel.findById(task.id)).toMatchObject({ status: 'paused' });
       },

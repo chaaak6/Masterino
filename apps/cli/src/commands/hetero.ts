@@ -522,32 +522,17 @@ const exec = async (options: ExecOptions): Promise<void> => {
     // Ctrl-C → SIGINT to the child's process group.
     // Repeated Ctrl-C escalates to SIGKILL.
     let interrupted = false;
-    const onSigint = async () => {
+    const onSigint = () => {
       if (interrupted) {
         handle.kill('SIGKILL');
         return;
       }
       interrupted = true;
       handle.kill('SIGINT');
-      if (serverIngester && sink) {
-        try {
-          await serverIngester.drain();
-          await sink.finish({ result: 'cancelled' });
-        } catch {
-          // best-effort; process is exiting anyway
-        }
-      }
     };
-    const onSigterm = async () => {
+    const onSigterm = () => {
+      interrupted = true;
       handle.kill('SIGTERM');
-      if (serverIngester && sink) {
-        try {
-          await serverIngester.drain();
-          await sink.finish({ result: 'cancelled' });
-        } catch {
-          // best-effort
-        }
-      }
     };
     process.on('SIGINT', onSigint);
     process.on('SIGTERM', onSigterm);
@@ -585,12 +570,15 @@ const exec = async (options: ExecOptions): Promise<void> => {
         if (emitJsonl) process.stdout.write(`${JSON.stringify(event)}\n`);
         serverIngester?.push(event);
       }
+      await handle.exit;
     } catch (err) {
       log.error(
         'Stream error from agent process:',
         err instanceof Error ? err.message : String(err),
       );
-      if (serverIngester && sink) {
+      if (interrupted) {
+        await handle.exit;
+      } else if (serverIngester && sink) {
         try {
           await serverIngester.drain();
           await sink.finish({
@@ -601,8 +589,10 @@ const exec = async (options: ExecOptions): Promise<void> => {
           // best-effort
         }
       }
-      await dumpAttempt?.close();
-      process.exit(1);
+      if (!interrupted) {
+        await dumpAttempt?.close();
+        process.exit(1);
+      }
     } finally {
       process.off('SIGINT', onSigint);
       process.off('SIGTERM', onSigterm);
@@ -626,6 +616,7 @@ const exec = async (options: ExecOptions): Promise<void> => {
     return {
       code,
       ingestError,
+      interrupted,
       resumeNotFound,
       sawTerminalError,
       sessionId: handle.sessionId,
@@ -665,7 +656,7 @@ const exec = async (options: ExecOptions): Promise<void> => {
   // fresh session.  The server's `heteroSessionId` is updated with the new id,
   // breaking the stale-session loop.
   let result = first;
-  if (first.resumeNotFound) {
+  if (first.resumeNotFound && !first.interrupted) {
     log.info('Resume failed (session not found or context overflow) — retrying without --resume');
     result = await runOneAgent(
       {
@@ -701,6 +692,7 @@ const exec = async (options: ExecOptions): Promise<void> => {
     // pushed terminal error as a failed run so the topic/task is marked failed.
     const exitedClean =
       !result.ingestError && !result.sawTerminalError && (code === 0 || signal === 'SIGTERM');
+    const cancelled = result.interrupted && (signal !== null || code !== 0);
 
     // When the run failed, pass an error detail so the server surfaces a useful
     // message instead of the generic "Agent execution failed" fallback. Prefer
@@ -711,14 +703,15 @@ const exec = async (options: ExecOptions): Promise<void> => {
     const stderrTail = result.stderrContent.trim();
     const errorDetail = result.terminalErrorMessage || stderrTail;
     const finishError =
-      !exitedClean && errorDetail
+      !cancelled && !exitedClean && errorDetail
         ? { message: errorDetail.slice(-1024), type: 'AgentRuntimeError' }
         : undefined;
 
     try {
       await sink.finish({
         error: finishError,
-        result: exitedClean ? 'success' : 'error',
+        ...(cancelled && { final: true as const }),
+        result: cancelled ? 'cancelled' : exitedClean ? 'success' : 'error',
         sessionId,
       });
     } catch (err) {

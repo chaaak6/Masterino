@@ -2215,6 +2215,18 @@ export class AiAgentService {
             userMessageId: userMessageRecord?.id ?? parentMessageId ?? '',
           };
         }
+        const launch = safeParseJSON<{ pid?: number; taskId?: string }>(result.content);
+        if (
+          launch?.taskId === operationId &&
+          typeof launch.pid === 'number' &&
+          Number.isSafeInteger(launch.pid) &&
+          launch.pid > 1 &&
+          launch.pid <= 0x7fff_ffff
+        ) {
+          await this.topicModel
+            .setRunningOperationDeviceProcess(topicId, operationId, launch.pid)
+            .catch((error) => log('execAgent: failed to record remote process id: %O', error));
+        }
       } else {
         // Local CLI hetero (claude-code / codex) — fork between device dispatch
         // and cloud sandbox via the shared execution plan:
@@ -4424,15 +4436,46 @@ export class AiAgentService {
       remote.heteroType &&
       isRemoteHeterogeneousType(remote.heteroType)
     ) {
-      // Remote processes can run silently. The task runner applies the task's
-      // configured heartbeat timeout before trying to reclaim the operation.
       const completed =
         remote.startedAt &&
         topic.completedAt &&
         new Date(topic.completedAt) >= new Date(remote.startedAt);
-      return !completed;
+      if (completed) return false;
+      // Silence alone cannot expire a device run. After a quiet period, ask
+      // the device for positive evidence that the recorded process has exited.
+      if (
+        remote.deviceProcessId &&
+        Date.now() - new Date(topic.updatedAt).getTime() >= 5 * 60_000
+      ) {
+        return !(await this.hasRemoteTaskStopped(
+          remote.deviceId,
+          operationId,
+          remote.deviceProcessId,
+        ));
+      }
+      return true;
     }
     return this.agentRuntimeService.isOperationActive(operationId);
+  }
+
+  private async hasRemoteTaskStopped(
+    deviceId: string,
+    taskId: string,
+    pid?: number,
+  ): Promise<boolean> {
+    const result = await deviceGateway
+      .executeToolCall(
+        { deviceId, userId: this.userId },
+        {
+          apiName: 'getHeteroTaskStatus',
+          arguments: JSON.stringify({ pid, taskId }),
+          identifier: 'getHeteroTaskStatus',
+        },
+        5_000,
+      )
+      .catch(() => undefined);
+    const status = safeParseJSON<{ status?: string; taskId?: string }>(result?.content);
+    return !!result?.success && status?.taskId === taskId && status.status === 'stopped';
   }
 
   /**
@@ -4514,16 +4557,24 @@ export class AiAgentService {
             return undefined;
           });
         if (requireRemoteAcknowledgement) {
-          // Both the CLI and Electron can return a tool-level failure inside a
-          // successful transport reply. Only the exact operation's absence
-          // counts as confirmation. An offline device may still be running it.
-          const reply = safeParseJSON<{ message?: string; success?: boolean }>(
-            remoteResult?.content,
-          );
+          // A successful signal dispatch or an empty device registry can both
+          // coexist with a live detached process. Require an actual exit check.
+          const reply = safeParseJSON<{
+            message?: string;
+            pid?: number;
+            success?: boolean;
+            taskId?: string;
+          }>(remoteResult?.content);
           const missingMessage = `No task found with taskId: ${taskId}`;
-          const alreadyGone =
+          const notRegistered =
             reply?.message === missingMessage || remoteResult?.content === missingMessage;
-          if (!alreadyGone && (!remoteResult?.success || reply?.success === false)) {
+          const signaled = remoteResult?.success && reply?.success !== false;
+          const pid =
+            runningOp.deviceProcessId ?? (reply?.taskId === taskId ? reply.pid : undefined);
+          if (
+            (!notRegistered && !signaled) ||
+            !(await this.hasRemoteTaskStopped(runningOp.deviceId, taskId, pid))
+          ) {
             throw new Error('Could not confirm that the device stopped the task.');
           }
         }

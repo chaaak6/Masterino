@@ -240,6 +240,45 @@ describe('hetero exec command', () => {
     expect(exitSpy).toHaveBeenCalledWith(130);
   });
 
+  it('sends one final cancellation after the child exits', async () => {
+    const child = await createFakeHandle();
+    const exit = Promise.withResolvers<{ code: null; signal: 'SIGINT' }>();
+    const registered = vi.spyOn(process, 'on');
+    mockSpawnAgent.mockResolvedValue({ ...child, exit: exit.promise });
+    const command = runCmd([
+      'hetero',
+      'exec',
+      '--type',
+      'claude-code',
+      '--prompt',
+      'hi',
+      '--topic',
+      'topic-1',
+      '--operation-id',
+      'op-cancel',
+      '--render',
+      'none',
+    ]);
+
+    try {
+      await vi.waitFor(() =>
+        expect(registered).toHaveBeenCalledWith('SIGINT', expect.any(Function)),
+      );
+      const handler = registered.mock.calls.find(([event]) => event === 'SIGINT')?.[1];
+      handler?.();
+      expect(child.kill).toHaveBeenCalledWith('SIGINT');
+      expect(mockHeteroFinishMutate).not.toHaveBeenCalled();
+    } finally {
+      exit.resolve({ code: null, signal: 'SIGINT' });
+      await command;
+    }
+
+    expect(mockHeteroFinishMutate).toHaveBeenCalledTimes(1);
+    expect(mockHeteroFinishMutate).toHaveBeenCalledWith(
+      expect.objectContaining({ final: true, result: 'cancelled' }),
+    );
+  });
+
   it('combines --prompt + --image into mixed content blocks', async () => {
     mockSpawnAgent.mockReturnValue(createFakeHandle());
 

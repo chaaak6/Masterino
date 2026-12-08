@@ -325,6 +325,27 @@ describe('TaskLifecycleService.onTopicComplete', () => {
   });
 
   describe('reason=error', () => {
+    it('ends the topic and pauses the task when a cost limit stops execution', async () => {
+      findById.mockResolvedValue(baseTask({ automationMode: null }));
+
+      await service.onTopicComplete({
+        operationId: 'op-1',
+        reason: 'cost_limit',
+        taskId: 'task-1',
+        taskIdentifier: 'TASK-1',
+        topicId: 'topic-1',
+      });
+
+      expect((service as any).taskTopicModel.finishIfRunning).toHaveBeenCalledWith(
+        'task-1',
+        'topic-1',
+        'failed',
+        'op-1',
+      );
+      expect(updateStatus).toHaveBeenCalledWith('task-1', 'paused', undefined, 'running');
+      expect(createBrief).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
+    });
+
     it('automation task → status="paused" (error always pauses)', async () => {
       const task = baseTask({ automationMode: 'heartbeat' });
       findById.mockResolvedValue(task);
