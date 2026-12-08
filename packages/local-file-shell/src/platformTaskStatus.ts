@@ -69,6 +69,17 @@ function probeLinuxProcessGroup(pid: number): 'running' | 'stopped' | 'unknown' 
   }
 }
 
+function hasFullLinuxProcessList() {
+  const mounts = fs.readFileSync('/proc/self/mounts', 'utf8');
+  for (const mount of mounts.split('\n').reverse()) {
+    const [, destination, type, options] = mount.split(' ');
+    if (destination !== '/proc' || type !== 'proc' || !options) continue;
+    const visibility = options.split(',').find((option) => option.startsWith('hidepid='));
+    return !visibility || visibility === 'hidepid=0' || visibility === 'hidepid=off';
+  }
+  return false;
+}
+
 function getLinuxPlatformTaskStatus(pid: number): 'running' | 'stopped' | 'unknown' {
   // Detached Linux runs own a group. The positive PID can belong to someone else.
   const groupStatus = probeLinuxProcessGroup(pid);
@@ -89,12 +100,12 @@ function getLinuxPlatformTaskStatus(pid: number): 'running' | 'stopped' | 'unkno
       if (isLiveMember(member)) return 'running';
       incomplete ||= member === null;
     }
+    // Some procfs mounts omit inaccessible members from the listing entirely.
+    if (!incomplete && hasFullLinuxProcessList()) return 'stopped';
   } catch {
-    incomplete = true;
+    // An unreadable list cannot establish which members are still alive.
   }
-  if (!incomplete) return 'stopped';
-  // An unreadable entry could belong to this group. The kernel can still
-  // confirm that the group disappeared while we were scanning.
+  // The kernel can still confirm that the group disappeared during the scan.
   return probeLinuxProcessGroup(pid) === 'stopped' ? 'stopped' : 'unknown';
 }
 

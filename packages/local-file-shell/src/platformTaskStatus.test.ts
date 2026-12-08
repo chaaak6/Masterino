@@ -33,13 +33,12 @@ it('ignores a Linux zombie while preserving the actual work of any live group me
   let descendantState = 'S';
   const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
   const readdir = vi.spyOn(fs, 'readdirSync').mockReturnValue(['51', '61'] as never);
-  const read = vi
-    .spyOn(fs, 'readFileSync')
-    .mockImplementation((path) =>
-      String(path).endsWith('/51/stat')
-        ? '51 (test leader) Z 1 51 rest'
-        : `61 (test descendant) ${descendantState} 1 51 rest`,
-    );
+  const read = vi.spyOn(fs, 'readFileSync').mockImplementation((path) => {
+    if (String(path) === '/proc/self/mounts') return 'proc /proc proc rw 0 0\n';
+    return String(path).endsWith('/51/stat')
+      ? '51 (test leader) Z 1 51 rest'
+      : `61 (test descendant) ${descendantState} 1 51 rest`;
+  });
   Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
   try {
     expect(getPlatformTaskStatus(51)).toBe('running');
@@ -53,6 +52,32 @@ it('ignores a Linux zombie while preserving the actual work of any live group me
     Object.defineProperty(process, 'platform', platform);
     kill.mockRestore();
     readdir.mockRestore();
+    read.mockRestore();
+  }
+});
+
+it('does not treat an incomplete Linux process list as proof of group exit', () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+  const entries = vi.spyOn(fs, 'readdirSync').mockReturnValue(['51'] as never);
+  const read = vi
+    .spyOn(fs, 'readFileSync')
+    .mockImplementation((path) =>
+      String(path) === '/proc/self/mounts'
+        ? 'proc /proc proc rw,hidepid=invisible 0 0\n'
+        : '51 (test leader) Z 1 51 rest',
+    );
+  Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
+  try {
+    expect(getPlatformTaskStatus(51)).toBe('unknown');
+    kill.mockImplementationOnce(() => {
+      throw Object.assign(new Error('group exited'), { code: 'ESRCH' });
+    });
+    expect(getPlatformTaskStatus(51)).toBe('stopped');
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+    kill.mockRestore();
+    entries.mockRestore();
     read.mockRestore();
   }
 });
