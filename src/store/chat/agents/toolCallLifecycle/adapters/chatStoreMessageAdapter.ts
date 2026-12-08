@@ -14,6 +14,7 @@ import { messageService } from '@/services/message';
 import { archiveToolResultViaServer } from '@/services/toolResultArchive';
 import { messagesReducer } from '@/store/chat/slices/message/reducer';
 import {
+  projectAcknowledgedMessageWrite,
   putAcknowledgedMessage,
   trackMessageWrite,
 } from '@/store/chat/slices/message/utils/pendingMessageWrites';
@@ -81,8 +82,18 @@ export const createChatStoreToolCallMessageAdapter = ({
   const preparedLocally = new Set<string>();
   const projectedExecutions = new Set<string>();
   const committedResults = new Map<string, BuiltinToolResult & { content: string }>();
+  const pendingResultWrites = new Map<string, ReturnType<typeof trackMessageWrite>>();
+  const key = messageMapKey(context);
 
   return {
+    beginResultSync: ({ executionAttemptId, messageId }) => {
+      const pending = trackMessageWrite(key, messageId, get().dbMessagesMap?.[key] ?? []);
+      pendingResultWrites.set(executionAttemptId, pending);
+      return () => {
+        pending.release();
+        pendingResultWrites.delete(executionAttemptId);
+      };
+    },
     ensurePrepared: async ({
       context: messageContext,
       messageId,
@@ -249,8 +260,9 @@ export const createChatStoreToolCallMessageAdapter = ({
         projectedExecutions.add(executionAttemptId);
       }
       throwIfAborted(signal);
-      const key = messageMapKey(context);
-      const pending = trackMessageWrite(key, messageId, get().dbMessagesMap?.[key] ?? []);
+      const tracked = pendingResultWrites.get(executionAttemptId);
+      const pending =
+        tracked ?? trackMessageWrite(key, messageId, get().dbMessagesMap?.[key] ?? []);
       try {
         const acknowledgement = await messageService.commitToolResult(
           { executionAttemptId, id: messageId, result: committedResult },
@@ -262,31 +274,34 @@ export const createChatStoreToolCallMessageAdapter = ({
             `Committed tool message ${acknowledgement.id} did not match ${messageId}`,
           );
         }
-        if (!pending.write.removed) {
-          const event = {
-            id: messageId,
-            type: 'updateMessage' as const,
-            value: {
-              ...projection,
-              ...(pluginError && { pluginError }),
-              toolResultAcknowledged: true,
-            },
-          };
-          const local = get().dbMessagesMap?.[key] ?? [];
-          const current = local.find(({ id }) => id === messageId);
-          const { assistant, row: beforeWrite } = pending.write;
-          const row = current ?? beforeWrite;
-          if (row && (!current || (assistant && !local.some(({ id }) => id === assistant.id)))) {
-            const [acknowledged] = messagesReducer([row], event);
-            get().replaceMessages(putAcknowledgedMessage(local, acknowledged, assistant), {
-              context,
-            });
-          } else {
-            get().internal_dispatchMessage(event, { operationId });
-          }
-        }
+        await projectAcknowledgedMessageWrite({
+          apply: ({ assistant, current, local, row }) => {
+            const event = {
+              id: messageId,
+              type: 'updateMessage' as const,
+              value: {
+                ...projection,
+                ...(pluginError && { pluginError }),
+                toolResultAcknowledged: true,
+              },
+            };
+            if (row && (!current || assistant)) {
+              const [acknowledged] = messagesReducer([row], event);
+              get().replaceMessages(putAcknowledgedMessage(local, acknowledged, assistant), {
+                context,
+              });
+            } else {
+              get().internal_dispatchMessage(event, { operationId });
+            }
+          },
+          context,
+          key,
+          readLocal: () => get().dbMessagesMap?.[key] ?? [],
+          signal,
+          write: pending.write,
+        });
       } finally {
-        pending.release();
+        if (!tracked) pending.release();
       }
       return { ...projection, pluginError };
     },

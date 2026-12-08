@@ -489,6 +489,20 @@ export const buildContextBudgetErrorViewModel = (
     ({ disabled, id }) => id === 'switch_model' && !disabled,
   );
   const actions = configurationTooLarge && switchModel ? [switchModel] : supportedActions;
+  if (
+    configurationTooLarge &&
+    !actions.some(({ disabled }) => !disabled) &&
+    available?.has('fork_topic') &&
+    !disabledActions.has('fork_topic')
+  ) {
+    // Starting a clean topic is a local navigation action. A legacy runtime
+    // may omit it even though the current conversation can offer it.
+    actions.push({
+      ...enabled('fork_topic'),
+      labelKey: ACTION_LABEL_KEYS.fork_topic,
+      primary: false,
+    });
+  }
   const primary = actions.find((action) => !action.disabled);
   if (primary) primary.primary = true;
 
@@ -502,7 +516,9 @@ export const buildContextBudgetErrorViewModel = (
     hintKeys: configurationTooLarge
       ? switchModel
         ? [HINT_KEYS.switchModel]
-        : []
+        : actions.some(({ disabled, id }) => id === 'fork_topic' && !disabled)
+          ? [HINT_KEYS.forkTopic]
+          : []
       : getHintKeys(decision.code, largestSource?.source),
     largestSource,
     noteKey: NOTE_KEYS[decision.code],

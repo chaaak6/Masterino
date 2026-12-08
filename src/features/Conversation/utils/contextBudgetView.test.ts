@@ -306,6 +306,19 @@ describe('buildContextBudgetErrorViewModel', () => {
       },
     );
 
+    it('offers the clean topic handler when a legacy configuration error lists no usable actions', () => {
+      const payload = failure('TAIL_TOO_LARGE');
+      payload.decision.actions = ['truncate_tool_results', 'detach_attachments'];
+      payload.decision.offending = [{ estimatedTokens: 50_000, source: 'system' }];
+      payload.trace = { effectiveWindowTokens: 49_152 };
+
+      const view = buildContextBudgetErrorViewModel(payload, { availableActions: ['fork_topic'] });
+
+      expect(view.titleKey).toBe('contextBudget.title.CONFIGURATION_TOO_LARGE');
+      expect(view.actions.map(({ id, primary }) => [id, primary])).toEqual([['fork_topic', true]]);
+      expect(view.hintKeys).toEqual(['contextBudget.hint.forkTopic']);
+    });
+
     it('TAIL_TOO_LARGE: a dominant tool result unlocks truncation as the leading action', () => {
       const payload: ContextBudgetFailurePayload = {
         decision: {

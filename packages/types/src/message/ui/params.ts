@@ -156,8 +156,9 @@ export interface SendMessageParams {
    */
   pageSelections?: PageSelection[];
   /**
-   * Parent message ID for the new message.
-   * If not provided, will be calculated from messages list.
+   * Persisted parent row ID for the new message. Choose the last row of an
+   * assistant group to insert after the whole displayed turn.
+   * If omitted, the current conversation determines the parent.
    */
   parentId?: string;
 }

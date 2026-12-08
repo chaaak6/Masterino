@@ -40,6 +40,48 @@ describe('Message CRUD Actions', () => {
     vi.restoreAllMocks();
   });
 
+  it('keeps the selected branch when the previous edit response arrives late', async () => {
+    const store = createTestStore({ topicId: 'topic-for-branch-edit' });
+    const parent: UIChatMessage = {
+      content: 'Prompt',
+      createdAt: 1,
+      id: 'prompt',
+      role: 'user',
+      updatedAt: 1,
+    };
+    const edited: UIChatMessage = {
+      content: 'Before edit',
+      createdAt: 2,
+      id: 'old-branch',
+      parentId: parent.id,
+      role: 'assistant',
+      updatedAt: 2,
+    };
+    const sibling = { ...edited, id: 'new-branch' };
+    const chosen = [{ ...parent, metadata: { activeBranchIndex: 1 } }, sibling];
+    const pending = Promise.withResolvers<{ messages: UIChatMessage[]; success: boolean }>();
+    const { messageService } = messageServiceModule;
+    vi.spyOn(messageService, 'updateMessage').mockReturnValue(pending.promise);
+    vi.spyOn(messageService, 'updateMessageMetadata').mockResolvedValue({
+      messages: chosen,
+      success: true,
+    });
+
+    await act(async () => {
+      store.getState().replaceMessages([parent, edited]);
+      const editing = store.getState().modifyMessageContent(edited.id, 'After edit');
+      await store.getState().switchMessageBranch(edited.id, 1);
+
+      pending.resolve({
+        messages: [parent, { ...edited, content: 'After edit' }],
+        success: true,
+      });
+      await editing;
+    });
+
+    expect(store.getState().dbMessages).toEqual(chosen);
+  });
+
   describe('createMessage', () => {
     it('should create a message with optimistic update', async () => {
       const createMessageSpy = vi

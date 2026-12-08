@@ -293,6 +293,7 @@ export const messageRouter = router({
         agentId: z.string().nullable().optional(),
         current: z.number().optional(),
         groupId: z.string().nullable().optional(),
+        messageIds: z.array(z.string()).min(1).max(16).optional(),
         pageSize: z.number().optional(),
         sessionId: z.string().nullable().optional(),
         threadId: z.string().nullable().optional(),

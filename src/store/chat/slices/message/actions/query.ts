@@ -12,7 +12,7 @@ import { type StoreSetter } from '@/store/types';
 
 import { type MessageMapKeyInput } from '../../../utils/messageMapKey';
 import { messageMapKey } from '../../../utils/messageMapKey';
-import { invalidateCompressedMessageWrites } from '../utils/pendingMessageWrites';
+import { recordMessageSnapshot } from '../utils/pendingMessageWrites';
 import { reconcileAssistantToolLinks } from '../utils/reconcileTools';
 
 /**
@@ -88,7 +88,7 @@ export class MessageQueryActionImpl {
     }
 
     const messagesKey = messageMapKey(ctx);
-    invalidateCompressedMessageWrites(messagesKey, messages);
+    recordMessageSnapshot(messagesKey, this.#get().dbMessagesMap[messagesKey] ?? [], messages);
 
     // Re-link any tool row whose parent assistant lost its tools[] entry before
     // it lands in the raw bucket — a stale / out-of-order snapshot can drop the

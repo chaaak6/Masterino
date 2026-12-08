@@ -11,6 +11,7 @@ import { chatService } from '@/services/chat';
 import { messageService } from '@/services/message';
 import { getAgentStoreState } from '@/store/agent';
 import { createAgentExecutors } from '@/store/chat/agents/createAgentExecutors';
+import * as retryPolicy from '@/store/chat/agents/toolCallLifecycle/retryPolicy';
 import { messageQuery } from '@/store/chat/slices/message/actions/query';
 import { messagesReducer } from '@/store/chat/slices/message/reducer';
 import { type ChatStore } from '@/store/chat/store';
@@ -26,6 +27,7 @@ vi.mock('@/services/message', () => ({
     ensureToolMessage: vi.fn(async ({ id }) => ({ disposition: 'created', id })),
     failCompression: vi.fn(),
     finalizeCompression: vi.fn(),
+    getMessages: vi.fn(),
   },
 }));
 
@@ -43,15 +45,31 @@ afterEach(() => {
 it.each<{
   callCount: number;
   assertCachedAcknowledgement?: boolean;
+  archivedDuringBackoff?: boolean;
   compression?: 'threshold' | 'final-preflight' | 'provider-error';
   explicitBranch?: boolean;
   queuedFollowUp?: boolean;
   dropAssistant?: boolean;
   dropAfterCompression?: boolean;
+  retryCommit?: boolean;
   snapshot: string;
+  toolFailure?: boolean;
 }>([
   { assertCachedAcknowledgement: true, callCount: 1, snapshot: 'before tool creation' },
   { assertCachedAcknowledgement: true, callCount: 1, snapshot: 'without the tool parent' },
+  {
+    assertCachedAcknowledgement: true,
+    callCount: 1,
+    retryCommit: true,
+    toolFailure: true,
+    snapshot: 'before the failed tool result during commit backoff',
+  },
+  {
+    archivedDuringBackoff: true,
+    callCount: 1,
+    retryCommit: true,
+    snapshot: 'after the tool was archived during commit backoff',
+  },
   { callCount: 1, dropAssistant: true, snapshot: 'before assistant creation' },
   {
     callCount: 1,
@@ -76,6 +94,7 @@ it.each<{
 ])(
   'keeps committed results ($compression, queued: $queuedFollowUp) when a snapshot $snapshot arrives',
   async ({
+    archivedDuringBackoff,
     assertCachedAcknowledgement,
     callCount,
     compression,
@@ -83,7 +102,9 @@ it.each<{
     dropAssistant,
     explicitBranch,
     queuedFollowUp,
+    retryCommit,
     snapshot,
+    toolFailure,
   }) => {
     vi.spyOn(agentService, 'queryAgents').mockResolvedValue([]);
     vi.spyOn(getAgentStoreState(), 'ensureAgentDocuments').mockResolvedValue([]);
@@ -114,7 +135,7 @@ it.each<{
     });
     const rendererMessages = explicitBranch ? [...originalMessages, sibling] : originalMessages;
     const toolOutput = (id: string) =>
-      `Exit code 0 for ${id}` +
+      `Exit code ${toolFailure ? 1 : 0} for ${id}` +
       (compression ? ' The current invoice audit record was verified. '.repeat(340) : '');
     const summaryText = 'Historical invoice numbers, amounts, and currencies were verified.';
     const groupId = 'compressed-history';
@@ -124,8 +145,13 @@ it.each<{
       model: 'gpt-4',
       provider: 'openai',
     };
+    const toolError = { message: 'Command failed', type: 'PluginServerError' as const };
     const executeTool = vi.fn<ChatStore['internal_executeDifferentTypePlugin']>(
-      async (_id, toolCall) => ({ content: toolOutput(toolCall.id), success: true }),
+      async (_id, toolCall) => ({
+        content: toolOutput(toolCall.id),
+        error: toolFailure ? toolError : undefined,
+        success: !toolFailure,
+      }),
     );
     const store = createMockStore({ internal_executeDifferentTypePlugin: executeTool });
     const query = messageQuery(
@@ -203,24 +229,58 @@ it.each<{
         return new Response();
       });
 
+    const enteredBackoff = Promise.withResolvers<void>();
+    const releaseBackoff = Promise.withResolvers<void>();
+    if (retryCommit) {
+      const policy = retryPolicy.createDefaultToolCallRetryPolicy();
+      vi.spyOn(retryPolicy, 'createDefaultToolCallRetryPolicy').mockReturnValue({
+        ...policy,
+        clock: {
+          ...policy.clock,
+          sleep: async () => {
+            enteredBackoff.resolve();
+            await releaseBackoff.promise;
+          },
+        },
+      });
+    }
     const commitReceived = Promise.withResolvers<void>();
     const allowCommitResponse = Promise.withResolvers<void>();
     const committedContent = new Map<string, string>();
     let persistedThroughCommit: UIChatMessage[] = [];
+    let failedCommits = 0;
     vi.mocked(messageService.commitToolResult)
       .mockClear()
       .mockImplementation(async ({ id, result }) => {
         committedContent.set(id, result.content ?? '');
-        // Model the durable server view separately from the renderer snapshot.
-        persistedThroughCommit = store.dbMessagesMap[messageKey].map((message) =>
-          message.id === id
-            ? { ...message, content: result.content ?? '', toolResultAcknowledged: true }
-            : message,
-        );
+        // Keep the durable server fixture independent of renderer refreshes
+        // and retain previous commits when another parallel call acknowledges.
+        const persisted = new Map(persistedThroughCommit.map((message) => [message.id, message]));
+        for (const message of store.dbMessagesMap[messageKey]) {
+          if (!persisted.get(message.id)?.toolResultAcknowledged)
+            persisted.set(message.id, message);
+        }
+        const target = persisted.get(id);
+        if (target) {
+          persisted.set(id, {
+            ...target,
+            content: result.content ?? '',
+            toolResultAcknowledged: true,
+          });
+        }
+        persistedThroughCommit = [...persisted.values()];
         if (committedContent.size === callCount) commitReceived.resolve();
         await allowCommitResponse.promise;
-        return { disposition: 'committed', id };
+        if (retryCommit && failedCommits++ === 0) {
+          throw Object.assign(new Error('Tool commit response was lost'), {
+            data: { httpStatus: 502 },
+          });
+        }
+        return { disposition: retryCommit ? 'existing' : 'committed', id };
       });
+    vi.mocked(messageService.getMessages).mockImplementation(async ({ messageIds }) =>
+      persistedThroughCommit.filter(({ id }) => messageIds?.includes(id)),
+    );
     vi.mocked(messageService.createCompressionGroup).mockResolvedValue({
       messageGroupId: groupId,
       messages: [],
@@ -321,6 +381,30 @@ it.each<{
           throw new Error('Tool step ended before it committed a result');
         }),
       ]);
+      if (retryCommit) {
+        allowCommitResponse.resolve();
+        await Promise.race([
+          enteredBackoff.promise,
+          toolStepPromise.then(() => {
+            throw new Error('Tool step ended before it retried a result');
+          }),
+        ]);
+      }
+      if (archivedDuringBackoff) {
+        query.replaceMessages(
+          [
+            ...rendererMessages,
+            createAssistantMessage({
+              compressedMessages: persistedThroughCommit.filter(
+                ({ role }) => role === 'assistant' || role === 'tool',
+              ),
+              id: 'summary-during-retry',
+              role: 'compressedGroup',
+            }),
+          ],
+          { context },
+        );
+      }
       const staleMessages =
         snapshot === 'with a pending tool message'
           ? pendingSnapshot
@@ -330,20 +414,22 @@ it.each<{
       query.replaceMessages(staleMessages, { context });
     } finally {
       allowCommitResponse.resolve();
+      releaseBackoff.resolve();
     }
     const toolStep = await toolStepPromise;
     expect(toolStep.nextContext?.phase).toBe(
       callCount === 1 ? 'tool_result' : 'tools_batch_result',
     );
-    const continuation = toolStep.nextContext!;
-    let resumedStep = await runtime.step(toolStep.newState, {
-      ...continuation,
-      stepContext: { hasQueuedMessages: queuedFollowUp },
-    });
     expect(executeTool.mock.calls.map(([, toolCall]) => toolCall.id)).toEqual(
       calls.map(({ id }) => id),
     );
-    expect(messageService.commitToolResult).toHaveBeenCalledTimes(callCount);
+    expect(messageService.commitToolResult).toHaveBeenCalledTimes(
+      callCount + (retryCommit ? 1 : 0),
+    );
+    if (retryCommit) {
+      const [initial, retry] = vi.mocked(messageService.commitToolResult).mock.calls;
+      expect(retry[0]).toEqual(initial[0]);
+    }
     const expectedResults = calls.map(({ id }) =>
       expect.objectContaining({
         content: `Saved output: ${toolOutput(id)}`,
@@ -352,21 +438,30 @@ it.each<{
     );
     if (assertCachedAcknowledgement) {
       const cached = store.dbMessagesMap[messageKey];
-      expect(cached.filter(({ role }) => role === 'tool')).toEqual(
-        calls.map(({ id }) =>
-          expect.objectContaining({
-            content: `Saved output: ${toolOutput(id)}`,
-            parentId: 'msg_assistant_1',
-            toolResultAcknowledged: true,
-            tool_call_id: id,
-          }),
-        ),
-      );
+      const cachedTools = cached.filter(({ role }) => role === 'tool');
+      expect(cachedTools).toHaveLength(callCount);
+      for (const { id } of calls) {
+        expect(cachedTools.find(({ tool_call_id }) => tool_call_id === id)).toMatchObject({
+          content: `Saved output: ${toolOutput(id)}`,
+          parentId: 'msg_assistant_1',
+          ...(toolFailure && { pluginError: toolError }),
+          toolResultAcknowledged: true,
+        });
+      }
       expect(cached.find(({ id }) => id === 'msg_assistant_1')?.tools).toEqual(
         expect.arrayContaining(calls.map(({ id }) => expect.objectContaining({ id }))),
       );
     }
 
+    if (archivedDuringBackoff) {
+      expect(store.dbMessagesMap[messageKey].filter(({ role }) => role === 'tool')).toEqual([]);
+    }
+
+    const continuation = toolStep.nextContext!;
+    let resumedStep = await runtime.step(toolStep.newState, {
+      ...continuation,
+      stepContext: { hasQueuedMessages: queuedFollowUp },
+    });
     if (queuedFollowUp) {
       expect(resumedStep.events).toContainEqual(
         expect.objectContaining({ reason: 'queued_message_interrupt', type: 'done' }),

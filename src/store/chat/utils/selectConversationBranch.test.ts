@@ -6,6 +6,7 @@ import { selectConversationBranch } from './selectConversationBranch';
 it.each([
   { expectedBlocks: 1, parentId: 'assistant-one' },
   { expectedBlocks: 2, parentId: 'assistant-two' },
+  { expectedBlocks: 2, parentId: 'tool-two' },
 ])(
   'reads $expectedBlocks blocks from a compressed assistant group at persisted row $parentId',
   ({ expectedBlocks, parentId }) => {
@@ -22,7 +23,21 @@ it.each([
       ...row('assistant-one', 'assistantGroup', question.id),
       children: [
         { content: 'before fork', id: 'assistant-one' },
-        { content: 'after fork', id: 'assistant-two' },
+        {
+          content: 'after fork',
+          id: 'assistant-two',
+          tools: [
+            {
+              apiName: 'getInvoice',
+              arguments: '{}',
+              id: 'call-two',
+              identifier: 'fixture-tool',
+              result: { content: 'later tool result', id: 'tool-two' },
+              result_msg_id: 'tool-two',
+              type: 'builtin',
+            },
+          ],
+        },
       ],
     };
     const compressed: UIChatMessage = {

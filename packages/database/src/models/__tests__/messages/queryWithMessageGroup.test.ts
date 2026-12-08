@@ -149,6 +149,41 @@ describe('MessageModel.query with MessageGroup aggregation', () => {
       expect(normalMessages.map((m) => m.id)).toEqual(['msg-normal-1', 'msg-normal-2']);
     });
 
+    it('checks requested live message IDs within the current topic and owner', async () => {
+      const otherTopic = 'other-message-topic';
+      const otherUser = 'other-message-user';
+      await serverDB.insert(users).values({ id: otherUser });
+      await serverDB.insert(topics).values({ id: otherTopic, userId });
+      await serverDB.insert(messageGroups).values({
+        content: 'Prior summary',
+        id: 'archived-membership-group',
+        topicId,
+        type: MessageGroupType.Compression,
+        userId,
+      });
+      const row = { content: 'Fixture', role: 'assistant' as const, topicId, userId };
+      await serverDB.insert(messages).values([
+        { ...row, id: 'unrequested' },
+        { ...row, id: 'selected' },
+        { ...row, id: 'archived', messageGroupId: 'archived-membership-group' },
+        { ...row, id: 'different-topic', topicId: otherTopic },
+        { ...row, id: 'different-owner', userId: otherUser },
+      ]);
+
+      const result = await messageModel.query({
+        messageIds: [
+          'selected',
+          'archived',
+          'different-topic',
+          'different-owner',
+          'already-deleted',
+        ],
+        topicId,
+      });
+
+      expect(result.map(({ id }) => id)).toEqual(['selected']);
+    });
+
     it('should handle multiple compression groups correctly', async () => {
       // Create messages for multiple compression scenarios
       await serverDB.insert(messages).values([

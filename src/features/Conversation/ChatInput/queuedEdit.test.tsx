@@ -9,6 +9,10 @@ import { useFileStore } from '@/store/file';
 
 import ChatInput from './index';
 
+const metadata = {
+  pageSelections: [{ content: 'Queued excerpt', id: 'selection-1', pageId: 'page-1' }],
+};
+
 const { send, input, state } = vi.hoisted(() => {
   const send = vi.fn(async ({ onSendReady }: { onSendReady: () => boolean }) => onSendReady());
   return {
@@ -60,6 +64,7 @@ vi.mock('./QueueTray', () => ({
           forceRuntime: 'gateway',
           id: 'queued',
           interruptMode: 'soft',
+          metadata,
           parentId: 'selected-parent',
         });
       }}
@@ -125,6 +130,7 @@ it('drops the queued route after the composer is cleared', async () => {
   expect(submission).toMatchObject({ message: 'A fresh follow-up' });
   expect(submission).not.toHaveProperty('parentId');
   expect(submission).not.toHaveProperty('forceRuntime');
+  expect(submission).not.toHaveProperty('metadata');
 });
 
 it('preserves the selected parent and runtime when the queued draft is edited', async () => {
@@ -139,6 +145,7 @@ it('preserves the selected parent and runtime when the queued draft is edited', 
   expect(send.mock.calls[0][0]).toMatchObject({
     forceRuntime: 'gateway',
     message: 'Queued insertion with an edit',
+    metadata,
     parentId: 'selected-parent',
   });
 });
@@ -166,6 +173,7 @@ it('preserves the selected route for an attachment-only queued draft', async () 
       files: [expect.objectContaining({ id: 'file-1' })],
       forceRuntime: 'gateway',
       message: '',
+      metadata,
       parentId: 'selected-parent',
     });
   } finally {

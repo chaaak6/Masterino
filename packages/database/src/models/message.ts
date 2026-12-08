@@ -92,6 +92,7 @@ export interface QueryMessagesOptions {
    * Current page number (0-indexed)
    */
   current?: number;
+  includeMessageGroups?: boolean;
   /**
    * Number of messages per page
    */
@@ -375,6 +376,7 @@ export class MessageModel {
       topicId,
       groupId,
       threadId,
+      messageIds,
     }: QueryMessageParams = {},
     options: {
       postProcessUrl?: (
@@ -409,6 +411,9 @@ export class MessageModel {
       agentCondition = this.matchSession(sessionId);
     }
 
+    const idCondition = messageIds && inArray(messages.id, messageIds);
+    const messageGroupOptions = messageIds ? { includeMessageGroups: false } : {};
+
     // For thread queries, we need to fetch complete thread data (parent + thread messages)
     if (threadId) {
       const threadCondition = await runTimedStage(
@@ -423,7 +428,8 @@ export class MessageModel {
         postProcessUrl: options.postProcessUrl,
         timing,
         // Thread queries optionally add agent/session scope if provided
-        where: agentCondition ? and(agentCondition, threadCondition) : threadCondition,
+        ...messageGroupOptions,
+        where: and(agentCondition, threadCondition, idCondition),
       });
       logTiming(timing, 'db.message.query:done', {
         messageCount: messageItems.length,
@@ -437,6 +443,7 @@ export class MessageModel {
     // and may have different agentIds, so we only filter by groupId + topicId
     if (groupId) {
       const whereCondition = and(
+        idCondition,
         eq(messages.groupId, groupId),
         this.matchTopic(topicId),
         this.matchThread(threadId),
@@ -444,6 +451,7 @@ export class MessageModel {
 
       const messageItems = await this.queryWithWhere({
         current,
+        ...messageGroupOptions,
         pageSize,
         postProcessUrl: options.postProcessUrl,
         timing,
@@ -459,6 +467,7 @@ export class MessageModel {
 
     // Standard query with session/topic/group filters
     const whereCondition = and(
+      idCondition,
       agentCondition ?? this.matchSession(sessionId),
       this.matchTopic(topicId),
       this.matchGroup(groupId),
@@ -467,6 +476,7 @@ export class MessageModel {
 
     const messageItems = await this.queryWithWhere({
       current,
+      ...messageGroupOptions,
       pageSize,
       postProcessUrl: options.postProcessUrl,
       timing,
@@ -496,7 +506,15 @@ export class MessageModel {
    * @returns Messages with all related data, including MessageGroup nodes
    */
   queryWithWhere = async (options: QueryMessagesOptions = {}): Promise<UIChatMessage[]> => {
-    const { where, current = 0, pageSize = 1000, postProcessUrl, topicId, timing } = options;
+    const {
+      where,
+      current = 0,
+      includeMessageGroups = true,
+      pageSize = 1000,
+      postProcessUrl,
+      topicId,
+      timing,
+    } = options;
     const totalStartedAt = Date.now();
     const offset = current * pageSize;
 
@@ -579,13 +597,9 @@ export class MessageModel {
 
     const messageIds = result.map((message) => message.id as string);
 
-    const messageGroupNodesPromise = this.queryMessageGroupNodesForPage({
-      current,
-      postProcessUrl,
-      result,
-      timing,
-      topicId,
-    });
+    const messageGroupNodesPromise = includeMessageGroups
+      ? this.queryMessageGroupNodesForPage({ current, postProcessUrl, result, timing, topicId })
+      : Promise.resolve([]);
 
     const taskMessageIds = result
       .filter((message) => message.role === 'task')

@@ -22,10 +22,13 @@ import { messageService } from '@/services/message';
 import { type ChatStore } from '@/store/chat/store';
 import { messageMapKey } from '@/store/chat/utils/messageMapKey';
 import { type StoreSetter } from '@/store/types';
-import { merge } from '@/utils/merge';
 
 import { dbMessageSelectors } from '../selectors';
-import { putAcknowledgedMessage, trackMessageWrite } from '../utils/pendingMessageWrites';
+import {
+  blockMissingRowRestoration,
+  saveOptimisticMessageContent,
+  withMessageDeletion,
+} from '../utils/pendingMessageWrites';
 
 /**
  * Context for optimistic updates to specify session/topic isolation
@@ -122,9 +125,11 @@ export class MessageOptimisticUpdateActionImpl {
     context?: OptimisticUpdateContext,
   ): Promise<void> => {
     const localMessage = dbMessageSelectors.getDbMessageById(id)(this.#get());
-    this.#get().internal_dispatchMessage({ id, type: 'deleteMessage' }, context);
     const ctx = this.#get().internal_getConversationContext(context);
-    const result = await messageService.removeMessage(id, ctx);
+    const result = await withMessageDeletion(messageMapKey(ctx), [id], () => {
+      this.#get().internal_dispatchMessage({ id, type: 'deleteMessage' }, context);
+      return messageService.removeMessage(id, ctx);
+    });
     if (result?.success && localMessage) await releaseLocalMessageAttachments([localMessage]);
     if (result?.success && result.messages) {
       this.#get().replaceMessages(result.messages, { context: ctx });
@@ -166,32 +171,20 @@ export class MessageOptimisticUpdateActionImpl {
     const ctx = this.#get().internal_getConversationContext(context);
     const key = messageMapKey(ctx);
 
-    const pending = trackMessageWrite(key, id, this.#get().dbMessagesMap[key] ?? []);
-    try {
-      // Due to the async update method and refresh need about 100ms
-      // we need to update the message content at the frontend to avoid the update flick
-      // refs: https://medium.com/@kyledeguzmanx/what-are-optimistic-updates-483662c3e171
-      if (extra?.tools) {
+    await saveOptimisticMessageContent({
+      context: ctx,
+      id,
+      onOptimisticUpdate: () => {
         internal_dispatchMessage(
           {
             id,
             type: 'updateMessage',
-            value: { tools: extra?.tools },
+            value: extra?.tools ? { tools: extra.tools } : { content, metadata: extra?.metadata },
           },
           context,
         );
-      } else {
-        internal_dispatchMessage(
-          {
-            id,
-            type: 'updateMessage',
-            value: { content, metadata: extra?.metadata },
-          },
-          context,
-        );
-      }
-
-      const patch = {
+      },
+      patch: {
         content,
         imageList: extra?.imageList,
         metadata: extra?.metadata,
@@ -200,44 +193,12 @@ export class MessageOptimisticUpdateActionImpl {
         reasoning: extra?.reasoning,
         search: extra?.search,
         tools: extra?.tools,
-      };
-      const result = await messageService.updateMessage(id, patch, ctx);
-
-      if (result?.success && result.messages) {
-        const { assistant, removed, row: beforeWrite } = pending.write;
-        if (removed) return;
-        const local = this.#get().dbMessagesMap[key] ?? [];
-        const current = local.find((message) => message.id === id);
-        const row = current ?? beforeWrite;
-        const assistantMissing = assistant && !local.some((message) => message.id === assistant.id);
-        if (
-          row &&
-          (!current || assistantMissing || !result.messages.some((message) => message.id === id))
-        ) {
-          // Pages can miss an acknowledged row. Apply the persisted fields to
-          // the current row or the copy held while its write was in flight.
-          const updated = {
-            ...row,
-            ...Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)),
-            ...(patch.metadata && { metadata: merge(row.metadata ?? {}, patch.metadata) }),
-            updatedAt: Date.now(),
-          };
-          replaceMessages(putAcknowledgedMessage(local, updated, assistant), {
-            action: 'optimisticUpdateMessageContent',
-            context: ctx,
-          });
-          return;
-        }
-        replaceMessages(result.messages, {
-          action: 'optimisticUpdateMessageContent',
-          context: ctx,
-        });
-      } else {
-        await refreshMessages();
-      }
-    } finally {
-      pending.release();
-    }
+      },
+      readLocal: () => this.#get().dbMessagesMap[key] ?? [],
+      refreshOnFailure: refreshMessages,
+      replaceMessages: (messages) =>
+        replaceMessages(messages, { action: 'optimisticUpdateMessageContent', context: ctx }),
+    });
   };
 
   optimisticUpdateMessageError = async (
@@ -262,9 +223,10 @@ export class MessageOptimisticUpdateActionImpl {
   ): Promise<void> => {
     const { internal_dispatchMessage, refreshMessages, replaceMessages } = this.#get();
 
+    const ctx = this.#get().internal_getConversationContext(context);
+    if (metadata.activeBranchIndex !== undefined) blockMissingRowRestoration(messageMapKey(ctx));
     internal_dispatchMessage({ id, type: 'updateMessageMetadata', value: metadata }, context);
 
-    const ctx = this.#get().internal_getConversationContext(context);
     const result = await messageService.updateMessageMetadata(id, metadata, ctx);
 
     if (result?.success && result.messages) {

@@ -10,7 +10,7 @@ import { messageKeys } from '@/libs/swr/keys';
 import { messageService } from '@/services/message';
 import { getChatStoreState } from '@/store/chat';
 import { operationSelectors } from '@/store/chat/selectors';
-import { invalidateMessageWrites } from '@/store/chat/slices/message/utils/pendingMessageWrites';
+import { recordMessageSnapshot } from '@/store/chat/slices/message/utils/pendingMessageWrites';
 import { messageMapKey } from '@/store/chat/utils/messageMapKey';
 
 import { type Store as ConversationStore } from '../../action';
@@ -94,8 +94,6 @@ export const dataSlice: StateCreator<
 > = (set, get) => ({
   internal_dispatchMessage: (payload) => {
     const contextKey = messageMapKey(get().context);
-    if (payload.type === 'deleteMessage') invalidateMessageWrites(contextKey, [payload.id]);
-    if (payload.type === 'deleteMessages') invalidateMessageWrites(contextKey, payload.ids);
 
     log(
       '[dispatchMessage] start | contextKey=%s | type=%s | id=%s',
@@ -161,6 +159,7 @@ export const dataSlice: StateCreator<
   replaceMessages: (messages) => {
     const contextKey = messageMapKey(get().context);
     const prevDbMessages = get().dbMessages;
+    recordMessageSnapshot(contextKey, prevDbMessages, messages);
 
     // Parse messages using conversation-flow
     const { flatList } = parse(messages);
@@ -241,6 +240,9 @@ export const dataSlice: StateCreator<
           const prevDbMessages = get().dbMessages;
           const mergedMessages = mergeFetchedMessagesWithLocalState(data, prevDbMessages);
           const storeContextKey = messageMapKey(get().context);
+          if (storeContextKey === contextKey) {
+            recordMessageSnapshot(contextKey, prevDbMessages, mergedMessages);
+          }
 
           // Parse messages using conversation-flow
           const { flatList } = parse(mergedMessages);

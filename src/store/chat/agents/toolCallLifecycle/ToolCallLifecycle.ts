@@ -99,6 +99,8 @@ export interface ToolCallLifecycleDependencies {
   };
   ids?: { createExecutionAttemptId: () => string };
   messages: {
+    /** Keep the same renderer projection across all attempts to commit one result. */
+    beginResultSync?: (input: { executionAttemptId: string; messageId: string }) => () => void;
     commitResult: (input: {
       executionAttemptId: string;
       messageId: string;
@@ -537,6 +539,10 @@ export class ToolCallLifecycle {
           toolCall: command.toolCall,
         });
 
+      const releaseProjection = messages.beginResultSync?.({
+        executionAttemptId: attemptId,
+        messageId,
+      });
       const committedResult = await this.runRetriedPhase({
         exhaustedCode: 'RESULT_SYNC_RETRY_EXHAUSTED',
         failedCode: 'RESULT_SYNC_FAILED',
@@ -544,7 +550,7 @@ export class ToolCallLifecycle {
         operation: syncOperation,
         phase: 'sync-result',
         run: commitResult,
-      });
+      }).finally(releaseProjection);
       throwIfAborted(...externalSignals, toolOperation.signal, syncOperation.signal);
       operations.complete(syncOperation.id);
 
