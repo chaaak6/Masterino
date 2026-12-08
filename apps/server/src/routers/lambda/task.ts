@@ -560,11 +560,9 @@ export const taskRouter = router({
 
       for (const task of stuckTasks) {
         const wsId = task.workspaceId ?? undefined;
-        const model = new TaskModel(ctx.serverDB, task.createdByUserId, wsId);
-        await model.updateStatus(task.id, 'failed', {
-          completedAt: new Date(),
-          error: 'Heartbeat timeout',
-        });
+        const service = new TaskService(ctx.serverDB, task.createdByUserId, wsId);
+        const stopped = await service.stopTimedOutTask(task.id, 'failed');
+        if (stopped?.previousStatus !== 'running' || stopped.task.status !== 'failed') continue;
 
         // Create error brief
         const briefModel = new BriefModel(ctx.serverDB, task.createdByUserId, wsId);
@@ -1059,6 +1057,7 @@ export const taskRouter = router({
         error: z.string().optional(),
         id: z.string(),
         status: z.enum(TASK_STATUSES),
+        trackManually: z.boolean().optional(),
       }),
     )
     .mutation(async ({ input, ctx }) => {
@@ -1068,7 +1067,7 @@ export const taskRouter = router({
           result;
         return {
           data: task,
-          message: `Task ${input.status}`,
+          message: `Task ${task.status}`,
           success: true,
           ...(unlocked.length > 0 && { unlocked }),
           ...(paused.length > 0 && { paused }),

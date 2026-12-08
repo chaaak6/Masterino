@@ -87,6 +87,7 @@ export class TaskRunnerService {
     const leaseId = randomUUID();
     let renewalTimer: ReturnType<typeof setInterval> | undefined;
     let mayOwnLease = true;
+    let unregisteredOperation: ExecAgentResult | undefined;
 
     try {
       const task = await this.taskModel.claimRunStart(taskId, leaseId, afterDependency);
@@ -127,14 +128,6 @@ export class TaskRunnerService {
           throw new RunningTaskTopicError(
             `Task already has a running topic (${runningTopic.topicId}). Cancel it first or use --continue.`,
           );
-        }
-      }
-
-      // Auto-detect and clean up timed-out topics
-      if (task.lastHeartbeatAt && task.heartbeatTimeout) {
-        const elapsed = (Date.now() - new Date(task.lastHeartbeatAt).getTime()) / 1000;
-        if (elapsed > task.heartbeatTimeout) {
-          await this.taskTopicModel.timeoutRunning(task.id);
         }
       }
 
@@ -245,6 +238,10 @@ export class TaskRunnerService {
           ...(continueTopicId ? { topicId: continueTopicId } : {}),
         },
       });
+      unregisteredOperation = result;
+      if (!result.success || !result.topicId) {
+        throw new Error(result.error || 'Task execution did not return a topic.');
+      }
 
       // Keep the lease check and topic registration in one transaction so an
       // explicit stop either revokes startup or sees the already registered topic.
@@ -262,10 +259,11 @@ export class TaskRunnerService {
           } else {
             await taskModel.incrementTopicCount(task.id);
             await taskModel.updateCurrentTopic(task.id, result.topicId);
-            await taskTopicModel.add(task.id, result.topicId, {
+            const added = await taskTopicModel.add(task.id, result.topicId, {
               operationId: result.operationId,
               seq: (task.totalTopics || 0) + 1,
             });
+            if (!added) throw new Error('Could not register the task run topic.');
           }
         }
         await taskModel.updateHeartbeat(task.id);
@@ -273,15 +271,9 @@ export class TaskRunnerService {
       });
 
       if (!registered) {
-        if (result.operationId) {
-          await aiAgentService
-            .interruptTask({ operationId: result.operationId, topicId: result.topicId })
-            .catch((error) =>
-              log('runTask: failed to interrupt operation after losing %s: %O', taskId, error),
-            );
-        }
         throw new TRPCError({ code: 'CONFLICT', message: 'Task run startup lease was lost.' });
       }
+      unregisteredOperation = undefined;
 
       return {
         ...result,
@@ -289,6 +281,23 @@ export class TaskRunnerService {
         taskIdentifier: task.identifier,
       };
     } catch (error) {
+      if (unregisteredOperation?.operationId) {
+        const aiAgentService = new AiAgentService(this.db, this.userId, {
+          workspaceId: this.workspaceId,
+        });
+        await aiAgentService
+          .interruptTask({
+            operationId: unregisteredOperation.operationId,
+            topicId: unregisteredOperation.topicId,
+          })
+          .catch((interruptError) =>
+            log(
+              'runTask: failed to interrupt unregistered operation for %s: %O',
+              taskId,
+              interruptError,
+            ),
+          );
+      }
       if (mayOwnLease && !(error instanceof RunningTaskTopicError)) {
         await this.taskModel
           .recordRunStartFailure(

@@ -42,9 +42,9 @@ const TaskDetailPage = memo<TaskDetailPageProps>(({ taskId, showTaskAgentPanelTo
   const pauseNotice = useTaskStore((s) => {
     const task = s.taskDetailMap[taskId];
     if (task?.status !== 'paused') return;
+    if (task.error) return 'taskDetail.runPausedWithError';
     if (task.pauseReason === 'dependency-checkpoint')
       return 'taskDetail.pausedForDependencyCheckpoint';
-    if (task.error) return 'taskDetail.runPausedWithError';
   });
   const hasTaskDetail = useTaskStore((s) => !!s.taskDetailMap[taskId]);
   const [showTaskAgentPanel, toggleTaskAgentPanel] = useGlobalStore((s) => [

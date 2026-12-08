@@ -464,6 +464,7 @@ export class TaskModel {
       .set({
         context: withoutPauseReason,
         error: null,
+        lastHeartbeatAt: new Date(),
         runStartLeaseExpiresAt: RUN_START_LEASE_EXPIRATION,
         startedAt: restartClock ? new Date() : undefined,
         status: 'running',
@@ -521,13 +522,12 @@ export class TaskModel {
   async recordRunStartFailure(id: string, leaseId: string, error: string): Promise<void> {
     await this.db
       .update(tasks)
-      .set({ error, status: 'paused', updatedAt: new Date() })
+      .set({ context: withoutPauseReason, error, status: 'paused', updatedAt: new Date() })
       .where(
         and(
           eq(tasks.id, id),
           this.ownership(),
           eq(tasks.runStartLeaseId, leaseId),
-          inArray(tasks.status, ['backlog', 'running']),
           this.withoutRunningTopic(id),
         ),
       );
@@ -536,7 +536,7 @@ export class TaskModel {
   async pauseUnstartedTask(id: string, error: string): Promise<void> {
     await this.db
       .update(tasks)
-      .set({ error, status: 'paused', updatedAt: new Date() })
+      .set({ context: withoutPauseReason, error, status: 'paused', updatedAt: new Date() })
       .where(
         and(
           eq(tasks.id, id),
@@ -554,18 +554,12 @@ export class TaskModel {
       .set({
         context: sql`coalesce(${tasks.context}, '{}'::jsonb) || '{"pauseReason":"dependency-checkpoint"}'::jsonb`,
         error: null,
+        runStartLeaseExpiresAt: null,
+        runStartLeaseId: null,
         status: 'paused',
         updatedAt: new Date(),
       })
-      .where(
-        and(
-          eq(tasks.id, id),
-          this.ownership(),
-          isNull(tasks.runStartLeaseId),
-          eq(tasks.status, 'backlog'),
-          this.withoutRunningTopic(id),
-        ),
-      )
+      .where(and(eq(tasks.id, id), this.ownership(), this.canStartAfterDependency(id)))
       .returning({ id: tasks.id });
     return paused.length > 0;
   }
@@ -573,23 +567,33 @@ export class TaskModel {
   async updateUserStatus(
     id: string,
     status: string,
-    extra: { completedAt?: Date; error?: string | null; startedAt?: Date },
+    extra: { completedAt?: Date; error?: string | null; lastHeartbeatAt?: Date; startedAt?: Date },
+    prepare: (db: LobeChatDatabase, task: TaskItem, hasActiveLease: boolean) => Promise<boolean>,
   ) {
     return this.db.transaction(async (tx) => {
       const where = and(eq(tasks.id, id), this.ownership());
-      const [previous] = await tx
-        .select({ status: tasks.status })
+      const [locked] = await tx
+        .select({
+          hasActiveLease: sql<boolean>`not coalesce(${availableRunStartLease()}, false)`,
+          task: tasks,
+        })
         .from(tasks)
         .where(where)
         .for('update');
-      if (!previous) return null;
+      if (!locked) return null;
+      const { hasActiveLease, task: previous } = locked;
+      // Topic registration takes the same row lock before linking its operation.
+      if (!(await prepare(tx as unknown as LobeChatDatabase, previous, hasActiveLease))) {
+        return { previousStatus: previous.status, task: previous };
+      }
 
       const [task] = await tx
         .update(tasks)
         .set({
           ...extra,
           context: withoutPauseReason,
-          ...(status !== 'running' && { runStartLeaseExpiresAt: null, runStartLeaseId: null }),
+          runStartLeaseExpiresAt: null,
+          runStartLeaseId: null,
           status,
           updatedAt: new Date(),
         })

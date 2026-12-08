@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import type { TaskDetailData } from '@lobechat/types';
+import { toast } from '@lobehub/ui/base-ui';
 import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -45,6 +46,28 @@ describe('TaskDetailRunPauseAction', () => {
   afterEach(() => {
     vi.clearAllMocks();
     useTaskStore.setState(useTaskStore.getInitialState(), true);
+  });
+
+  it('keeps Stop pending and lets the user retry after the stop is rejected', async () => {
+    const { promise, reject } = Promise.withResolvers<void>();
+    const notify = vi.spyOn(toast, 'error');
+    updateTaskStatus.mockReturnValueOnce(promise);
+    renderTask({ status: 'running' });
+    const user = userEvent.setup();
+    const stop = () => screen.getByRole('button', { name: 'taskDetail.stopTask' });
+
+    try {
+      await user.dblClick(stop());
+      expect(stop()).toBeDisabled();
+      expect(updateTaskStatus).toHaveBeenCalledExactlyOnceWith(taskId, 'paused');
+      await act(async () => reject(new Error('Stop could not be confirmed')));
+      expect(notify).toHaveBeenCalledWith('taskDetail.updateFailed');
+      expect(stop()).toBeEnabled();
+      await user.click(stop());
+      expect(updateTaskStatus).toHaveBeenCalledTimes(2);
+    } finally {
+      notify.mockRestore();
+    }
   });
 
   it('ignores a repeated click while the start request is pending', async () => {

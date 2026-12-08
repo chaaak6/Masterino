@@ -1046,6 +1046,7 @@ describe('TaskService', () => {
     });
 
     it('should include heartbeat info when heartbeatTimeout or lastHeartbeatAt is set', async () => {
+      const lastHeartbeatAt = new Date();
       const task = {
         assigneeAgentId: null,
         assigneeUserId: null,
@@ -1057,7 +1058,7 @@ describe('TaskService', () => {
         id: 'task_001',
         identifier: 'TASK-1',
         instruction: null,
-        lastHeartbeatAt: new Date('2024-01-01T12:00:00Z'),
+        lastHeartbeatAt,
         name: 'Task 1',
         parentTaskId: null,
         priority: 'normal',
@@ -1081,7 +1082,7 @@ describe('TaskService', () => {
 
       expect(result?.heartbeat).toEqual({
         interval: 30,
-        lastAt: '2024-01-01T12:00:00.000Z',
+        lastAt: lastHeartbeatAt.toISOString(),
         timeout: 60,
       });
     });
