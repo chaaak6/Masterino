@@ -122,6 +122,9 @@ export class TaskLifecycleService {
       errorMessage,
     } = params;
     if (!topicId) return;
+    const failed = reason === 'error' || AUTOMATION_STOP_REASONS.has(reason);
+    const canceled = reason === 'interrupted' || reason === 'canceled';
+    if (reason !== 'done' && !failed && !canceled) return;
     log('onTopicComplete: task=%s topic=%s reason=%s', taskIdentifier, topicId, reason);
 
     const link = await this.taskTopicModel.findByTopicId(topicId);
@@ -132,7 +135,6 @@ export class TaskLifecycleService {
         throw new Error('Task run registration is pending.');
       return;
     }
-    const failed = reason === 'error' || AUTOMATION_STOP_REASONS.has(reason);
     const topicStatus =
       reason === 'done'
         ? 'completed'
@@ -265,6 +267,8 @@ export class TaskLifecycleService {
         type: 'error',
       });
 
+      await this.taskModel.updateCurrentRun(taskId, topicId, operationId, { status: 'paused' });
+    } else if (canceled) {
       await this.taskModel.updateCurrentRun(taskId, topicId, operationId, { status: 'paused' });
     }
 

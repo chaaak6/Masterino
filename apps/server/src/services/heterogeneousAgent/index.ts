@@ -146,7 +146,7 @@ export class HeterogeneousAgentService {
     }
   }
 
-  async heteroFinish(params: HeterogeneousFinishParams): Promise<void> {
+  async heteroFinish(params: HeterogeneousFinishParams): Promise<string | undefined> {
     const { agentType, error, operationId, result, sessionId, topicId } = params;
 
     log(
@@ -201,7 +201,9 @@ export class HeterogeneousAgentService {
     let assistantMessageId: string | undefined;
     try {
       const topic = await this.topicModel.findById(topicId);
-      completionWebhook = topic?.metadata?.runningOperation?.completionWebhook;
+      const running = topic?.metadata?.runningOperation;
+      const matchingRun = running?.operationId === operationId ? running : undefined;
+      completionWebhook = matchingRun?.completionWebhook;
       // Prefer heteroCurrentMsgId — the persistence handler updates this pointer
       // on every step boundary, so it refers to the LAST assistant message with
       // the complete final content.  Fall back to the initial placeholder id
@@ -211,7 +213,7 @@ export class HeterogeneousAgentService {
       assistantMessageId =
         currentMsgRef?.operationId === operationId
           ? currentMsgRef.msgId
-          : topic?.metadata?.runningOperation?.assistantMessageId;
+          : matchingRun?.assistantMessageId;
       await this.topicModel.completeRunningOperation(
         topicId,
         operationId,
@@ -221,16 +223,18 @@ export class HeterogeneousAgentService {
       log('heteroFinish: failed to persist terminal topic state (non-fatal): %O', err);
     }
 
+    let lastAssistantContent: string | undefined;
+    if (assistantMessageId && (result === 'success' || completionWebhook?.url)) {
+      try {
+        const message = await this.messageModel.findById(assistantMessageId);
+        if (typeof message?.content === 'string') lastAssistantContent = message.content;
+      } catch (err) {
+        log('heteroFinish: failed to read final assistant content (non-fatal): %O', err);
+      }
+    }
+
     if (completionWebhook?.url) {
       try {
-        // Read the final assistant message content so BotCallbackService.handleCompletion
-        // has lastAssistantContent to render.  Without it the handler skips delivery.
-        let lastAssistantContent: string | undefined;
-        if (assistantMessageId) {
-          const msg = await this.messageModel.findById(assistantMessageId);
-          lastAssistantContent = msg?.content as string | undefined;
-        }
-
         // Map hetero result → reason expected by handleCompletion
         const reason = result === 'success' ? 'done' : 'error';
 
@@ -252,6 +256,7 @@ export class HeterogeneousAgentService {
         log('heteroFinish: completionWebhook delivery failed (non-fatal): %O', err);
       }
     }
+    return lastAssistantContent;
   }
 
   /**

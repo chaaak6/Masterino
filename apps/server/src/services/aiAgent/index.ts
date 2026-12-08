@@ -53,7 +53,7 @@ import type {
 import { RequestTrigger, ThreadStatus, ThreadType } from '@lobechat/types';
 import type { ExecutionContext, ExecutionEnv } from '@lobechat/types/src/executionContext';
 import type { ModelCatalogSnapshot } from '@lobechat/types/src/modelCatalog';
-import { nanoid } from '@lobechat/utils';
+import { nanoid, safeParseJSON } from '@lobechat/utils';
 import debug from 'debug';
 
 import { AgentModel } from '@/database/models/agent';
@@ -4414,11 +4414,7 @@ export class AiAgentService {
     return usage.llm?.tokens?.total;
   }
 
-  async isTaskOperationActive(
-    operationId: string,
-    topicId: string,
-    lastHeartbeatAt?: Date | null,
-  ): Promise<boolean> {
+  async isTaskOperationActive(operationId: string, topicId: string): Promise<boolean> {
     const topic = await this.topicModel.findById(topicId);
     const remote = topic?.metadata?.runningOperation;
     if (
@@ -4428,17 +4424,13 @@ export class AiAgentService {
       remote.heteroType &&
       isRemoteHeterogeneousType(remote.heteroType)
     ) {
-      // Metadata can outlive the device process. The runner still requires an
-      // acknowledged cancellation before reclaiming a run with an older signal.
-      const lastSignal = Math.max(
-        new Date(topic.updatedAt).getTime(),
-        lastHeartbeatAt?.getTime() ?? 0,
-      );
+      // Remote processes can run silently. The task runner applies the task's
+      // configured heartbeat timeout before trying to reclaim the operation.
       const completed =
         remote.startedAt &&
         topic.completedAt &&
         new Date(topic.completedAt) >= new Date(remote.startedAt);
-      return !completed && Date.now() - lastSignal < 5 * 60_000;
+      return !completed;
     }
     return this.agentRuntimeService.isOperationActive(operationId);
   }
@@ -4521,8 +4513,19 @@ export class AiAgentService {
             log('interruptTask: cancelHeteroTask dispatch failed: %O', err);
             return undefined;
           });
-        if (requireRemoteAcknowledgement && !remoteResult?.success) {
-          throw new Error('Could not confirm that the device stopped the task.');
+        if (requireRemoteAcknowledgement) {
+          // Both the CLI and Electron can return a tool-level failure inside a
+          // successful transport reply. Only the exact operation's absence
+          // counts as confirmation. An offline device may still be running it.
+          const reply = safeParseJSON<{ message?: string; success?: boolean }>(
+            remoteResult?.content,
+          );
+          const missingMessage = `No task found with taskId: ${taskId}`;
+          const alreadyGone =
+            reply?.message === missingMessage || remoteResult?.content === missingMessage;
+          if (!alreadyGone && (!remoteResult?.success || reply?.success === false)) {
+            throw new Error('Could not confirm that the device stopped the task.');
+          }
         }
       }
     }

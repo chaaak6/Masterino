@@ -145,12 +145,7 @@ export class TaskRunnerService {
         if (
           topicId &&
           operationId &&
-          (timedOut ||
-            !(await aiAgentService.isTaskOperationActive(
-              operationId,
-              topicId,
-              task.lastHeartbeatAt,
-            )))
+          (timedOut || !(await aiAgentService.isTaskOperationActive(operationId, topicId)))
         ) {
           const interrupted = await aiAgentService.interruptTask({
             operationId,
@@ -158,7 +153,7 @@ export class TaskRunnerService {
             topicId,
           });
           if (interrupted.success || interrupted.operationInactive) {
-            await this.taskTopicModel.finishIfRunning(task.id, topicId, 'timeout');
+            await this.taskTopicModel.finishIfRunning(task.id, topicId, 'timeout', operationId);
             continue;
           }
         }

@@ -49,15 +49,47 @@ describe('task remote operation', () => {
     expect(interruptOperation).not.toHaveBeenCalled();
   });
 
-  it('uses fresh device activity and completed state instead of stale metadata alone', async () => {
+  it('keeps a silent remote operation active until completion is recorded', async () => {
     await expect(
       createService(new Date()).service.isTaskOperationActive(operationId, topicId),
     ).resolves.toBe(true);
     await expect(
       createService(new Date(0)).service.isTaskOperationActive(operationId, topicId),
-    ).resolves.toBe(false);
+    ).resolves.toBe(true);
     await expect(
       createService(new Date(), new Date()).service.isTaskOperationActive(operationId, topicId),
     ).resolves.toBe(false);
+  });
+
+  it.each([false, true])(
+    'accepts an exact missing task response (envelope success %s)',
+    async (success) => {
+      const { interruptOperation, service } = createService(new Date(0));
+      vi.spyOn(deviceGateway, 'executeToolCall').mockResolvedValue({
+        content: JSON.stringify({
+          message: `No task found with taskId: ${operationId}`,
+          success: false,
+        }),
+        success,
+      });
+
+      await expect(
+        service.interruptTask({ operationId, requireRemoteAcknowledgement: true, topicId }),
+      ).resolves.toMatchObject({ operationInactive: true });
+      expect(interruptOperation).toHaveBeenCalledWith(operationId);
+    },
+  );
+
+  it('rejects a tool-level failure inside a successful gateway envelope', async () => {
+    const { interruptOperation, service } = createService(new Date(0));
+    vi.spyOn(deviceGateway, 'executeToolCall').mockResolvedValue({
+      content: JSON.stringify({ message: 'No task found with taskId: another-op', success: false }),
+      success: true,
+    });
+
+    await expect(
+      service.interruptTask({ operationId, requireRemoteAcknowledgement: true, topicId }),
+    ).rejects.toThrow('Could not confirm');
+    expect(interruptOperation).not.toHaveBeenCalled();
   });
 });

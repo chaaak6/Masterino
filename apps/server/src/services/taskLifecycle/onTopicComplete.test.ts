@@ -73,6 +73,25 @@ describe('TaskLifecycleService.onTopicComplete', () => {
     vi.restoreAllMocks();
   });
 
+  it.each(['waiting_for_async_tool', 'waiting_for_human'])(
+    'does not finish a run while %s',
+    async (reason) => {
+      findById.mockResolvedValue(baseTask());
+
+      await service.onTopicComplete({
+        operationId: 'op-1',
+        reason,
+        taskId: 'task-1',
+        taskIdentifier: 'TASK-1',
+        topicId: 'topic-1',
+      });
+
+      expect((service as any).taskTopicModel.finishIfRunning).not.toHaveBeenCalled();
+      expect((service as any).taskModel.updateCurrentRun).not.toHaveBeenCalled();
+      expect(fakeScheduler.scheduleNextTopic).not.toHaveBeenCalled();
+    },
+  );
+
   describe('reason=done', () => {
     it('records a late topic completion without reopening a terminal task', async () => {
       findById.mockResolvedValue(baseTask({ automationMode: 'schedule', status: 'canceled' }));

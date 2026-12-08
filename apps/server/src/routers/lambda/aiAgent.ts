@@ -1394,7 +1394,7 @@ export const aiAgentRouter = router({
         workspaceId: wsId,
       });
 
-      await heteroService.heteroFinish({
+      const lastAssistantContent = await heteroService.heteroFinish({
         agentType,
         error,
         operationId,
@@ -1403,18 +1403,17 @@ export const aiAgentRouter = router({
         topicId,
       });
 
+      // The signal handler reports cancellation before the CLI sends the
+      // process exit result. Leave the task open for that final delivery.
+      if (result === 'cancelled') return { ack: true as const };
+
       // Trigger task lifecycle transition — mirrors the onComplete hook that the
       // normal LLM execAgent path dispatches after AgentRuntimeService finishes.
       // The hetero path spawns the sandbox fire-and-forget and returns early, so
       // the hook is never registered or dispatched; we must call onTopicComplete
       // explicitly here when the CLI signals process exit.
       //
-      // Guard: heteroFinish can be called more than once for the same operation
-      // (signal path sends cancelled, normal exit sends the real result, and
-      // transient transport failures can replay). onTopicComplete is NOT
-      // idempotent (reason='error' creates briefs), so skip the call when the
-      // topic is already in a terminal state.
-      const TERMINAL_TOPIC_STATUSES = new Set(['canceled', 'completed', 'failed', 'timeout']);
+      // A replay or callback from an older operation cannot finish this link.
       try {
         // System-level lookup: heteroFinish is a server-to-server callback from
         // the CLI and doesn't carry a workspace context. Resolve the task topic
@@ -1424,18 +1423,17 @@ export const aiAgentRouter = router({
           .from(taskTopics)
           .where(and(eq(taskTopics.topicId, topicId), eq(taskTopics.userId, ctx.userId)))
           .limit(1);
-        if (taskTopicRow && !TERMINAL_TOPIC_STATUSES.has(taskTopicRow.status)) {
+        if (taskTopicRow?.status === 'running' && taskTopicRow.operationId === operationId) {
           const wsId = taskTopicRow.workspaceId ?? undefined;
           const taskModel = new TaskModel(ctx.serverDB, ctx.userId, wsId);
           const task = await taskModel.findById(taskTopicRow.taskId);
           if (task) {
-            const reason =
-              result === 'success' ? 'done' : result === 'cancelled' ? 'interrupted' : 'error';
             const taskLifecycle = new TaskLifecycleService(ctx.serverDB, ctx.userId, wsId);
             await taskLifecycle.onTopicComplete({
               errorMessage: error?.message,
+              lastAssistantContent,
               operationId,
-              reason,
+              reason: result === 'success' ? 'done' : 'error',
               taskId: task.id,
               taskIdentifier: task.identifier,
               topicId,
