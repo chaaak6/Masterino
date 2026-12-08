@@ -20,15 +20,23 @@ import {
 } from '@/services/electron/localAttachmentService';
 import { messageService } from '@/services/message';
 import { type ChatStore } from '@/store/chat/store';
+import { messageMapKey } from '@/store/chat/utils/messageMapKey';
 import { type StoreSetter } from '@/store/types';
 
 import { dbMessageSelectors } from '../selectors';
+import {
+  recordConfirmedBranchChange,
+  saveMessageContent,
+  withMessageDeletion,
+} from '../utils/pendingMessageWrites';
 
 /**
  * Context for optimistic updates to specify session/topic isolation
  */
 export interface OptimisticUpdateContext {
   operationId?: string;
+  /** Keep a loaded branch when the mutation only returns the first page. */
+  preserveLoadedMessages?: boolean;
   /** Pre-generated temp message ID (used when ID needs to be known before creation) */
   tempMessageId?: string;
 }
@@ -117,9 +125,11 @@ export class MessageOptimisticUpdateActionImpl {
     context?: OptimisticUpdateContext,
   ): Promise<void> => {
     const localMessage = dbMessageSelectors.getDbMessageById(id)(this.#get());
-    this.#get().internal_dispatchMessage({ id, type: 'deleteMessage' }, context);
     const ctx = this.#get().internal_getConversationContext(context);
-    const result = await messageService.removeMessage(id, ctx);
+    const result = await withMessageDeletion(messageMapKey(ctx), [id], () => {
+      this.#get().internal_dispatchMessage({ id, type: 'deleteMessage' }, context);
+      return messageService.removeMessage(id, ctx);
+    });
     if (result?.success && localMessage) await releaseLocalMessageAttachments([localMessage]);
     if (result?.success && result.messages) {
       this.#get().replaceMessages(result.messages, { context: ctx });
@@ -134,9 +144,11 @@ export class MessageOptimisticUpdateActionImpl {
       const message = dbMessageSelectors.getDbMessageById(id)(this.#get());
       return message ? [message] : [];
     });
-    this.#get().internal_dispatchMessage({ ids, type: 'deleteMessages' }, context);
     const ctx = this.#get().internal_getConversationContext(context);
-    const result = await messageService.removeMessages(ids, ctx);
+    const result = await withMessageDeletion(messageMapKey(ctx), ids, () => {
+      this.#get().internal_dispatchMessage({ ids, type: 'deleteMessages' }, context);
+      return messageService.removeMessages(ids, ctx);
+    });
     if (result?.success) await releaseLocalMessageAttachments(localMessages);
     if (result?.success && result.messages) {
       this.#get().replaceMessages(result.messages, { context: ctx });
@@ -158,35 +170,23 @@ export class MessageOptimisticUpdateActionImpl {
     context?: OptimisticUpdateContext,
   ): Promise<void> => {
     const { internal_dispatchMessage, refreshMessages, replaceMessages } = this.#get();
-
-    // Due to the async update method and refresh need about 100ms
-    // we need to update the message content at the frontend to avoid the update flick
-    // refs: https://medium.com/@kyledeguzmanx/what-are-optimistic-updates-483662c3e171
-    if (extra?.tools) {
-      internal_dispatchMessage(
-        {
-          id,
-          type: 'updateMessage',
-          value: { tools: extra?.tools },
-        },
-        context,
-      );
-    } else {
-      internal_dispatchMessage(
-        {
-          id,
-          type: 'updateMessage',
-          value: { content, metadata: extra?.metadata },
-        },
-        context,
-      );
-    }
-
     const ctx = this.#get().internal_getConversationContext(context);
+    const key = messageMapKey(ctx);
 
-    const result = await messageService.updateMessage(
+    await saveMessageContent({
+      context: ctx,
       id,
-      {
+      onOptimisticUpdate: () => {
+        internal_dispatchMessage(
+          {
+            id,
+            type: 'updateMessage',
+            value: extra?.tools ? { tools: extra.tools } : { content, metadata: extra?.metadata },
+          },
+          context,
+        );
+      },
+      patch: {
         content,
         imageList: extra?.imageList,
         metadata: extra?.metadata,
@@ -196,14 +196,11 @@ export class MessageOptimisticUpdateActionImpl {
         search: extra?.search,
         tools: extra?.tools,
       },
-      ctx,
-    );
-
-    if (result && result.success && result.messages) {
-      replaceMessages(result.messages, { action: 'optimisticUpdateMessageContent', context: ctx });
-    } else {
-      await refreshMessages();
-    }
+      readLocal: () => this.#get().dbMessagesMap[key] ?? [],
+      refreshOnFailure: refreshMessages,
+      replaceMessages: (messages) =>
+        replaceMessages(messages, { action: 'optimisticUpdateMessageContent', context: ctx }),
+    });
   };
 
   optimisticUpdateMessageError = async (
@@ -228,13 +225,26 @@ export class MessageOptimisticUpdateActionImpl {
   ): Promise<void> => {
     const { internal_dispatchMessage, refreshMessages, replaceMessages } = this.#get();
 
-    internal_dispatchMessage({ id, type: 'updateMessageMetadata', value: metadata }, context);
-
     const ctx = this.#get().internal_getConversationContext(context);
+    const key = messageMapKey(ctx);
+    const changesBranch = metadata.activeBranchIndex !== undefined;
+    if (!changesBranch) {
+      internal_dispatchMessage({ id, type: 'updateMessageMetadata', value: metadata }, context);
+    }
+
     const result = await messageService.updateMessageMetadata(id, metadata, ctx);
 
     if (result?.success && result.messages) {
-      replaceMessages(result.messages, { context: ctx });
+      if (changesBranch) {
+        const row = this.#get().dbMessagesMap[key]?.find((message) => message.id === id);
+        if ((row?.metadata?.activeBranchIndex ?? 0) !== metadata.activeBranchIndex) {
+          recordConfirmedBranchChange(key, id);
+        }
+        if (context?.preserveLoadedMessages) {
+          internal_dispatchMessage({ id, type: 'updateMessageMetadata', value: metadata }, context);
+        }
+      }
+      if (!context?.preserveLoadedMessages) replaceMessages(result.messages, { context: ctx });
     } else {
       await refreshMessages();
     }

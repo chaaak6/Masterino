@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { messageService } from '@/services/message';
 import { archiveToolResultViaServer } from '@/services/toolResultArchive';
+import { messageMapKey } from '@/store/chat/utils/messageMapKey';
 
 import { createChatStoreToolCallMessageAdapter } from './chatStoreMessageAdapter';
 
@@ -267,9 +268,12 @@ describe('createChatStoreToolCallMessageAdapter', () => {
 
   it('archives and projects one result while retrying the same strict commit payload', async () => {
     const internal_dispatchMessage = vi.fn();
+    const context = { agentId: 'agent-1', topicId: 'topic-1' };
+    const row = { content: '', id: 'tool-message-1', role: 'tool' };
+    const dbMessagesMap = { [messageMapKey(context)]: [row] };
     const adapter = createChatStoreToolCallMessageAdapter({
-      context: { agentId: 'agent-1', topicId: 'topic-1' },
-      get: () => ({ internal_dispatchMessage }) as any,
+      context,
+      get: () => ({ dbMessagesMap, internal_dispatchMessage }) as any,
     });
     vi.mocked(archiveToolResultViaServer).mockResolvedValue('archived result');
     vi.mocked(messageService.commitToolResult)
@@ -300,7 +304,10 @@ describe('createChatStoreToolCallMessageAdapter', () => {
       }),
       { operationId: input.operationId },
     );
-    await expect(adapter.commitResult(input)).resolves.toBeUndefined();
+    await expect(adapter.commitResult(input)).resolves.toMatchObject({
+      content: 'archived result',
+      pluginState: { value: 1 },
+    });
 
     expect(archiveToolResultViaServer).toHaveBeenCalledTimes(1);
     expect(internal_dispatchMessage).toHaveBeenCalledTimes(2);
@@ -318,6 +325,47 @@ describe('createChatStoreToolCallMessageAdapter', () => {
         result: { content: 'archived result', state: { value: 1 }, success: true },
       },
       { signal: input.signal },
+    );
+  });
+
+  it('projects the committed failure after a refresh between commit attempts', async () => {
+    const dispatch = vi.fn();
+    const context = { agentId: 'agent-1', topicId: 'topic-1' };
+    const row = { content: '', id: 'tool-message-1', role: 'tool' };
+    const dbMessagesMap = { [messageMapKey(context)]: [row] };
+    const adapter = createChatStoreToolCallMessageAdapter({
+      context,
+      get: () => ({ dbMessagesMap, internal_dispatchMessage: dispatch }) as any,
+    });
+    vi.mocked(archiveToolResultViaServer).mockResolvedValue('exit status 1');
+    vi.mocked(messageService.commitToolResult)
+      .mockRejectedValueOnce(new Error('temporary failure'))
+      .mockResolvedValueOnce({ disposition: 'existing', id: 'tool-message-1' });
+    const error = { message: 'command exited with code 1', type: 'PluginServerError' as const };
+    const input = {
+      executionAttemptId: 'execution-1',
+      messageId: 'tool-message-1',
+      operationId: 'sync-operation-1',
+      result: { content: 'exit status 1', error, success: false },
+      signal: new AbortController().signal,
+      toolCall: {
+        apiName: 'runCommand',
+        arguments: '{}',
+        id: 'call-1',
+        identifier: 'lobe-local-system',
+        type: 'builtin' as const,
+      },
+    };
+
+    await expect(adapter.commitResult(input)).rejects.toThrow('temporary failure');
+    dispatch.mockClear();
+    await adapter.commitResult(input);
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: input.messageId,
+        value: expect.objectContaining({ pluginError: error, toolResultAcknowledged: true }),
+      }),
+      { operationId: input.operationId },
     );
   });
 

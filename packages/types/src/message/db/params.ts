@@ -28,6 +28,7 @@ export interface QueryMessageParams {
   agentId?: string | null;
   current?: number;
   groupId?: string | null;
+  messageIds?: string[];
   pageSize?: number;
   sessionId?: string | null;
   threadId?: string | null;

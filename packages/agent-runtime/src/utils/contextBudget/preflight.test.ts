@@ -140,6 +140,27 @@ describe('context partition and preflight', () => {
     });
   });
 
+  it.each([
+    { attachmentTokens: 30_000, kind: 'send' },
+    { attachmentTokens: 50_000, kind: 'fail' },
+  ])(
+    'checks a preserved tail of $attachmentTokens tokens against hard capacity',
+    ({ attachmentTokens, kind }) => {
+      const evaluation = evaluateContextBudget({
+        ...baseInput,
+        catalogSnapshot: catalogSnapshot(49_152),
+        messages: [message('latest', 'user', 0, 'Review my attachment')],
+        outputReserveTokens: 1024,
+        providerMedia: [{ estimatedTokens: attachmentTokens, id: 'file', messageId: 'latest' }],
+        thresholdRatio: 0.5,
+        trigger: 'threshold',
+      });
+
+      expect(evaluation.decision.kind).toBe(kind);
+      expect(evaluation.trace).toMatchObject({ windowPromptTokens: 48_128 });
+    },
+  );
+
   it('returns TAIL_TOO_LARGE for a 200k latest attachment before compression', () => {
     const evaluation = evaluateContextBudget({
       ...baseInput,

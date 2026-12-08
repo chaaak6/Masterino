@@ -706,20 +706,390 @@ describe('chatMessage actions', () => {
       );
     });
 
-    it('should replace messages after updating content', async () => {
+    it('keeps a displayed assistant reply when the acknowledged snapshot omits its page', async () => {
       const { result } = renderHook(() => useChatStore());
-      const messageId = 'message-id';
-      const newContent = 'Updated content';
-      const replaceMessagesSpy = vi.spyOn(result.current, 'replaceMessages');
+      const context = { agentId: 'session-id', topicId: 'topic-id' };
+      const original = {
+        content: 'earlier message',
+        createdAt: 1,
+        id: 'old',
+        role: 'user' as const,
+        updatedAt: 1,
+      };
+      const assistant = {
+        content: '',
+        createdAt: 2,
+        id: 'later-assistant',
+        parentId: original.id,
+        role: 'assistant' as const,
+        updatedAt: 2,
+      };
+      vi.spyOn(messageService, 'updateMessage').mockResolvedValue({
+        messages: [original],
+        success: true,
+      });
+      await act(async () => {
+        result.current.replaceMessages([original, assistant], { context });
+        await result.current.optimisticUpdateMessageContent(assistant.id, 'Saved reply');
+      });
+
+      const rows = Object.values(result.current.dbMessagesMap).flat();
+      expect(rows.find(({ id }) => id === assistant.id)?.content).toBe('Saved reply');
+    });
+
+    it.each([
+      'paged',
+      'stale-page',
+      'legacy-second-page',
+      'compacted',
+      'compacted-then-stale',
+      'compacted-then-stale-raw',
+      'rolled-back-compaction',
+      'deleted',
+      'delete-failed',
+      'delete-failed-after-write-ack',
+      'deleted-after-write-ack',
+      'bulk-deleted-after-write-ack',
+      'remote-deleted',
+      'unrelated-branch',
+      'failed-branch',
+      'switched-branch',
+      'switched-branch-with-loaded-siblings',
+    ])('keeps the current transcript when a content write returns late (%s)', async (scenario) => {
+      const { result } = renderHook(() => useChatStore());
+      const context = { agentId: 'session-id', topicId: 'topic-id' };
+      const original = {
+        content: 'earlier message',
+        createdAt: 1,
+        id: 'old',
+        role: 'user' as const,
+        updatedAt: 1,
+      };
+      const assistant = {
+        content: '',
+        createdAt: 2,
+        id: 'later-assistant',
+        imageList: [{ alt: 'old image', id: 'expired', url: 'https://example.invalid/expired' }],
+        parentId: original.id,
+        reasoning: { content: 'earlier', signature: 'old-signature' },
+        search: { citations: [{ url: 'https://example.invalid/old-result' }] },
+        role: 'assistant' as const,
+        updatedAt: 2,
+      };
+      const summary: UIChatMessage = {
+        ...original,
+        compressedMessages: [original, assistant],
+        content: 'new summary',
+        id: 'summary',
+        role: 'compressedGroup',
+      };
+      const otherBranch = { ...assistant, id: 'sibling-assistant' };
+      const switched = [{ ...original, metadata: { activeBranchIndex: 1 } }, otherBranch];
+      const unrelated = { ...original, id: 'unrelated' };
+      const changedUnrelated = { ...unrelated, metadata: { activeBranchIndex: 1 } };
+      const verifyMembership = vi
+        .spyOn(messageService, 'getMessages')
+        .mockResolvedValue(
+          scenario === 'remote-deleted'
+            ? []
+            : scenario.startsWith('compacted-then-stale')
+              ? [summary]
+              : [assistant],
+        );
+      if (scenario === 'legacy-second-page') {
+        verifyMembership.mockResolvedValueOnce(
+          Array.from({ length: 1000 }, (_, i) => ({ ...original, id: `page-row-${i}` })),
+        );
+      }
+      const response = Promise.withResolvers<{
+        messages: Array<typeof original | typeof assistant>;
+        success: boolean;
+      }>();
+      vi.spyOn(messageService, 'updateMessage').mockReturnValue(response.promise);
+      await act(async () => {
+        result.current.replaceMessages(
+          scenario === 'unrelated-branch'
+            ? [original, assistant, unrelated]
+            : [original, assistant],
+          { context },
+        );
+        const write = result.current.optimisticUpdateMessageContent(assistant.id, 'Saved reply', {
+          imageList: [],
+          reasoning: { content: 'final' },
+          search: { searchQueries: ['final query'] },
+        });
+        if (scenario.startsWith('compacted')) {
+          result.current.replaceMessages([summary], { context });
+        }
+        if (scenario === 'compacted-then-stale-raw') {
+          result.current.replaceMessages([original, assistant], { context });
+        }
+        if (scenario === 'rolled-back-compaction') {
+          result.current.replaceMessages([{ ...summary, content: '...' }], { context });
+          result.current.replaceMessages([original, assistant], { context });
+        }
+        if (
+          scenario === 'stale-page' ||
+          scenario === 'legacy-second-page' ||
+          scenario === 'compacted-then-stale' ||
+          scenario === 'remote-deleted'
+        ) {
+          result.current.replaceMessages([original], { context });
+        }
+        if (scenario === 'deleted') {
+          vi.spyOn(messageService, 'removeMessage').mockResolvedValueOnce({
+            messages: [original],
+            success: true,
+          });
+          await result.current.optimisticDeleteMessage(assistant.id);
+        }
+        if (scenario === 'delete-failed') {
+          vi.spyOn(messageService, 'removeMessage').mockRejectedValueOnce(
+            new Error('Delete failed'),
+          );
+          await expect(result.current.optimisticDeleteMessage(assistant.id)).rejects.toThrow(
+            'Delete failed',
+          );
+          result.current.replaceMessages([original, assistant], { context });
+        }
+        if (scenario.startsWith('switched-branch')) {
+          vi.spyOn(messageService, 'updateMessageMetadata').mockResolvedValueOnce({
+            messages:
+              scenario === 'switched-branch-with-loaded-siblings'
+                ? [...switched, assistant]
+                : switched,
+            success: true,
+          });
+          await result.current.switchMessageBranch(original.id, 1);
+        }
+        if (scenario === 'unrelated-branch') {
+          vi.spyOn(messageService, 'updateMessageMetadata').mockResolvedValueOnce({
+            messages: [original, changedUnrelated],
+            success: true,
+          });
+          await result.current.switchMessageBranch(unrelated.id, 1);
+        }
+        if (scenario === 'failed-branch') {
+          vi.spyOn(messageService, 'updateMessageMetadata').mockRejectedValueOnce(
+            new Error('Branch update failed'),
+          );
+          await expect(result.current.switchMessageBranch(original.id, 1)).rejects.toThrow(
+            'Branch update failed',
+          );
+          result.current.replaceMessages([original], { context });
+        }
+        if (scenario.endsWith('after-write-ack')) {
+          const removal =
+            Promise.withResolvers<Awaited<ReturnType<typeof messageService.removeMessage>>>();
+          const bulk = scenario.startsWith('bulk-');
+          vi.spyOn(messageService, bulk ? 'removeMessages' : 'removeMessage').mockReturnValueOnce(
+            removal.promise,
+          );
+          const deleting = bulk
+            ? result.current.deleteMessage(assistant.id, undefined, assistant)
+            : result.current.optimisticDeleteMessage(assistant.id);
+          response.resolve({ messages: [original, assistant], success: true });
+
+          // A reply from the save must wait while the deletion is unresolved.
+          const rowsWhileDeleting = await new Promise<UIChatMessage[]>((resolve) =>
+            setTimeout(
+              () => resolve(useChatStore.getState().dbMessagesMap[messageMapKey(context)]),
+              0,
+            ),
+          );
+          if (scenario !== 'delete-failed-after-write-ack') {
+            removal.resolve({ messages: [original], success: true });
+            await deleting;
+          } else {
+            removal.reject(new Error('Delete failed'));
+            await expect(deleting).rejects.toThrow('Delete failed');
+          }
+          await write;
+          expect(rowsWhileDeleting).toEqual([original]);
+          return;
+        }
+        response.resolve({
+          messages:
+            scenario === 'deleted' || scenario === 'switched-branch-with-loaded-siblings'
+              ? [original, assistant]
+              : [original],
+          success: true,
+        });
+        await write;
+      });
+
+      const rows = result.current.dbMessagesMap[messageMapKey(context)];
+      if (
+        [
+          'paged',
+          'stale-page',
+          'legacy-second-page',
+          'delete-failed',
+          'rolled-back-compaction',
+          'delete-failed-after-write-ack',
+          'failed-branch',
+          'unrelated-branch',
+          'switched-branch-with-loaded-siblings',
+        ].includes(scenario)
+      ) {
+        const row = rows.find(({ id }) => id === assistant.id);
+        expect(row?.content).toBe('Saved reply');
+        expect(row?.reasoning).toEqual({ content: 'final' });
+        expect(row?.imageList).toEqual([]);
+        expect(row?.search).toEqual({ searchQueries: ['final query'] });
+        if (scenario === 'legacy-second-page') {
+          expect(verifyMembership.mock.calls.map(([params]) => params.current)).toEqual([0, 1]);
+        }
+        if (scenario === 'switched-branch-with-loaded-siblings') {
+          expect(rows.find(({ id }) => id === original.id)?.metadata?.activeBranchIndex).toBe(1);
+        }
+      } else if (scenario === 'switched-branch') {
+        expect(rows).toEqual(switched);
+      } else {
+        expect(rows).toEqual([scenario.startsWith('compacted') ? summary : original]);
+      }
+    });
+
+    it('keeps both acknowledged edits when their mutation pages contain each other’s old row', async () => {
+      const context = { agentId: 'session-id', topicId: 'topic-id' };
+      const first: UIChatMessage = {
+        content: 'old first',
+        createdAt: 1,
+        id: 'first-edit',
+        role: 'assistant',
+        updatedAt: 1,
+      };
+      const second: UIChatMessage = { ...first, content: 'old second', id: 'second-edit' };
+      const left = Promise.withResolvers<{ messages: UIChatMessage[]; success: boolean }>();
+      const right = Promise.withResolvers<{ messages: UIChatMessage[]; success: boolean }>();
+      vi.spyOn(messageService, 'updateMessage')
+        .mockReturnValueOnce(left.promise)
+        .mockReturnValueOnce(right.promise);
 
       await act(async () => {
-        await result.current.optimisticUpdateMessageContent(messageId, newContent);
+        const store = useChatStore.getState();
+        store.replaceMessages([first, second], { context });
+        const saveFirst = store.optimisticUpdateMessageContent(first.id, 'first saved');
+        const saveSecond = store.optimisticUpdateMessageContent(second.id, 'second saved');
+
+        left.resolve({ messages: [{ ...first, content: 'first saved' }, second], success: true });
+        await saveFirst;
+        right.resolve({ messages: [first, { ...second, content: 'second saved' }], success: true });
+        await saveSecond;
       });
 
-      expect(replaceMessagesSpy).toHaveBeenCalledWith([], {
-        action: 'optimisticUpdateMessageContent',
-        context: { agentId: 'session-id', topicId: 'topic-id', threadId: undefined },
+      expect(
+        useChatStore.getState().dbMessagesMap[messageMapKey(context)].map((row) => row.content),
+      ).toEqual(['first saved', 'second saved']);
+    });
+
+    it.each([0, 20])(
+      'repairs a late pre-compression page with %s extra ancestors',
+      async (count) => {
+        const context = { agentId: 'session-id', topicId: 'topic-id' };
+        const historical: UIChatMessage = {
+          content: 'History already summarized',
+          createdAt: 1,
+          id: 'archived-history',
+          role: 'user',
+          updatedAt: 1,
+        };
+        const group: UIChatMessage = {
+          ...historical,
+          compressedMessageIds: [historical.id],
+          compressedMessages: [historical],
+          id: 'persisted-summary',
+          role: 'compressedGroup',
+        };
+        const prompt: UIChatMessage = {
+          ...historical,
+          content: 'Run the tool',
+          createdAt: 2,
+          id: 'current-prompt',
+          parentId: historical.id,
+        };
+        const assistant: UIChatMessage = {
+          ...historical,
+          content: '',
+          createdAt: 3,
+          id: 'tool-calling-assistant',
+          parentId: prompt.id,
+          role: 'assistant',
+        };
+        const tool: UIChatMessage = {
+          ...historical,
+          content: 'Actual command output',
+          createdAt: 4,
+          id: 'confirmed-tool-output',
+          parentId: assistant.id,
+          role: 'tool',
+          toolResultAcknowledged: true,
+        };
+        const additionalRows = Array.from({ length: count }, (_, index) => ({
+          ...assistant,
+          createdAt: 5 + index,
+          id: 'extra-ancestor-' + index,
+          parentId: index === 0 ? tool.id : 'extra-ancestor-' + (index - 1),
+        }));
+        const parentId = additionalRows.at(-1)?.id ?? tool.id;
+        const finalReply: UIChatMessage = {
+          ...assistant,
+          content: 'Final answer',
+          createdAt: 5 + count,
+          id: 'continuation-reply',
+          parentId,
+        };
+        const persisted = [group, prompt, assistant, tool, ...additionalRows, finalReply];
+        vi.spyOn(messageService, 'updateMessage').mockResolvedValueOnce({
+          messages: persisted,
+          success: true,
+        });
+        const getMessages = vi
+          .spyOn(messageService, 'getMessages')
+          .mockImplementation(async ({ messageIds = [] }) => {
+            if (messageIds.length > 16) throw new Error('The server accepts at most 16 IDs');
+            return persisted.filter(
+              (message) =>
+                messageIds.includes(message.id) ||
+                message.compressedMessageIds?.some((id) => messageIds.includes(id)),
+            );
+          });
+
+        await act(async () => {
+          const store = useChatStore.getState();
+          store.replaceMessages([historical, prompt, assistant], { context });
+          await store.optimisticUpdateMessageContent(finalReply.id, finalReply.content);
+        });
+
+        expect(useChatStore.getState().dbMessagesMap[messageMapKey(context)]).toEqual([
+          group,
+          prompt,
+          assistant,
+          tool,
+          ...additionalRows,
+          expect.objectContaining({ content: 'Final answer', parentId }),
+        ]);
+        expect(getMessages).toHaveBeenCalledTimes(count > 0 ? 2 : 1);
+      },
+    );
+
+    it('keeps the current transcript when the acknowledged target is absent from storage', async () => {
+      const context = { agentId: 'session-id', topicId: 'topic-id' };
+      const row = {
+        content: 'An unrelated loaded message',
+        createdAt: 1,
+        id: 'unrelated-loaded-message',
+        role: 'user' as const,
+        updatedAt: 1,
+      };
+      vi.spyOn(messageService, 'getMessages').mockResolvedValueOnce([]);
+      await act(async () => {
+        const store = useChatStore.getState();
+        store.replaceMessages([row], { context });
+        await store.optimisticUpdateMessageContent('missing-message', 'Updated content');
       });
+
+      expect(useChatStore.getState().dbMessagesMap[messageMapKey(context)]).toEqual([row]);
     });
   });
 
@@ -1102,7 +1472,7 @@ describe('chatMessage actions', () => {
       };
       const live = { ...saved, content: 'Latest live answer' };
       let resolveMessages!: (messages: UIChatMessage[]) => void;
-      vi.mocked(messageService.getMessages).mockReturnValueOnce(
+      vi.spyOn(messageService, 'getMessages').mockReturnValueOnce(
         new Promise((resolve) => {
           resolveMessages = resolve;
         }),

@@ -103,6 +103,7 @@ export interface QueryMessagesOptions {
     path: string | null,
     file: { fileType: string; id?: string | null },
   ) => Promise<string>;
+  restrictMessageGroupsToMatches?: boolean;
   timing?: ModelTimingContext;
   /**
    * Topic ID for MessageGroup aggregation queries
@@ -375,6 +376,7 @@ export class MessageModel {
       topicId,
       groupId,
       threadId,
+      messageIds,
     }: QueryMessageParams = {},
     options: {
       postProcessUrl?: (
@@ -409,6 +411,9 @@ export class MessageModel {
       agentCondition = this.matchSession(sessionId);
     }
 
+    const idCondition = messageIds && inArray(messages.id, messageIds);
+    const messageGroupOptions = messageIds ? { restrictMessageGroupsToMatches: true } : {};
+
     // For thread queries, we need to fetch complete thread data (parent + thread messages)
     if (threadId) {
       const threadCondition = await runTimedStage(
@@ -423,7 +428,8 @@ export class MessageModel {
         postProcessUrl: options.postProcessUrl,
         timing,
         // Thread queries optionally add agent/session scope if provided
-        where: agentCondition ? and(agentCondition, threadCondition) : threadCondition,
+        ...messageGroupOptions,
+        where: and(agentCondition, threadCondition, idCondition),
       });
       logTiming(timing, 'db.message.query:done', {
         messageCount: messageItems.length,
@@ -437,6 +443,7 @@ export class MessageModel {
     // and may have different agentIds, so we only filter by groupId + topicId
     if (groupId) {
       const whereCondition = and(
+        idCondition,
         eq(messages.groupId, groupId),
         this.matchTopic(topicId),
         this.matchThread(threadId),
@@ -444,6 +451,7 @@ export class MessageModel {
 
       const messageItems = await this.queryWithWhere({
         current,
+        ...messageGroupOptions,
         pageSize,
         postProcessUrl: options.postProcessUrl,
         timing,
@@ -459,6 +467,7 @@ export class MessageModel {
 
     // Standard query with session/topic/group filters
     const whereCondition = and(
+      idCondition,
       agentCondition ?? this.matchSession(sessionId),
       this.matchTopic(topicId),
       this.matchGroup(groupId),
@@ -467,6 +476,7 @@ export class MessageModel {
 
     const messageItems = await this.queryWithWhere({
       current,
+      ...messageGroupOptions,
       pageSize,
       postProcessUrl: options.postProcessUrl,
       timing,
@@ -496,7 +506,15 @@ export class MessageModel {
    * @returns Messages with all related data, including MessageGroup nodes
    */
   queryWithWhere = async (options: QueryMessagesOptions = {}): Promise<UIChatMessage[]> => {
-    const { where, current = 0, pageSize = 1000, postProcessUrl, topicId, timing } = options;
+    const {
+      where,
+      current = 0,
+      pageSize = 1000,
+      postProcessUrl,
+      restrictMessageGroupsToMatches,
+      topicId,
+      timing,
+    } = options;
     const totalStartedAt = Date.now();
     const offset = current * pageSize;
 
@@ -579,13 +597,11 @@ export class MessageModel {
 
     const messageIds = result.map((message) => message.id as string);
 
-    const messageGroupNodesPromise = this.queryMessageGroupNodesForPage({
-      current,
-      postProcessUrl,
-      result,
-      timing,
-      topicId,
-    });
+    const messageGroupNodesPromise = restrictMessageGroupsToMatches
+      ? current === 0 && where
+        ? this.queryMessageGroupNodes(topicId, undefined, postProcessUrl, timing, where)
+        : Promise.resolve([])
+      : this.queryMessageGroupNodesForPage({ current, postProcessUrl, result, timing, topicId });
 
     const taskMessageIds = result
       .filter((message) => message.role === 'task')
@@ -1248,19 +1264,30 @@ export class MessageModel {
    * @param timeRange - Optional time range to filter groups (for pagination support)
    */
   private queryMessageGroupNodes = async (
-    topicId: string,
+    topicId: string | undefined,
     timeRange?: { endTime: Date; startTime: Date },
     postProcessUrl?: (
       path: string | null,
       file: { fileType: string; id?: string | null },
     ) => Promise<string>,
     timing?: ModelTimingContext,
+    matchingMessages?: SQL,
   ): Promise<UIChatMessage[]> => {
     // 1. Query MessageGroups for this topic, optionally filtered by time range
     const whereConditions = [
       buildWorkspaceWhere({ userId: this.userId, workspaceId: this.workspaceId }, messageGroups),
-      eq(messageGroups.topicId, topicId),
     ];
+    if (topicId) whereConditions.push(eq(messageGroups.topicId, topicId));
+    if (matchingMessages) {
+      const matchingGroups = this.db
+        .select({ id: messages.messageGroupId })
+        .from(messages)
+        .where(and(this.ownership(), matchingMessages));
+      whereConditions.push(
+        eq(messageGroups.type, MessageGroupType.Compression),
+        inArray(messageGroups.id, matchingGroups),
+      );
+    }
 
     // Add time range filter if provided (for pagination)
     if (timeRange) {
@@ -1374,6 +1401,7 @@ export class MessageModel {
         const lastMessageId = groupMsgIds.at(-1);
 
         return {
+          compressedMessageIds: groupMsgIds,
           compressedMessages,
           content: group.content,
           createdAt: group.createdAt,

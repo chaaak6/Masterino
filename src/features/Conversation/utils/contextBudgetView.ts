@@ -31,6 +31,7 @@ export interface ContextBudgetDiagnosticsInput {
   operationId?: string;
   providerId?: string;
   warnings?: string[];
+  windowPromptTokens?: number;
 }
 
 export interface ContextBudgetFailurePayload {
@@ -259,6 +260,7 @@ const sanitizeDiagnostics = (value: unknown): ContextBudgetDiagnosticsInput | un
     operationId: sanitizeIdentifier(value.operationId),
     providerId: sanitizeIdentifier(value.providerId),
     warnings: warnings.length > 0 ? uniqueInOrder(warnings) : undefined,
+    windowPromptTokens: sanitizeCount(value.windowPromptTokens),
   };
 
   const present = Object.fromEntries(
@@ -286,22 +288,6 @@ export const getContextBudgetFailureFromErrorBody = (
 
   const trace = sanitizeDiagnostics(container.trace);
   return trace ? { decision, trace } : { decision };
-};
-
-const getLargestSource = (
-  decision: ContextBudgetFailDecision,
-): ContextBudgetLargestSource | undefined => {
-  let largest: ContextBudgetLargestSource | undefined;
-  for (const item of decision.offending) {
-    if (!largest || item.estimatedTokens > largest.estimatedTokens) {
-      largest = {
-        estimatedTokens: item.estimatedTokens,
-        labelKey: SOURCE_LABEL_KEYS[item.source],
-        source: item.source,
-      };
-    }
-  }
-  return largest;
 };
 
 const getDominantSources = (decision: ContextBudgetFailDecision): ContextBudgetSourceShare[] => {
@@ -466,11 +452,29 @@ export const buildContextBudgetErrorViewModel = (
   options: BuildContextBudgetErrorViewModelOptions = {},
 ): ContextBudgetErrorViewModel => {
   const { decision } = payload;
-  const largestSource = getLargestSource(decision);
+  const diagnostics = buildDiagnostics(payload);
+  const configurationSources = decision.offending.filter(
+    ({ source }) => source === 'system' || source === 'tools',
+  );
+  const budgetTokens = payload.trace?.windowPromptTokens || diagnostics.windowTokens;
+  // Offending items are capped. Treat their sum as a lower bound for the input budget.
+  const configurationTooLarge =
+    decision.code === 'TAIL_TOO_LARGE' &&
+    !!budgetTokens &&
+    configurationSources.reduce((total, { estimatedTokens }) => total + estimatedTokens, 0) >=
+      budgetTokens;
+  const [dominantSource] = configurationTooLarge
+    ? getDominantSources({ ...decision, offending: configurationSources })
+    : diagnostics.dominantSources;
+  const largestSource = dominantSource && {
+    estimatedTokens: dominantSource.estimatedTokens,
+    labelKey: dominantSource.labelKey,
+    source: dominantSource.source,
+  };
   const available = options.availableActions ? new Set(options.availableActions) : undefined;
   const disabledActions = new Set(options.disabledActions ?? []);
 
-  const actions = getActionMatrix(decision, largestSource?.source)
+  const supportedActions = getActionMatrix(decision, largestSource?.source)
     // A purposely disabled action stays visible so the user learns it will not help.
     .filter((action) => action.disabled || !available || available.has(action.id))
     .map<ContextBudgetErrorActionView>((action) => ({
@@ -481,20 +485,45 @@ export const buildContextBudgetErrorViewModel = (
       primary: false,
     }));
 
+  const switchModel = supportedActions.find(
+    ({ disabled, id }) => id === 'switch_model' && !disabled,
+  );
+  const actions = configurationTooLarge && switchModel ? [switchModel] : supportedActions;
+  if (
+    configurationTooLarge &&
+    !actions.some(({ disabled }) => !disabled) &&
+    available?.has('fork_topic') &&
+    !disabledActions.has('fork_topic')
+  ) {
+    // Starting a clean topic is a local navigation action. A legacy runtime
+    // may omit it even though the current conversation can offer it.
+    actions.push({
+      ...enabled('fork_topic'),
+      labelKey: ACTION_LABEL_KEYS.fork_topic,
+      primary: false,
+    });
+  }
   const primary = actions.find((action) => !action.disabled);
   if (primary) primary.primary = true;
 
+  const copyKey = configurationTooLarge ? 'CONFIGURATION_TOO_LARGE' : decision.code;
   return {
     actions,
     allowsAutoRetry: false,
     code: decision.code,
-    descKey: `contextBudget.desc.${decision.code}`,
-    diagnostics: buildDiagnostics(payload),
-    hintKeys: getHintKeys(decision.code, largestSource?.source),
+    descKey: `contextBudget.desc.${copyKey}`,
+    diagnostics,
+    hintKeys: configurationTooLarge
+      ? switchModel
+        ? [HINT_KEYS.switchModel]
+        : actions.some(({ disabled, id }) => id === 'fork_topic' && !disabled)
+          ? [HINT_KEYS.forkTopic]
+          : []
+      : getHintKeys(decision.code, largestSource?.source),
     largestSource,
     noteKey: NOTE_KEYS[decision.code],
     originalMessagesPreserved: ORIGINALS_PRESERVED[decision.code],
-    titleKey: `contextBudget.title.${decision.code}`,
+    titleKey: `contextBudget.title.${copyKey}`,
   };
 };
 

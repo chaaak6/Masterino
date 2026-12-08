@@ -210,6 +210,25 @@ describe('<ContextBudgetError />', () => {
     expect(onSwitchModel).toHaveBeenCalledTimes(1);
   });
 
+  it('starts a clean topic from a legacy configuration error without retrying the old message', async () => {
+    const legacyFailure = failure('TAIL_TOO_LARGE');
+    legacyFailure.decision.actions = ['truncate_tool_results'];
+    legacyFailure.decision.offending = [{ estimatedTokens: 50_000, source: 'system' }];
+    legacyFailure.trace = { effectiveWindowTokens: 49_152 };
+    const onForkTopic = vi.fn();
+    render(
+      <ContextBudgetError callbacks={{ onForkTopic }} failure={legacyFailure} id={'assistant-1'} />,
+    );
+
+    await act(async () => {
+      fireEvent.click(button('contextBudget.action.forkTopic'));
+    });
+
+    expect(onForkTopic).toHaveBeenCalledOnce();
+    expect(executeCompressionMock).not.toHaveBeenCalled();
+    expect(regenerateUserMessageMock).not.toHaveBeenCalled();
+  });
+
   it('TAIL_TOO_LARGE wires built-in attachment, tool-result, model, and fork recovery', async () => {
     const toolHeavyFailure = failure('TAIL_TOO_LARGE');
     toolHeavyFailure.decision.offending = [{ estimatedTokens: 10, source: 'tool-result' }];

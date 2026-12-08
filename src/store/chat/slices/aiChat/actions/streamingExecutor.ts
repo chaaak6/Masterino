@@ -645,6 +645,7 @@ export class StreamingExecutorActionImpl {
     parentMessageId: string;
     parentMessageType: 'user' | 'assistant' | 'tool';
     parentOperationId?: string;
+    preserveRunBranch?: boolean;
     skipCreateFirstMessage?: boolean;
     skillContext?: SkillProviderContext;
     isSubAgent?: boolean;
@@ -1093,6 +1094,7 @@ export class StreamingExecutorActionImpl {
           operationId,
           operationSkills,
           parentId: params.parentMessageId,
+          preserveRunBranch: params.preserveRunBranch,
           skipCreateFirstMessage: params.skipCreateFirstMessage,
           toolsEngine, // Pass toolsEngine for dynamic tool injection via activateTools
         }),
