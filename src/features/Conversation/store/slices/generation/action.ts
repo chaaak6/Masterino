@@ -598,8 +598,19 @@ export const generationSlice: StateCreator<
 
     const currentIndex = displayMessages.findIndex((c) => c.id === messageId);
     const selected = displayMessages[currentIndex];
-    if (!selected || !validateMessageImages(selected)) return;
-    const item = confirmedEdit ? { ...selected, ...confirmedEdit } : selected;
+    if (!selected) {
+      if (confirmedEdit) antdMessage.error(t('inputQueue.loadBranchError', { ns: 'chat' }));
+      return;
+    }
+    if (!validateMessageImages(selected)) return;
+    const item = confirmedEdit
+      ? {
+          ...selected,
+          content: confirmedEdit.content,
+          editorData:
+            confirmedEdit.editorData === undefined ? selected.editorData : confirmedEdit.editorData,
+        }
+      : selected;
 
     if (!(await checkRegenerationWorkspace(context, chatStore))) return;
 

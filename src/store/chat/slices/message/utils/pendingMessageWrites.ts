@@ -1,4 +1,9 @@
-import type { UIChatMessage, UpdateMessageParams } from '@lobechat/types';
+import {
+  MESSAGE_ID_QUERY_LIMIT,
+  type UIChatMessage,
+  type UpdateMessageParams,
+} from '@lobechat/types';
+import { chunk } from 'es-toolkit/compat';
 
 import { type MessageQueryContext, messageService } from '@/services/message';
 import { getCompressedMessageIds } from '@/store/chat/utils/compression';
@@ -162,29 +167,34 @@ const readMessageMembership = async (
   context: MessageQueryContext,
   signal?: AbortSignal,
 ) => {
-  const remaining = new Set(ids);
-  const groups: UIChatMessage[] = [];
+  const groups = new Map<string, UIChatMessage>();
   const rows = new Map<string, UIChatMessage>();
-  // New servers filter by ID. Older servers return their regular pages.
+  // On older servers each request returns regular pages. The new endpoint
+  // filters directly and caps the number of requested IDs.
   const pageSize = 1000;
-  for (let current = 0; remaining.size > 0; current++) {
-    const page = await messageService.getMessages(
-      { ...context, current, messageIds: ids, pageSize },
-      signal && { signal },
-    );
-    for (const row of page) {
-      if (row.role !== 'compressedGroup') {
-        if (remaining.delete(row.id)) rows.set(row.id, row);
-        continue;
+  await Promise.all(
+    chunk(ids, MESSAGE_ID_QUERY_LIMIT).map(async (batch) => {
+      const remaining = new Set(batch);
+      for (let current = 0; remaining.size > 0; current++) {
+        const page = await messageService.getMessages(
+          { ...context, current, messageIds: batch, pageSize },
+          signal && { signal },
+        );
+        for (const row of page) {
+          if (row.role !== 'compressedGroup') {
+            if (remaining.delete(row.id)) rows.set(row.id, row);
+            continue;
+          }
+          const relevant = getCompressedMessageIds(row).filter((id) => remaining.has(id));
+          if (!relevant.length) continue;
+          for (const id of relevant) remaining.delete(id);
+          groups.set(row.id, row);
+        }
+        if (page.length < pageSize) break;
       }
-      const relevant = getCompressedMessageIds(row).filter((id) => remaining.has(id));
-      if (!relevant.length) continue;
-      for (const id of relevant) remaining.delete(id);
-      groups.push(row);
-    }
-    if (page.length < pageSize) break;
-  }
-  return { groups, rows };
+    }),
+  );
+  return { groups: [...groups.values()], rows };
 };
 
 /** Look up only the missing ancestors needed to reconnect a reply to its persisted summary. */

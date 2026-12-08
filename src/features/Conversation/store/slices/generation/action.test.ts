@@ -997,6 +997,23 @@ describe('Generation Actions', () => {
         const prompt = {
           content: 'Older prompt',
           createdAt: 1,
+          editorData: {
+            root: {
+              children: [
+                {
+                  children: [
+                    {
+                      label: 'Agent A',
+                      metadata: { id: 'agent-a', type: 'agent' },
+                      type: 'mention',
+                    },
+                  ],
+                  type: 'paragraph',
+                },
+              ],
+              type: 'root',
+            },
+          },
           id: 'msg-1',
           role: 'user' as const,
           updatedAt: 1,
@@ -1013,8 +1030,12 @@ describe('Generation Actions', () => {
           .mockResolvedValueOnce([prompt, reply]);
         try {
           if (source === 'cache') store.getState().replaceMessages([prompt, reply]);
+          mockExecuteClientAgent.mockResolvedValueOnce({ status: 'done' });
 
-          await store.getState().regenerateUserMessage(prompt.id, { content: 'Confirmed prompt' });
+          await store.getState().regenerateUserMessage(prompt.id, {
+            content: 'Confirmed prompt',
+            editorData: undefined,
+          });
 
           expect(fresh).toHaveBeenCalledTimes(source === 'cache' ? 0 : 1);
           expect(mockSwitchMessageBranch).toHaveBeenCalledWith(prompt.id, 1, {
@@ -1022,10 +1043,36 @@ describe('Generation Actions', () => {
           });
           expect(mockExecuteClientAgent).toHaveBeenCalledWith(
             expect.objectContaining({
+              initialContext: expect.objectContaining({
+                initialContext: expect.objectContaining({
+                  mentionedAgents: [{ id: 'agent-a', name: 'Agent A' }],
+                  selectedTools: [
+                    { identifier: AgentManagementIdentifier, name: 'Agent Management' },
+                  ],
+                }),
+              }),
               messages: [expect.objectContaining({ content: 'Confirmed prompt', id: prompt.id })],
               parentMessageId: prompt.id,
             }),
           );
+        } finally {
+          fresh.mockRestore();
+        }
+      },
+    );
+
+    it.each(['missing', 'offline'])(
+      'reports when a saved edit cannot be resent (%s)',
+      async (state) => {
+        const context = { agentId: 'session-1', topicId: 'topic-1' };
+        const store = createStore({ context });
+        const fresh = vi.spyOn(messageService, 'getMessages');
+        if (state === 'missing') fresh.mockResolvedValueOnce([]);
+        else fresh.mockRejectedValueOnce(new Error('Offline'));
+        try {
+          await store.getState().regenerateUserMessage('msg-1', { content: 'Confirmed edit' });
+          expect(antdMessage.error).toHaveBeenCalledOnce();
+          expect(mockExecuteClientAgent).not.toHaveBeenCalled();
         } finally {
           fresh.mockRestore();
         }
