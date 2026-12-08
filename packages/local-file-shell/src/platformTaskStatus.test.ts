@@ -57,6 +57,56 @@ it('ignores a Linux zombie while preserving the actual work of any live group me
   }
 });
 
+it('uses Linux group absence even when a non-leader has reused the numeric PID', () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const kill = vi.spyOn(process, 'kill').mockImplementation((pid) => {
+    if (pid === -51) throw Object.assign(new Error('group exited'), { code: 'ESRCH' });
+    return true;
+  });
+  const read = vi.spyOn(fs, 'readFileSync').mockReturnValue('51 (unrelated) S 1 84 rest');
+  Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
+  try {
+    expect(getPlatformTaskStatus(51)).toBe('stopped');
+    expect(kill.mock.calls).toEqual([[-51, 0]]);
+    expect(read).not.toHaveBeenCalled();
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+    kill.mockRestore();
+    read.mockRestore();
+  }
+});
+
+it('checks readable Linux group members before deciding what a denied stat means', () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+  const entries = vi.spyOn(fs, 'readdirSync').mockReturnValue(['51', '61', '71'] as never);
+  let memberState = 'S';
+  const read = vi.spyOn(fs, 'readFileSync').mockImplementation((path) => {
+    if (String(path) === '/proc/61/stat') {
+      throw Object.assign(new Error('stat denied'), { code: 'EACCES' });
+    }
+    return String(path) === '/proc/51/stat'
+      ? '51 (test leader) Z 1 51 rest'
+      : `71 (test descendant) ${memberState} 1 51 rest`;
+  });
+  Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
+  try {
+    expect(getPlatformTaskStatus(51)).toBe('running');
+    memberState = 'Z';
+    expect(getPlatformTaskStatus(51)).toBe('unknown');
+
+    kill.mockReturnValueOnce(true).mockImplementationOnce(() => {
+      throw Object.assign(new Error('group exited during the scan'), { code: 'ESRCH' });
+    });
+    expect(getPlatformTaskStatus(51)).toBe('stopped');
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+    kill.mockRestore();
+    entries.mockRestore();
+    read.mockRestore();
+  }
+});
+
 it('detects a detached task after the process that registered it exits', async () => {
   const { stdout } = await promisify(execFile)(process.execPath, [
     '-e',

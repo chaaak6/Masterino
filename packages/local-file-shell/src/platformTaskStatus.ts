@@ -48,7 +48,7 @@ export function signalDetachedPlatformTask(pid: number, signal: string): void {
   process.kill(process.platform === 'win32' ? pid : -pid, signal);
 }
 
-function readLinuxProcess(pid: number): { group: number; state: string } | undefined {
+function readLinuxProcess(pid: number): { group: number; state: string } | null | undefined {
   try {
     const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
     const [state, , group] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
@@ -56,27 +56,46 @@ function readLinuxProcess(pid: number): { group: number; state: string } | undef
     return { group: Number(group), state };
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code !== 'ENOENT' && code !== 'ESRCH') throw error;
+    if (code !== 'ENOENT' && code !== 'ESRCH') return null;
+  }
+}
+
+function probeLinuxProcessGroup(pid: number): 'running' | 'stopped' | 'unknown' {
+  try {
+    process.kill(-pid, 0);
+    return 'running';
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ESRCH' ? 'stopped' : 'unknown';
   }
 }
 
 function getLinuxPlatformTaskStatus(pid: number): 'running' | 'stopped' | 'unknown' {
-  const isLive = (state: string) => state !== 'Z' && state !== 'X';
-  try {
-    const leader = readLinuxProcess(pid);
-    if (leader && isLive(leader.state)) return 'running';
+  // Detached Linux runs own a group. The positive PID can belong to someone else.
+  const groupStatus = probeLinuxProcessGroup(pid);
+  if (groupStatus !== 'running') return groupStatus;
 
+  const isLiveMember = (entry: ReturnType<typeof readLinuxProcess>) =>
+    entry?.group === pid && entry.state !== 'Z' && entry.state !== 'X';
+  const leader = readLinuxProcess(pid);
+  if (isLiveMember(leader)) return 'running';
+
+  let incomplete = leader === null;
+  try {
     // Signal zero also succeeds for zombies, which cannot do any more work.
     // Keep checking for live descendants if the group leader already exited.
     for (const entry of fs.readdirSync('/proc')) {
       if (!/^\d+$/.test(entry) || Number(entry) === pid) continue;
       const member = readLinuxProcess(Number(entry));
-      if (member?.group === pid && isLive(member.state)) return 'running';
+      if (isLiveMember(member)) return 'running';
+      incomplete ||= member === null;
     }
-    return 'stopped';
   } catch {
-    return 'unknown';
+    incomplete = true;
   }
+  if (!incomplete) return 'stopped';
+  // An unreadable entry could belong to this group. The kernel can still
+  // confirm that the group disappeared while we were scanning.
+  return probeLinuxProcessGroup(pid) === 'stopped' ? 'stopped' : 'unknown';
 }
 
 /** Check both the detached child and its process group without sending a signal. */
@@ -84,12 +103,13 @@ export function getPlatformTaskStatus(pid?: number): 'running' | 'stopped' | 'un
   if (pid === undefined || !Number.isSafeInteger(pid) || pid < 2 || pid > 0x7fff_ffff) {
     return 'unknown';
   }
+  if (process.platform === 'linux') return getLinuxPlatformTaskStatus(pid);
 
   const targets = process.platform === 'win32' ? [pid] : [-pid, pid];
   for (const target of targets) {
     try {
       process.kill(target, 0);
-      return process.platform === 'linux' ? getLinuxPlatformTaskStatus(pid) : 'running';
+      return 'running';
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return 'unknown';
     }
