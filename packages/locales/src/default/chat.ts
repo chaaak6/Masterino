@@ -888,6 +888,8 @@ export default {
   'taskDetail.cancelSchedule': 'Cancel schedule',
   'taskDetail.nextRunCountdown': 'Next run in {{countdown}}',
   'taskDetail.pauseTask': 'Pause task',
+  'taskDetail.pausedForDependencyCheckpoint':
+    'Waiting at a checkpoint. Run the task when you’re ready.',
   'taskDetail.rerunTask': 'Re-run task',
   'taskDetail.runNow': 'Run now',
   'taskDetail.runPausedWithError': 'The task paused after an error. Try running it again.',

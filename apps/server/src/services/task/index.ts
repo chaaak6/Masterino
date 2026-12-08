@@ -4,6 +4,7 @@ import type {
   TaskDetailData,
   TaskDetailSubtask,
   TaskDetailWorkspaceNode,
+  TaskContext,
   TaskItem,
   TaskStatus,
   TaskTopicHandoff,
@@ -181,11 +182,7 @@ export class TaskService {
       deleteDatabaseRecords: async (_topic, scratchWorkspaceId) => {
         await this.db.transaction(async (transaction) => {
           const transactionDb = transaction as LobeChatDatabase;
-          const taskTopicModel = new TaskTopicModel(
-            transactionDb,
-            this.userId,
-            this.workspaceId,
-          );
+          const taskTopicModel = new TaskTopicModel(transactionDb, this.userId, this.workspaceId);
           const topicModel = new TopicModel(transactionDb, this.userId, this.workspaceId);
           const projectWorkspaceModel = new ProjectWorkspaceModel(transactionDb, this.userId);
 
@@ -276,7 +273,17 @@ export class TaskService {
 
     const resolved = await this.resolveOrThrow(id);
 
-    if (resolved.status === 'running' && status !== 'running') {
+    const extra: { completedAt?: Date; error?: string; startedAt?: Date } = {};
+    if (status === 'running') extra.startedAt = new Date();
+    if (status === 'completed' || status === 'failed' || status === 'canceled')
+      extra.completedAt = new Date();
+    if (errorMsg) extra.error = errorMsg;
+
+    const transition = await this.taskModel.updateUserStatus(resolved.id, status, extra);
+    if (!transition) throw new TRPCError({ code: 'NOT_FOUND', message: 'Task not found' });
+    const { previousStatus, task } = transition;
+
+    if (previousStatus === 'running' && status !== 'running') {
       const topics = await this.taskTopicModel.findByTaskId(resolved.id);
       const aiAgentService = new AiAgentService(this.db, this.userId, {
         workspaceId: this.workspaceId,
@@ -304,15 +311,6 @@ export class TaskService {
       }
     }
 
-    const extra: Record<string, unknown> = {};
-    if (status === 'running') extra.startedAt = new Date();
-    if (status === 'completed' || status === 'failed' || status === 'canceled')
-      extra.completedAt = new Date();
-    if (errorMsg) extra.error = errorMsg;
-
-    const task = await this.taskModel.updateStatus(resolved.id, status, extra);
-    if (!task) throw new TRPCError({ code: 'NOT_FOUND', message: 'Task not found' });
-
     // Stamp the schedule run-count window each time the user (re)starts a
     // scheduled task. The cron dispatcher itself flips a task running →
     // scheduled on every tick, so we exclude that natural cycle by only
@@ -322,7 +320,7 @@ export class TaskService {
     if (
       status === 'scheduled' &&
       task.automationMode === 'schedule' &&
-      resolved.status !== 'running'
+      previousStatus !== 'running'
     ) {
       await this.taskModel.updateContext(task.id, {
         scheduler: { scheduleStartedAt: new Date().toISOString() },
@@ -730,6 +728,7 @@ export class TaskService {
       instruction: task.instruction,
       name: task.name,
       parent,
+      pauseReason: (task.context as TaskContext | null)?.pauseReason,
       priority: task.priority,
       review: this.taskModel.getReviewConfig(task),
       schedule:

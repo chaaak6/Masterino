@@ -39,9 +39,12 @@ const TaskDetailPage = memo<TaskDetailPageProps>(({ taskId, showTaskAgentPanelTo
   const setActiveTaskId = useTaskStore((s) => s.setActiveTaskId);
   const useFetchTaskDetail = useTaskStore((s) => s.useFetchTaskDetail);
   const saveStatus = useTaskStore(taskDetailSelectors.taskSaveStatus);
-  const hasRunError = useTaskStore((s) => {
+  const pauseNotice = useTaskStore((s) => {
     const task = s.taskDetailMap[taskId];
-    return task?.status === 'paused' && Boolean(task.error);
+    if (task?.status !== 'paused') return;
+    if (task.pauseReason === 'dependency-checkpoint')
+      return 'taskDetail.pausedForDependencyCheckpoint';
+    if (task.error) return 'taskDetail.runPausedWithError';
   });
   const hasTaskDetail = useTaskStore((s) => !!s.taskDetailMap[taskId]);
   const [showTaskAgentPanel, toggleTaskAgentPanel] = useGlobalStore((s) => [
@@ -126,9 +129,14 @@ const TaskDetailPage = memo<TaskDetailPageProps>(({ taskId, showTaskAgentPanelTo
                       <TaskModelConfig />
                     </Flexbox>
                     <TaskDetailRunPauseAction />
-                    {hasRunError && (
-                      <Text role={'status'} type={'warning'}>
-                        {t('taskDetail.runPausedWithError')}
+                    {pauseNotice && (
+                      <Text
+                        role={'status'}
+                        type={
+                          pauseNotice === 'taskDetail.runPausedWithError' ? 'warning' : 'secondary'
+                        }
+                      >
+                        {t(pauseNotice)}
                       </Text>
                     )}
                   </Flexbox>

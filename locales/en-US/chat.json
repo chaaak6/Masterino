@@ -736,6 +736,7 @@
   "taskDetail.notFound.desc": "This task may have been deleted, or you don't have permission to view it.",
   "taskDetail.notFound.title": "Task not found",
   "taskDetail.pauseTask": "Pause task",
+  "taskDetail.pausedForDependencyCheckpoint": "Waiting at a checkpoint. Run the task when you’re ready.",
   "taskDetail.priority.high": "High",
   "taskDetail.priority.low": "Low",
   "taskDetail.priority.none": "No priority",

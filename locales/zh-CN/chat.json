@@ -736,6 +736,7 @@
   "taskDetail.notFound.desc": "该任务可能已被删除，或你没有查看权限。",
   "taskDetail.notFound.title": "找不到该任务",
   "taskDetail.pauseTask": "暂停任务",
+  "taskDetail.pausedForDependencyCheckpoint": "任务正在等待检查点确认。准备好后可点击运行。",
   "taskDetail.priority.high": "高",
   "taskDetail.priority.low": "低",
   "taskDetail.priority.none": "无优先级",

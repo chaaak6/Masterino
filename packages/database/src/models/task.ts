@@ -34,6 +34,7 @@ import { buildWorkspaceWhere } from '../utils/workspace';
 const RUN_START_LEASE_EXPIRATION = sql`now() + interval '5 minutes'`;
 const expiredRunStartLease = () => lte(tasks.runStartLeaseExpiresAt, sql`now()`);
 const availableRunStartLease = () => or(isNull(tasks.runStartLeaseId), expiredRunStartLease());
+const withoutPauseReason = sql`coalesce(${tasks.context}, '{}'::jsonb) - 'pauseReason'`;
 
 export class TaskModel {
   private readonly userId: string;
@@ -448,12 +449,36 @@ export class TaskModel {
 
   private canStartAfterDependency(id: string) {
     return and(
+      availableRunStartLease(),
       this.withoutRunningTopic(id),
       or(
         eq(tasks.status, 'backlog'),
         and(eq(tasks.status, 'running'), isNotNull(tasks.runStartLeaseId), expiredRunStartLease()),
       ),
     );
+  }
+
+  async beginRunStart(id: string, leaseId: string, expectedStatus: string, restartClock: boolean) {
+    const started = await this.db
+      .update(tasks)
+      .set({
+        context: withoutPauseReason,
+        error: null,
+        runStartLeaseExpiresAt: RUN_START_LEASE_EXPIRATION,
+        startedAt: restartClock ? new Date() : undefined,
+        status: 'running',
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(tasks.id, id),
+          this.ownership(),
+          eq(tasks.runStartLeaseId, leaseId),
+          eq(tasks.status, expectedStatus),
+        ),
+      )
+      .returning({ id: tasks.id });
+    return started.length > 0;
   }
 
   async claimRunStart(
@@ -468,8 +493,7 @@ export class TaskModel {
         and(
           eq(tasks.id, id),
           this.ownership(),
-          availableRunStartLease(),
-          afterDependency ? this.canStartAfterDependency(id) : undefined,
+          afterDependency ? this.canStartAfterDependency(id) : availableRunStartLease(),
         ),
       )
       .returning();
@@ -503,7 +527,7 @@ export class TaskModel {
           eq(tasks.id, id),
           this.ownership(),
           eq(tasks.runStartLeaseId, leaseId),
-          eq(tasks.status, 'running'),
+          inArray(tasks.status, ['backlog', 'running']),
           this.withoutRunningTopic(id),
         ),
       );
@@ -518,6 +542,7 @@ export class TaskModel {
           eq(tasks.id, id),
           this.ownership(),
           eq(tasks.status, 'backlog'),
+          isNull(tasks.runStartLeaseId),
           this.withoutRunningTopic(id),
         ),
       );
@@ -527,8 +552,8 @@ export class TaskModel {
     const paused = await this.db
       .update(tasks)
       .set({
-        runStartLeaseExpiresAt: null,
-        runStartLeaseId: null,
+        context: sql`coalesce(${tasks.context}, '{}'::jsonb) || '{"pauseReason":"dependency-checkpoint"}'::jsonb`,
+        error: null,
         status: 'paused',
         updatedAt: new Date(),
       })
@@ -536,12 +561,42 @@ export class TaskModel {
         and(
           eq(tasks.id, id),
           this.ownership(),
-          availableRunStartLease(),
-          this.canStartAfterDependency(id),
+          isNull(tasks.runStartLeaseId),
+          eq(tasks.status, 'backlog'),
+          this.withoutRunningTopic(id),
         ),
       )
       .returning({ id: tasks.id });
     return paused.length > 0;
+  }
+
+  async updateUserStatus(
+    id: string,
+    status: string,
+    extra: { completedAt?: Date; error?: string | null; startedAt?: Date },
+  ) {
+    return this.db.transaction(async (tx) => {
+      const where = and(eq(tasks.id, id), this.ownership());
+      const [previous] = await tx
+        .select({ status: tasks.status })
+        .from(tasks)
+        .where(where)
+        .for('update');
+      if (!previous) return null;
+
+      const [task] = await tx
+        .update(tasks)
+        .set({
+          ...extra,
+          context: withoutPauseReason,
+          ...(status !== 'running' && { runStartLeaseExpiresAt: null, runStartLeaseId: null }),
+          status,
+          updatedAt: new Date(),
+        })
+        .where(where)
+        .returning();
+      return { previousStatus: previous.status, task };
+    });
   }
 
   async updateStatus(

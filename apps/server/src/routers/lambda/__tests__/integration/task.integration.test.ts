@@ -482,7 +482,7 @@ describe('Task Router Integration', () => {
       expect(topics[0]).toMatchObject({ operationId: 'op_resumed', status: 'running' });
     });
 
-    it('surfaces a dependency start blocked by an abandoned lease and allows a retry', async () => {
+    it('preserves a backlog task whose startup lease is already held', async () => {
       const prerequisite = await caller.create({ instruction: 'Complete the prerequisite' });
       const task = await caller.create({
         assigneeAgentId: testAgentId,
@@ -496,12 +496,107 @@ describe('Task Router Integration', () => {
 
       expect(mockExecAgent).not.toHaveBeenCalled();
       expect((await caller.find({ id: task.data.id })).data).toMatchObject({
-        error: expect.stringContaining('could not start automatically'),
-        status: 'paused',
+        error: null,
+        status: 'backlog',
       });
       await model.releaseRunStart(task.data.id, 'manual-start');
       await expect(caller.run({ id: task.data.id })).resolves.toMatchObject({ success: true });
       expect((await caller.find({ id: task.data.id })).data.error).toBeNull();
+    });
+
+    it('does not resurrect a dependent canceled after claim and before execution', async () => {
+      const prerequisite = await caller.create({ instruction: 'Complete the prerequisite' });
+      const task = await caller.create({
+        assigneeAgentId: testAgentId,
+        instruction: 'Cancel after claim',
+      });
+      await caller.addDependency({ dependsOnId: prerequisite.data.id, taskId: task.data.id });
+      const begin = TaskModel.prototype.beginRunStart;
+      const guard = vi
+        .spyOn(TaskModel.prototype, 'beginRunStart')
+        .mockImplementationOnce(async function (this: TaskModel, ...args) {
+          await caller.updateStatus({ id: task.data.id, status: 'canceled' });
+          return begin.call(this, ...args);
+        });
+      try {
+        await caller.updateStatus({ id: prerequisite.data.id, status: 'completed' });
+        expect(mockExecAgent).not.toHaveBeenCalled();
+        expect((await caller.find({ id: task.data.id })).data).toMatchObject({
+          error: null,
+          status: 'canceled',
+        });
+      } finally {
+        guard.mockRestore();
+      }
+    });
+
+    it('stops a launch whose executor responds after the user pauses it', async () => {
+      const task = await caller.create({
+        assigneeAgentId: testAgentId,
+        instruction: 'Pause startup',
+      });
+      const launch = holdNextLaunch();
+      const running = caller.run({ id: task.data.id });
+      try {
+        await Promise.race([launch.started, running]);
+        await caller.updateStatus({ id: task.data.id, status: 'paused' });
+      } finally {
+        launch.release();
+      }
+      await expect(running).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(mockInterruptTask).toHaveBeenCalledOnce();
+      expect((await caller.getTopics({ id: task.data.id })).data).toHaveLength(0);
+      expect((await caller.find({ id: task.data.id })).data).toMatchObject({
+        error: null,
+        status: 'paused',
+      });
+    });
+
+    const createCheckpointDependency = async () => {
+      const parent = await caller.create({ instruction: 'Complete the prerequisite' });
+      const task = await caller.create({
+        assigneeAgentId: testAgentId,
+        instruction: 'Wait at checkpoint',
+        parentTaskId: parent.data.id,
+      });
+      await caller.addDependency({ dependsOnId: parent.data.id, taskId: task.data.id });
+      await caller.updateCheckpoint({
+        checkpoint: { tasks: { beforeIds: [task.data.identifier] } },
+        id: parent.data.id,
+      });
+      return { parent, task };
+    };
+
+    it('shows the checkpoint pause reason then clears it on manual resume', async () => {
+      const { parent, task } = await createCheckpointDependency();
+      await caller.updateStatus({ id: parent.data.id, status: 'completed' });
+      expect(mockExecAgent).not.toHaveBeenCalled();
+      expect((await caller.detail({ id: task.data.id })).data).toMatchObject({
+        error: null,
+        pauseReason: 'dependency-checkpoint',
+        status: 'paused',
+      });
+      await caller.run({ id: task.data.id });
+      expect((await caller.detail({ id: task.data.id })).data.pauseReason).toBeUndefined();
+    });
+
+    it('does not revoke an expired lease at a dependency checkpoint', async () => {
+      const { parent, task } = await createCheckpointDependency();
+      const launch = holdNextLaunch();
+      const running = caller.run({ id: task.data.id });
+      try {
+        await Promise.race([launch.started, running]);
+        await serverDB
+          .update(tasks)
+          .set({ runStartLeaseExpiresAt: new Date(0) })
+          .where(eq(tasks.id, task.data.id));
+        await caller.updateStatus({ id: parent.data.id, status: 'completed' });
+      } finally {
+        launch.release();
+      }
+      await expect(running).resolves.toMatchObject({ success: true });
+      expect(mockInterruptTask).not.toHaveBeenCalled();
+      expect((await caller.getTopics({ id: task.data.id })).data).toHaveLength(1);
     });
 
     it('does not pause a task whose running topic is already registered', async () => {
