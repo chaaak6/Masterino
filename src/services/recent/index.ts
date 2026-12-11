@@ -1,7 +1,7 @@
 import { isDesktop } from '@/const/version';
 import { lambdaClient } from '@/libs/trpc/client';
 import { type RecentItem } from '@/server/routers/lambda/recent';
-import { gatewayConnectionService } from '@/services/electron/gatewayConnection';
+import { resolveDesktopDeviceId } from '@/store/electron/deviceIdentity';
 import { getProjectWorkspaceStoreState } from '@/store/projectWorkspace/store';
 import { isTopicVisibleOnDevice } from '@/store/projectWorkspace/topicNavigation';
 
@@ -9,7 +9,7 @@ class RecentService {
   getAll = async (limit?: number): Promise<RecentItem[]> => {
     if (!isDesktop) return lambdaClient.recent.getAll.query({ limit });
 
-    const currentDeviceId = (await gatewayConnectionService.getDeviceInfo())?.deviceId;
+    const currentDeviceId = await resolveDesktopDeviceId();
     const data = await lambdaClient.recent.getAll.query({
       limit,
       localDeviceId: currentDeviceId,

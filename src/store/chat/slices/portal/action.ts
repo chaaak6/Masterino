@@ -4,7 +4,12 @@ import { type StoreSetter } from '@/store/types';
 import { type PortalArtifact } from '@/types/artifact';
 
 import { topicSelectors } from '../topic/selectors';
-import { createLocalFileScopeKey, createLocalFileTabId, getLocalFileTabId } from './helpers';
+import {
+  createLocalFileScopeKey,
+  createLocalFileTabId,
+  getLocalFileTabId,
+  isMarkdownPreviewPath,
+} from './helpers';
 import { type OpenLocalFileParams, type PortalFile, type PortalViewData } from './initialState';
 import { PortalViewType } from './initialState';
 
@@ -471,21 +476,28 @@ export class ChatPortalActionImpl {
     allowExternalFilePreview,
     deviceId,
     filePath,
+    markdownFragment,
     workingDirectory,
+    workspaceOnly,
   }: OpenLocalFileParams): void => {
     const { activeLocalFileIdsByScope, openLocalFiles } = this.#get();
     const id = createLocalFileTabId({ deviceId, filePath, workingDirectory });
-    const exists = openLocalFiles.some((f) => getLocalFileTabId(f) === id);
+    const existing = openLocalFiles.find((file) => getLocalFileTabId(file) === id);
+    const restricted = workspaceOnly || existing?.workspaceOnly;
     const nextFile = {
       ...(allowExternalFilePreview === undefined ? {} : { allowExternalFilePreview }),
       ...(deviceId ? { deviceId } : {}),
       filePath,
       id,
+      ...(markdownFragment && isMarkdownPreviewPath(filePath)
+        ? { markdownNavigation: { fragment: markdownFragment, id: crypto.randomUUID() } }
+        : {}),
       workingDirectory,
+      ...(restricted ? { workspaceOnly: true } : {}),
     };
     const scopeKey = getLocalFileActivationScopeKey(this.#get(), nextFile);
-    const nextFiles = exists
-      ? openLocalFiles.map((file) => (getLocalFileTabId(file) === id ? nextFile : file))
+    const nextFiles = existing
+      ? openLocalFiles.map((file) => (file === existing ? nextFile : file))
       : [...openLocalFiles, nextFile];
     this.#set(
       {
@@ -502,6 +514,22 @@ export class ChatPortalActionImpl {
       'openLocalFile',
     );
     this.#get().pushPortalView({ type: PortalViewType.LocalFile });
+  };
+
+  clearLocalFileMarkdownNavigation = (tabId: string, requestId: string): void => {
+    const { openLocalFiles } = this.#get();
+    const file = openLocalFiles.find((entry) => getLocalFileTabId(entry) === tabId);
+    if (file?.markdownNavigation?.id !== requestId) return;
+
+    this.#set(
+      {
+        openLocalFiles: openLocalFiles.map((entry) =>
+          entry === file ? { ...entry, markdownNavigation: undefined } : entry,
+        ),
+      },
+      false,
+      'clearLocalFileMarkdownNavigation',
+    );
   };
 
   setActiveLocalFile = (id: string): void => {

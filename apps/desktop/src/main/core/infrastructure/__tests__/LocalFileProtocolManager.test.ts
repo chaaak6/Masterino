@@ -2,26 +2,34 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { LocalFileProtocolManager } from '../LocalFileProtocolManager';
 
-const { mockApp, mockProtocol, mockReadFile, mockRealpath, mockStat, protocolHandlerRef } =
-  vi.hoisted(() => {
-    const protocolHandlerRef = { current: null as any };
+const {
+  mockApp,
+  mockOpen,
+  mockProtocol,
+  mockReadFile,
+  mockRealpath,
+  mockStat,
+  protocolHandlerRef,
+} = vi.hoisted(() => {
+  const protocolHandlerRef = { current: null as any };
 
-    return {
-      mockApp: {
-        isReady: vi.fn().mockReturnValue(true),
-        whenReady: vi.fn().mockResolvedValue(undefined),
-      },
-      mockProtocol: {
-        handle: vi.fn((_scheme: string, handler: any) => {
-          protocolHandlerRef.current = handler;
-        }),
-      },
-      mockReadFile: vi.fn(),
-      mockRealpath: vi.fn(),
-      mockStat: vi.fn(),
-      protocolHandlerRef,
-    };
-  });
+  return {
+    mockApp: {
+      isReady: vi.fn().mockReturnValue(true),
+      whenReady: vi.fn().mockResolvedValue(undefined),
+    },
+    mockOpen: vi.fn(),
+    mockProtocol: {
+      handle: vi.fn((_scheme: string, handler: any) => {
+        protocolHandlerRef.current = handler;
+      }),
+    },
+    mockReadFile: vi.fn(),
+    mockRealpath: vi.fn(),
+    mockStat: vi.fn(),
+    protocolHandlerRef,
+  };
+});
 
 vi.mock('electron', () => ({
   app: mockApp,
@@ -29,6 +37,7 @@ vi.mock('electron', () => ({
 }));
 
 vi.mock('node:fs/promises', () => ({
+  open: mockOpen,
   realpath: mockRealpath,
   readFile: mockReadFile,
   stat: mockStat,
@@ -55,6 +64,42 @@ describe('LocalFileProtocolManager', () => {
 
   afterEach(() => {
     protocolHandlerRef.current = null;
+  });
+
+  it('rejects a non-regular media path without opening it', async () => {
+    const manager = new LocalFileProtocolManager();
+    await manager.approveWorkspaceRoot('/workspace');
+    mockStat.mockResolvedValue({ isFile: () => false });
+    mockOpen.mockRejectedValue(new Error('non-regular path must not be opened'));
+
+    await expect(
+      manager.resolveWorkspaceMp4Path('/workspace/media.mp4', '/workspace'),
+    ).resolves.toBeNull();
+    expect(mockOpen).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'an MP4 file type box after a leading free box',
+      '00000010667265650000000000000000000000146674797069736f6d0000000069736f6d000000086d6f6f76',
+      '/workspace/media.mp4',
+    ],
+    ['a truncated file-type box', '000000206674797069736f6d', null],
+  ])('handles %s', async (_label, bytes, expected) => {
+    const manager = new LocalFileProtocolManager();
+    await manager.approveWorkspaceRoot('/workspace');
+    const media = Buffer.from(bytes, 'hex');
+    mockStat.mockResolvedValue({ isFile: () => true, size: media.length });
+    mockOpen.mockResolvedValue({
+      close: vi.fn(),
+      read: vi.fn(async (buffer: Buffer, offset: number, count: number, position: number) => ({
+        bytesRead: media.copy(buffer, offset, position, position + count),
+      })),
+      stat: vi.fn().mockResolvedValue({ isFile: () => true, size: media.length }),
+    });
+    await expect(
+      manager.resolveWorkspaceMp4Path('/workspace/media.mp4', '/workspace'),
+    ).resolves.toBe(expected);
   });
 
   it('exposes scheme metadata for registerSchemesAsPrivileged', () => {
@@ -286,6 +331,30 @@ describe('LocalFileProtocolManager', () => {
       workspaceRoot: '/tmp',
     });
     expect(neighborUrl).toBeNull();
+  });
+
+  it('checks real workspace scope even for a previously approved external file', async () => {
+    const manager = new LocalFileProtocolManager();
+    const workspaceRoot = '/workspace';
+    const external = '/another/asset.png';
+    await manager.approveWorkspaceRoot(workspaceRoot);
+    await manager.createPreviewUrl({ allowExternalFile: true, filePath: external, workspaceRoot });
+    mockRealpath.mockImplementation(async (file: string) =>
+      file === '/workspace/linked.png' ? external : file,
+    );
+
+    await expect(
+      manager.createPreviewUrl({
+        accept: 'image',
+        filePath: '/workspace/linked.png',
+        workspaceOnly: true,
+        workspaceRoot,
+      }),
+    ).resolves.toBeNull();
+    expect(mockReadFile).not.toHaveBeenCalled();
+    await expect(
+      manager.createPreviewUrl({ filePath: external, workspaceRoot }),
+    ).resolves.toContain('token=');
   });
 
   it('can approve a project root derived from an already approved nested scope', async () => {

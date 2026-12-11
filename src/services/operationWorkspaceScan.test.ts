@@ -4,7 +4,6 @@ import { scanOperationWorkspace } from './operationWorkspaceScan';
 
 const mocks = vi.hoisted(() => ({
   desktop: true,
-  deviceId: undefined as string | undefined,
   getDeviceInfo: vi.fn(),
   scan: vi.fn(),
 }));
@@ -18,17 +17,9 @@ vi.mock('@/services/electron/gatewayConnection', () => ({
   gatewayConnectionService: { getDeviceInfo: mocks.getDeviceInfo },
 }));
 vi.mock('@/utils/platform', () => ({ isMacOS: () => true }));
-vi.mock('@/store/electron', () => ({
-  useElectronStore: {
-    getState: () => ({
-      gatewayDeviceInfo: mocks.deviceId ? { deviceId: mocks.deviceId } : undefined,
-    }),
-  },
-}));
 beforeEach(() => {
   mocks.desktop = true;
-  mocks.deviceId = 'local';
-  mocks.getDeviceInfo.mockReset();
+  mocks.getDeviceInfo.mockReset().mockResolvedValue({ deviceId: 'local' });
   mocks.scan.mockReset();
 });
 describe('operation workspace scan', () => {
@@ -52,9 +43,7 @@ describe('operation workspace scan', () => {
     ).rejects.toThrow('offline');
     expect(mocks.scan).toHaveBeenCalledWith({ scope: '/repo', deviceId: 'remote' });
   });
-  it('uses main-process identity when the gateway store has not loaded', async () => {
-    mocks.deviceId = undefined;
-    mocks.getDeviceInfo.mockResolvedValue({ deviceId: 'local' });
+  it('uses the main-process identity to classify local and remote scan errors', async () => {
     const code = 'WORKSPACE_MACOS_FOLDER_ACCESS_DENIED';
     mocks.scan.mockRejectedValueOnce(Object.assign(new Error('Permission denied'), { code }));
 

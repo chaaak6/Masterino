@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { readFile, realpath, stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { type FileHandle, open, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 import { app, protocol } from 'electron';
@@ -23,6 +24,43 @@ const logger = createLogger('core:LocalFileProtocolManager');
 const PREVIEW_TOKEN_TTL_MS = 5 * 60 * 1000;
 const EXTERNAL_PREVIEW_APPROVAL_TTL_MS = 10 * 60 * 1000;
 
+// Only inspect box headers near the beginning. Padding may precede the file type box.
+const maxMp4HeaderOffset = 1024 * 1024;
+const mp4PaddingBoxes = new Set(['free', 'skip', 'wide', 'uuid']);
+
+const hasMp4FileType = async (media: FileHandle, fileSize: number): Promise<boolean> => {
+  const header = Buffer.alloc(16);
+  let offset = 0;
+
+  for (let count = 0; count < 32 && offset <= maxMp4HeaderOffset; count++) {
+    const { bytesRead } = await media.read(header, 0, header.length, offset);
+    if (bytesRead < 8) return false;
+
+    let headerSize = 8;
+    let boxSize = header.readUInt32BE(0);
+    if (boxSize === 1) {
+      if (bytesRead < 16) return false;
+      const extendedSize = header.readBigUInt64BE(8);
+      if (extendedSize > BigInt(fileSize - offset)) return false;
+      headerSize = 16;
+      boxSize = Number(extendedSize);
+    }
+
+    const type = header.toString('ascii', 4, 8);
+    if (type === 'uuid') headerSize += 16;
+    if (boxSize < headerSize || boxSize > fileSize - offset) return false;
+
+    if (type === 'ftyp') {
+      const brandSize = boxSize - headerSize;
+      return brandSize >= 8 && brandSize % 4 === 0;
+    }
+    if (!mp4PaddingBoxes.has(type)) return false;
+    offset += boxSize;
+  }
+
+  return false;
+};
+
 const normalizeAbsolutePath = (filePath: string): string | null => {
   const normalized = path.normalize(filePath);
   return path.isAbsolute(normalized) ? normalized : null;
@@ -31,7 +69,8 @@ const normalizeAbsolutePath = (filePath: string): string | null => {
 const isPathWithinRoot = (targetPath: string, rootPath: string): boolean => {
   const relative = path.relative(rootPath, targetPath);
   return (
-    relative === '' || (!!relative && !relative.startsWith('..') && !path.isAbsolute(relative))
+    relative === '' ||
+    (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
   );
 };
 
@@ -231,11 +270,13 @@ export class LocalFileProtocolManager {
     accept,
     allowExternalFile,
     filePath,
+    workspaceOnly,
     workspaceRoot,
   }: {
     accept?: PreviewFileAccept;
     allowExternalFile?: boolean;
     filePath: string;
+    workspaceOnly?: boolean;
     workspaceRoot: string;
   }): Promise<string | null> {
     const normalizedFilePath = normalizeAbsolutePath(filePath);
@@ -247,10 +288,16 @@ export class LocalFileProtocolManager {
             accept,
             allowExternalFile,
             filePath,
+            workspaceOnly,
             workspaceRoot,
           })
         )?.realPath
-      : await this.resolveApprovedPreviewPath({ allowExternalFile, filePath, workspaceRoot });
+      : await this.resolveApprovedPreviewPath({
+          allowExternalFile,
+          filePath,
+          workspaceOnly,
+          workspaceRoot,
+        });
     if (!realFilePath) return null;
 
     this.cleanupExpiredTokens();
@@ -268,17 +315,20 @@ export class LocalFileProtocolManager {
     accept,
     allowExternalFile,
     filePath,
+    workspaceOnly,
     workspaceRoot,
   }: {
     accept?: PreviewFileAccept;
     allowExternalFile?: boolean;
     filePath: string;
+    workspaceOnly?: boolean;
     workspaceRoot: string;
   }): Promise<PreviewFileReadResult | null> {
     const realFilePath = await this.resolveApprovedPreviewPath({
       allowExternalFile,
       filePath,
       persistExternalApproval: false,
+      workspaceOnly,
       workspaceRoot,
     });
     if (!realFilePath) return null;
@@ -290,7 +340,7 @@ export class LocalFileProtocolManager {
     const contentType = resolveLocalFileMimeType(realFilePath, buffer);
     if (!isAcceptedPreviewContentType(contentType, accept)) return null;
 
-    if (allowExternalFile) {
+    if (allowExternalFile && !workspaceOnly) {
       this.grantExternalPreviewApproval(realFilePath);
     }
 
@@ -299,6 +349,31 @@ export class LocalFileProtocolManager {
       contentType,
       realPath: realFilePath,
     };
+  }
+
+  async resolveWorkspaceMp4Path(filePath: string, workspaceRoot: string): Promise<string | null> {
+    const realPath = await this.resolveApprovedPreviewPath({
+      filePath,
+      workspaceOnly: true,
+      workspaceRoot,
+    });
+    if (!realPath || path.extname(realPath).toLowerCase() !== '.mp4') return null;
+
+    if (!(await stat(realPath)).isFile()) return null;
+
+    // The file can change after the path check. A nonblocking open on POSIX
+    // lets us reject a replaced non-regular file without waiting for its peer.
+    const flags =
+      constants.O_RDONLY |
+      (process.platform === 'win32' ? 0 : constants.O_NONBLOCK | constants.O_NOFOLLOW);
+    const media = await open(realPath, flags);
+    try {
+      const file = await media.stat();
+      if (!file.isFile()) return null;
+      return (await hasMp4FileType(media, file.size)) ? realPath : null;
+    } finally {
+      await media.close();
+    }
   }
 
   /**
@@ -344,11 +419,13 @@ export class LocalFileProtocolManager {
     allowExternalFile,
     filePath,
     persistExternalApproval = true,
+    workspaceOnly,
     workspaceRoot,
   }: {
     allowExternalFile?: boolean;
     filePath: string;
     persistExternalApproval?: boolean;
+    workspaceOnly?: boolean;
     workspaceRoot: string;
   }): Promise<string | null> {
     const normalizedFilePath = normalizeAbsolutePath(filePath);
@@ -372,6 +449,8 @@ export class LocalFileProtocolManager {
     ) {
       return normalizedRealFilePath;
     }
+
+    if (workspaceOnly) return null;
 
     if (this.hasExternalPreviewApproval(normalizedRealFilePath)) return normalizedRealFilePath;
 

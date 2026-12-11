@@ -104,7 +104,35 @@ const errorHandlingLink: TRPCLink<LambdaRouter> = () => {
 const linkOptions = {
   fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
     // Ensure credentials are included to send cookies (like mp_token)
-    return fetch(input, { ...init, credentials: 'include' });
+    const response = await fetch(input, { ...init, credentials: 'include' });
+    const url = typeof input === 'string' ? input : 'url' in input ? input.url : input.href;
+    const procedures = url.match(/\/trpc\/lambda\/([^?]+)/)?.[1]?.split(',');
+    if (
+      !response.ok &&
+      procedures?.some((procedure) =>
+        ['message.ensureToolMessage', 'message.commitToolResult'].includes(procedure),
+      )
+    ) {
+      // Keep typed tRPC errors intact. If decoding fails, the HTTP link cannot
+      // attach response metadata to the client error, so carry the status on the cause.
+      const readJson = response.json.bind(response);
+      response.json = async () => {
+        try {
+          return await readJson();
+        } catch (error) {
+          if (init?.signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
+            throw error;
+          }
+          throw Object.assign(
+            new Error(`Tool lifecycle request returned HTTP ${response.status}`),
+            {
+              toolLifecycleHttpStatus: response.status,
+            },
+          );
+        }
+      };
+    }
+    return response;
   },
   headers: async () => {
     // dynamic import to avoid circular dependency

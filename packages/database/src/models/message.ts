@@ -592,7 +592,8 @@ export class MessageModel {
           const excluded: string[] = [];
           for (const parent of parents) {
             const siblings = childrenByParent.get(parent.id)!;
-            const index = parent.metadata?.activeBranchIndex;
+            const index = (parent.metadata as { activeBranchIndex?: unknown } | null)
+              ?.activeBranchIndex;
             const active =
               typeof index === 'number' &&
               Number.isInteger(index) &&

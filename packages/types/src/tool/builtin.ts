@@ -457,6 +457,9 @@ export interface BuiltinToolContext {
    */
   documentId?: string | null;
 
+  /** Stable attempt ID used to recover desktop tool results after a page reload. */
+  executionAttemptId?: string;
+
   /**
    * Immutable workspace and execution plan captured for the root agent run.
    * Desktop executors project this into the main-process IPC boundary.
@@ -664,6 +667,10 @@ export interface TriggerExecuteTaskParams extends GroupOrchestrationBaseParams {
    * Optional timeout in milliseconds
    */
   timeout?: number;
+  /**
+   * Short title displayed on the task card and thread.
+   */
+  title?: string;
   /**
    * The tool message ID that triggered the task
    */

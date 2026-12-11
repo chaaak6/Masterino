@@ -161,6 +161,8 @@ export interface LocalToolCallRequest {
   args: Record<string, unknown>;
   executionContext?: GatewayToolCallExecutionContext;
   purpose?: 'skill-command' | 'skill-script';
+  recoverOnly?: boolean;
+  recoveryId?: string;
   trace?: Pick<ToolCallRequestMessage, 'deviceId' | 'operationId' | 'toolCallId' | 'topicId'>;
 }
 

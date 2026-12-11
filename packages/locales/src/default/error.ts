@@ -64,6 +64,7 @@ export default {
   'contextBudget.title.SUMMARY_FAILED': 'Context summary failed',
   'contextBudget.title.TAIL_TOO_LARGE': 'Latest message is too large for the context window',
   'contextBudget.toolResultPlaceholder': '[Tool result removed to reduce context size]',
+  'desktopDeviceIdentityUnavailable': 'Unable to verify this desktop’s device identity',
   'error.backHome': 'Back to Home',
   'error.desc': 'Give it a try later, or go back to the known world.',
   'error.stack': 'Error Stack',
@@ -238,6 +239,7 @@ export default {
     'Sorry, your system time does not match the server. Please check your system time and try again.',
   'response.LobeHubModelDeprecated':
     'The model "{{model}}" is no longer available. Please pick a current model from the model selector.',
+  'response.AgentHistoryUnavailable': 'Could not load the saved conversation. Try again.',
   'response.UnknownChatFetchError':
     'Sorry, an unknown request error occurred. Please check the information below or try again.',
   'response.upstream_timeout':
@@ -247,6 +249,8 @@ export default {
     'The group host is unable to function. Please check your host configuration to ensure the correct model, API Key, and API endpoint are set.',
   'testConnectionFailed': 'Test connection failed: {{error}}',
   'tts.responseError': 'Service request failed, please check the configuration or try again',
+  'toolResultSyncFailed':
+    'The tool finished, but its result could not be saved. Reopen this conversation in the same app session to retry saving it.',
   'transfer.noPermission': "You don't have permission to move this resource.",
   'transfer.ownerOnly': 'Only workspace owners can transfer resources created by other members.',
   'transfer.resourceNotFound':

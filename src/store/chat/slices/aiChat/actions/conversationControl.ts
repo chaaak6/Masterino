@@ -1,6 +1,6 @@
 // Disable the auto sort key eslint rule to make the code more logic and readable
 import { type AgentRuntimeContext } from '@lobechat/agent-runtime';
-import { MESSAGE_CANCEL_FLAT } from '@lobechat/const';
+import { isDesktop, MESSAGE_CANCEL_FLAT } from '@lobechat/const';
 import { parse } from '@lobechat/conversation-flow';
 import { isDeviceLocalMcpToolIdentifier } from '@lobechat/electron-client-ipc';
 import {
@@ -11,18 +11,24 @@ import {
   type WorkingModel,
 } from '@lobechat/types';
 import type { ExecutionContext } from '@lobechat/types/src/executionContext';
-import { TRPCClientError } from '@trpc/client';
+import { t } from 'i18next';
 
+import { message as antdMessage } from '@/components/AntdStaticMethods';
 import { messageService } from '@/services/message';
 import { getAgentStoreState } from '@/store/agent';
 import { agentSelectors } from '@/store/agent/selectors';
-import { selectRuntimeType } from '@/store/chat/slices/aiChat/actions/agentDispatcher';
+import { getLocalTaskApproval } from '@/store/chat/agents/GroupOrchestration/localTaskApproval';
+import { selectConversationRuntime } from '@/store/chat/slices/aiChat/actions/agentDispatcher';
 import { routeDesktopWorkspaceRuntime } from '@/store/chat/slices/aiChat/actions/managedEnvRuntime';
 import { operationSelectors } from '@/store/chat/slices/operation/selectors';
 import { AI_RUNTIME_OPERATION_TYPES } from '@/store/chat/slices/operation/types';
 import { type ChatStore } from '@/store/chat/store';
+import { DesktopDeviceIdentityUnavailableError } from '@/store/electron/deviceIdentity';
 import { getProjectWorkspaceStoreState } from '@/store/projectWorkspace';
-import { resolvePendingTopicExecutionIntent } from '@/store/projectWorkspace/topicExecutionIntent';
+import {
+  ProjectDeviceMismatchError,
+  resolvePendingTopicExecutionIntent,
+} from '@/store/projectWorkspace/topicExecutionIntent';
 import { type StoreSetter } from '@/store/types';
 
 import { displayMessageSelectors, topicSelectors } from '../../../selectors';
@@ -48,9 +54,22 @@ export class ConversationControlActionImpl {
   }
 
   /**
-   * Persisted server approvals resume in a new server operation, even after
-   * the original operation has completed and been removed from the store.
-   * Older approvals use the configured runtime unless a client pause was saved.
+   * Decide whether approve/reject/reject_continue should go through the
+   * Gateway resume path (new op carrying `resumeApproval`) instead of the
+   * local `executeClientAgent` path. Mirrors the "interrupt + new op"
+   * pattern from .
+   *
+   * Routes via `selectConversationRuntime` so approve/reject align with how the
+   * conversation was dispatched at sendMessage time. Hetero resume is not yet
+   * implemented and falls through to client local resume — see .
+   *
+   * We deliberately do **not** look for a living `execServerAgentRuntime`
+   * op here. The server's `waiting_for_human` → `agent_runtime_end` signal
+   * marks the paused op `completed` client-side, and `startOperation` runs
+   * `cleanupCompletedOperations(30_000)` on every new op, which means the
+   * paused op is typically gone by the time the user clicks approve — so
+   * scanning for it would flip us back into client-mode against a live
+   * Gateway backend.
    */
   #shouldUseGatewayResume = async (
     context: ConversationContext,
@@ -59,7 +78,7 @@ export class ConversationControlActionImpl {
   ): Promise<boolean> => {
     // Only the client runtime records this pause snapshot. If current workspace
     // settings changed while the card was waiting, do not reroute the same turn.
-    if (pausedExecutionContext) return false;
+    if (pausedExecutionContext || getLocalTaskApproval(context)) return false;
     if (toolMessage?.metadata?.toolExecutionRuntime === 'server') return true;
     const toolIdentifier = toolMessage?.plugin?.identifier;
     const agentConfig = context.agentId
@@ -84,23 +103,49 @@ export class ConversationControlActionImpl {
         ? topicSelectors.getTopicById(topicId)(this.#get())?.metadata
         : undefined,
     });
-    return (
-      (await routeDesktopWorkspaceRuntime(
-        selectRuntimeType({
-          boundDeviceId:
-            pendingExecution?.intent.targetDeviceId ?? agentConfig?.agencyConfig?.boundDeviceId,
-          executionTarget:
-            pendingExecution?.intent.target ?? agentConfig?.agencyConfig?.executionTarget,
-          hasSelectedLocalMcp: !!toolIdentifier && isDeviceLocalMcpToolIdentifier(toolIdentifier),
-          heterogeneousProvider: agentConfig?.agencyConfig?.heterogeneousProvider,
-          isGatewayMode: this.#get().isGatewayModeEnabled(context.agentId),
-        }),
-        {
-          topicId,
-          workspaceId,
-        },
-      )) === 'gateway'
-    );
+    // The local default used for new desktop topics is not proof that a legacy
+    // group turn was created on this desktop. Older gateway turns lack a snapshot.
+    const hasSelectedLocalMcp = !!toolIdentifier && isDeviceLocalMcpToolIdentifier(toolIdentifier);
+    const executionTarget =
+      context.groupId &&
+      !topicSnapshot &&
+      !hasSelectedLocalMcp &&
+      pendingExecution?.intent.target === 'local'
+        ? agentConfig?.agencyConfig?.executionTarget
+        : (pendingExecution?.intent.target ?? agentConfig?.agencyConfig?.executionTarget);
+    const runtime = await selectConversationRuntime({
+      boundDeviceId:
+        pendingExecution?.intent.targetDeviceId ??
+        (isDesktop && context.groupId && executionTarget === 'local'
+          ? undefined
+          : agentConfig?.agencyConfig?.boundDeviceId),
+      executionTarget,
+      groupId: context.groupId,
+      hasSelectedLocalMcp,
+      heterogeneousProvider: agentConfig?.agencyConfig?.heterogeneousProvider,
+      isGatewayMode: this.#get().isGatewayModeEnabled(context.agentId),
+    });
+    return (await routeDesktopWorkspaceRuntime(runtime, { topicId, workspaceId })) === 'gateway';
+  };
+
+  #resolveInterventionRoute = async (
+    context: ConversationContext,
+    executionContext: ExecutionContext | undefined,
+    toolMessage: UIChatMessage,
+  ): Promise<boolean | undefined> => {
+    try {
+      return await this.#shouldUseGatewayResume(context, executionContext, toolMessage);
+    } catch (error) {
+      // Routing happens before saving the decision, so the same card can be retried.
+      if (error instanceof DesktopDeviceIdentityUnavailableError) {
+        antdMessage.error(error.message);
+      } else if (error instanceof ProjectDeviceMismatchError) {
+        antdMessage.error(t('workspaceRuntime.otherDeviceProject', { ns: 'chat' }));
+      } else {
+        antdMessage.error(t('unknownError', { ns: 'common' }));
+      }
+      return undefined;
+    }
   };
 
   /**
@@ -271,14 +316,10 @@ export class ConversationControlActionImpl {
 
   #loadResumeHistory = async (context: ConversationContext, headId: string) => {
     if (context.topicId && this.#usesPagedHistory(context)) {
-      try {
-        return await messageService.getAgentHistory({
-          historyHeadId: headId,
-          topicId: context.topicId,
-        });
-      } catch (error) {
-        if (!(error instanceof TRPCClientError) || error.data?.code !== 'NOT_FOUND') throw error;
-      }
+      return messageService.getAgentHistoryWithFallback({
+        historyHeadId: headId,
+        topicId: context.topicId,
+      });
     }
   };
 
@@ -311,24 +352,34 @@ export class ConversationControlActionImpl {
       threadId: this.#get().activeThreadId,
     };
 
-    const { agentId, topicId, threadId, scope } = effectiveContext;
-    const usesPagedHistory = this.#usesPagedHistory(effectiveContext);
+    const { agentId, topicId, threadId } = effectiveContext;
+    const localTask = getLocalTaskApproval(effectiveContext);
 
     // 1. Get tool message and verify it exists
     const toolMessage = dbMessageSelectors.getDbMessageById(toolMessageId)(this.#get());
-    if (!toolMessage) return;
+    if (!toolMessage) {
+      localTask?.report({ status: 'error' });
+      this.#get().clearPausedExecutionContext(toolMessageId);
+      return;
+    }
     const resumeContext = this.#getResumeContextFromMessageChain(toolMessageId);
     const executionContext = this.#get().pausedExecutionContextByMessage[toolMessageId];
+    const useGateway = await this.#resolveInterventionRoute(
+      effectiveContext,
+      executionContext,
+      toolMessage,
+    );
+    if (useGateway === undefined) return;
 
     // Create an operation to carry the context for optimistic updates
     // This ensures optimistic updates use the correct agentId/topicId
     const { operationId } = startOperation({
       type: 'approveToolCalling',
+      ...(localTask && { parentOperationId: localTask.operationId }),
       context: {
-        agentId,
+        ...effectiveContext,
         topicId: topicId ?? undefined,
         threadId: threadId ?? undefined,
-        scope,
         messageId: toolMessageId,
       },
       metadata: { executionContext },
@@ -336,19 +387,22 @@ export class ConversationControlActionImpl {
 
     const optimisticContext = { operationId };
     try {
-      const approvedToolCall = toolMessage.plugin;
-      const toolCallId = toolMessage.tool_call_id;
-      if (!approvedToolCall) throw new Error('Approved tool message is missing its tool payload');
-      if (!toolCallId) throw new Error('Approved tool message is missing its tool call id');
-      const useGateway = await this.#shouldUseGatewayResume(
-        effectiveContext,
-        executionContext,
-        toolMessage,
-      );
-      // Fetch before writing the decision so a network failure leaves the card retryable.
       const history = useGateway
         ? undefined
         : await this.#loadResumeHistory(effectiveContext, toolMessageId);
+      if (!useGateway) {
+        await this.#get().optimisticUpdateMessagePlugin(
+          toolMessageId,
+          { intervention: { status: 'approved' } },
+          optimisticContext,
+          ...this.#pluginUpdateOptions(effectiveContext),
+        );
+      }
+      const refreshedToolMessage = dbMessageSelectors.getDbMessageById(toolMessageId)(this.#get());
+      const approvedToolCall = refreshedToolMessage?.plugin ?? toolMessage.plugin;
+      if (!approvedToolCall) throw new Error('Approved tool message is missing its tool payload');
+      const toolCallId = refreshedToolMessage?.tool_call_id ?? toolMessage.tool_call_id;
+      if (!toolCallId) throw new Error('Approved tool message is missing its tool call id');
       const approvedToolCallPayload: ChatToolPayload = {
         ...approvedToolCall,
         id: toolCallId,
@@ -412,12 +466,7 @@ export class ConversationControlActionImpl {
         return;
       }
 
-      await this.#get().optimisticUpdateMessagePlugin(
-        toolMessageId,
-        { intervention: { status: 'approved' } },
-        optimisticContext,
-        ...(usesPagedHistory ? ([{ returnUpdatedMessage: true }] as const) : []),
-      );
+      // 3. Get current messages for state construction using context
       const currentMessages = this.#buildResumeMessages(effectiveContext, history, [toolMessageId]);
       const { requestMetadata: currentRequestMetadata, workingModel } =
         this.#getResumeContextFromMessageChain(toolMessageId, currentMessages);
@@ -463,6 +512,10 @@ export class ConversationControlActionImpl {
     } catch (error) {
       const err = error as Error;
       console.error('[approveToolCalling] Approval lifecycle failed:', err);
+      if (localTask) {
+        this.#get().clearPausedExecutionContext(toolMessageId);
+        localTask.report({ error: err.message, status: 'error' });
+      }
       this.#get().failOperation(operationId, {
         type: 'approveToolCalling',
         message: err.message || 'Unknown error',
@@ -488,248 +541,146 @@ export class ConversationControlActionImpl {
       threadId: this.#get().activeThreadId,
     };
 
-    const { agentId, topicId, threadId, scope } = effectiveContext;
+    const { agentId, topicId, threadId } = effectiveContext;
+    const localTask = getLocalTaskApproval(effectiveContext);
 
     const toolMessage = dbMessageSelectors.getDbMessageById(toolMessageId)(this.#get());
-    if (!toolMessage) return;
+    if (!toolMessage) {
+      localTask?.report({ status: 'error' });
+      this.#get().clearPausedExecutionContext(toolMessageId);
+      return;
+    }
+    const resumeContext = this.#getResumeContextFromMessageChain(toolMessageId);
     const executionContext = this.#get().pausedExecutionContextByMessage[toolMessageId];
+    const useGateway = await this.#resolveInterventionRoute(
+      effectiveContext,
+      executionContext,
+      toolMessage,
+    );
+    if (useGateway === undefined) return;
 
     const { operationId } = startOperation({
       type: 'submitToolInteraction',
+      ...(localTask && { parentOperationId: localTask.operationId }),
       context: {
-        agentId,
+        ...effectiveContext,
         topicId: topicId ?? undefined,
         threadId: threadId ?? undefined,
-        scope,
         messageId: toolMessageId,
       },
       metadata: { executionContext },
     });
 
-    let useGateway: boolean;
-    let history: UIChatMessage[] | undefined;
-    try {
-      useGateway = await this.#shouldUseGatewayResume(
-        effectiveContext,
-        executionContext,
-        toolMessage,
-      );
-      if (!useGateway) history = await this.#loadResumeHistory(effectiveContext, toolMessageId);
-    } catch (error) {
-      this.#get().failOperation(operationId, {
-        message: error instanceof Error ? error.message : String(error),
-        type: 'submitToolInteraction',
-      });
-      return;
-    }
-
-    const resumeContext = this.#getResumeContextFromMessageChain(toolMessageId, history);
-    const { workingModel } = resumeContext;
     const optimisticContext: OptimisticUpdateContext = { operationId };
     const shouldCreateUserMessage = options?.createUserMessage !== false;
 
-    // 1. Mark intervention as approved and set tool result to user's response
-    await this.#get().optimisticUpdateMessagePlugin(
-      toolMessageId,
-      { intervention: { status: 'approved' } },
-      optimisticContext,
-      ...this.#pluginUpdateOptions(effectiveContext),
-    );
-
-    const toolContent = options?.toolResultContent ?? `User submitted: ${JSON.stringify(response)}`;
-    await this.#get().optimisticUpdateMessageContent(
-      toolMessageId,
-      toolContent,
-      undefined,
-      optimisticContext,
-    );
-
-    if (options?.pluginState) {
-      await this.#get().optimisticUpdatePluginState(
+    try {
+      const history = useGateway
+        ? undefined
+        : await this.#loadResumeHistory(effectiveContext, toolMessageId);
+      await this.#get().optimisticUpdateMessagePlugin(
         toolMessageId,
-        options.pluginState,
+        { intervention: { status: 'approved' } },
+        optimisticContext,
+        ...this.#pluginUpdateOptions(effectiveContext),
+      );
+      const toolContent =
+        options?.toolResultContent ?? `User submitted: ${JSON.stringify(response)}`;
+      await this.#get().optimisticUpdateMessageContent(
+        toolMessageId,
+        toolContent,
+        undefined,
         optimisticContext,
       );
-    }
+      if (options?.pluginState) {
+        await this.#get().optimisticUpdatePluginState(
+          toolMessageId,
+          options.pluginState,
+          optimisticContext,
+        );
+      }
 
-    // 2a. Tool-result-only path: skip the synthetic user message and resume from the
-    // tool message. Used by interventions whose UI handles its own side effect (e.g.
-    // the agent marketplace picker forks agents directly) — the LLM should see the
-    // tool result, not a fake user turn.
-    if (!shouldCreateUserMessage) {
-      const currentMessages = this.#buildResumeMessages(effectiveContext, history, [toolMessageId]);
-      const requestMetadata = this.#getResumeContextFromMessageChain(
+      let parentMessageId = toolMessageId;
+      if (shouldCreateUserMessage) {
+        const userMessage = await this.#get().optimisticCreateMessage(
+          {
+            agentId: agentId!,
+            content: Object.values(response).join(', '),
+            groupId: toolMessage.groupId ?? undefined,
+            ...(resumeContext.requestMetadata && { metadata: resumeContext.requestMetadata }),
+            ...(this.#usesPagedHistory(effectiveContext) && { parentId: toolMessageId }),
+            role: 'user',
+            threadId: threadId ?? undefined,
+            topicId: topicId ?? undefined,
+          },
+          optimisticContext,
+        );
+        if (!userMessage) throw new Error('Failed to create user message');
+        parentMessageId = userMessage.id;
+      }
+
+      const currentMessages = this.#buildResumeMessages(effectiveContext, history, [
+        toolMessageId,
+        parentMessageId,
+      ]);
+      const { workingModel } = this.#getResumeContextFromMessageChain(
         toolMessageId,
         currentMessages,
-      ).requestMetadata;
+      );
+      const requestMetadata = shouldCreateUserMessage
+        ? resumeContext.requestMetadata
+        : this.#getResumeContextFromMessageChain(toolMessageId, currentMessages).requestMetadata;
 
       if (useGateway) {
         const pausedOpIds = this.#getRunningServerOps(effectiveContext).map((op) => op.id);
-        try {
-          await this.#get().executeGatewayAgent({
-            context: effectiveContext,
-            message: '',
-            metadata: requestMetadata,
-            parentMessageId: toolMessageId,
-            resumeInteraction: {
-              parentMessageId: toolMessageId,
-              phase: 'tool_result',
-            },
-          });
-          this.#completeOpsById(pausedOpIds);
-          this.#get().clearPausedExecutionContext(toolMessageId);
-          completeOperation(operationId);
-        } catch (error) {
-          const err = error as Error;
-          console.error('[submitToolInteraction][server] Gateway resume failed:', err);
-          this.#get().failOperation(operationId, {
-            type: 'submitToolInteraction',
-            message: err.message || 'Unknown error',
-          });
-        }
-        return;
-      }
-
-      const { state, context: initialContext } = this.#get().internal_createAgentState({
-        messages: currentMessages,
-        parentMessageId: toolMessageId,
-        agentId,
-        topicId,
-        threadId: threadId ?? undefined,
-        operationId,
-        workingModel,
-      });
-
-      // Resume directly from `tool_result` phase rather than `human_approved_tool`.
-      // The intervention UI already wrote the final tool result content via
-      // `optimisticUpdateMessageContent`; routing through `human_approved_tool`
-      // would re-execute the builtin tool on the server and overwrite our
-      // content with the server-side placeholder (e.g. the marketplace picker
-      // would clobber the picked-templates result with "picker is now visible").
-      const agentRuntimeContext: AgentRuntimeContext = {
-        ...initialContext,
-        phase: 'tool_result',
-        payload: {
-          parentMessageId: toolMessageId,
-        },
-      };
-
-      try {
-        await executeClientAgent({
-          context: effectiveContext,
-          executionContext,
-          messages: currentMessages,
-          parentMessageId: toolMessageId,
-          parentMessageType: 'tool',
-          initialState: state,
-          initialContext: agentRuntimeContext,
-          metadata: requestMetadata,
-          parentOperationId: operationId,
-          workingModel,
-        });
-        this.#get().clearPausedExecutionContext(toolMessageId);
-        completeOperation(operationId);
-      } catch (error) {
-        const err = error as Error;
-        console.error('[submitToolInteraction] Error executing agent runtime:', err);
-        this.#get().failOperation(operationId, {
-          type: 'submitToolInteraction',
-          message: err.message || 'Unknown error',
-        });
-      }
-      return;
-    }
-
-    // 2b. Default path: create a user message summarizing the response, resume from user
-    const requestMetadata = resumeContext.requestMetadata;
-    const userMessageContent = Object.values(response).join(', ');
-    const groupId = toolMessage.groupId;
-    const userMsg = await this.#get().optimisticCreateMessage(
-      {
-        agentId: agentId!,
-        content: userMessageContent,
-        groupId: groupId ?? undefined,
-        ...(requestMetadata && { metadata: requestMetadata }),
-        ...(topicId &&
-          !effectiveContext.groupId &&
-          !threadId &&
-          (!scope || scope === 'main') && { parentId: toolMessageId }),
-        role: 'user',
-        threadId: threadId ?? undefined,
-        topicId: topicId ?? undefined,
-      },
-      optimisticContext,
-    );
-
-    if (!userMsg) {
-      this.#get().failOperation(operationId, {
-        type: 'submitToolInteraction',
-        message: 'Failed to create user message',
-      });
-      return;
-    }
-
-    if (useGateway) {
-      const pausedOpIds = this.#getRunningServerOps(effectiveContext).map((op) => op.id);
-      try {
         await this.#get().executeGatewayAgent({
           context: effectiveContext,
           message: '',
           metadata: requestMetadata,
-          parentMessageId: userMsg.id,
+          parentMessageId,
           resumeInteraction: {
-            parentMessageId: userMsg.id,
-            phase: 'user_input',
+            parentMessageId,
+            phase: shouldCreateUserMessage ? 'user_input' : 'tool_result',
           },
         });
         this.#completeOpsById(pausedOpIds);
-        this.#get().clearPausedExecutionContext(toolMessageId);
-        completeOperation(operationId);
-      } catch (error) {
-        const err = error as Error;
-        console.error('[submitToolInteraction][server] Gateway resume failed:', err);
-        this.#get().failOperation(operationId, {
-          type: 'submitToolInteraction',
-          message: err.message || 'Unknown error',
+      } else {
+        const { state, context: initialContext } = this.#get().internal_createAgentState({
+          messages: currentMessages,
+          parentMessageId,
+          agentId,
+          topicId,
+          threadId: threadId ?? undefined,
+          operationId,
+          workingModel,
+        });
+
+        // The tool-result path has already stored the form output. Resume
+        // from that result so the runtime does not execute the tool again.
+        await executeClientAgent({
+          context: effectiveContext,
+          executionContext,
+          messages: currentMessages,
+          parentMessageId,
+          parentMessageType: shouldCreateUserMessage ? 'user' : 'tool',
+          initialState: state,
+          initialContext: shouldCreateUserMessage
+            ? initialContext
+            : { ...initialContext, phase: 'tool_result', payload: { parentMessageId } },
+          metadata: requestMetadata,
+          parentOperationId: operationId,
+          workingModel,
         });
       }
-      return;
-    }
-
-    // 3. Resume agent from user message (not tool re-execution)
-    const currentMessages = this.#buildResumeMessages(effectiveContext, history, [
-      toolMessageId,
-      userMsg.id,
-    ]);
-
-    const { state, context: initialContext } = this.#get().internal_createAgentState({
-      messages: currentMessages,
-      parentMessageId: userMsg.id,
-      agentId,
-      topicId,
-      threadId: threadId ?? undefined,
-      operationId,
-      workingModel,
-    });
-
-    try {
-      await executeClientAgent({
-        context: effectiveContext,
-        executionContext,
-        messages: currentMessages,
-        parentMessageId: userMsg.id,
-        parentMessageType: 'user',
-        initialState: state,
-        initialContext,
-        metadata: requestMetadata,
-        parentOperationId: operationId,
-        workingModel,
-      });
       this.#get().clearPausedExecutionContext(toolMessageId);
       completeOperation(operationId);
     } catch (error) {
       const err = error as Error;
-      console.error('[submitToolInteraction] Error executing agent runtime:', err);
+      console.error('[submitToolInteraction] Unable to resume the interaction:', err);
+      if (localTask) {
+        this.#get().clearPausedExecutionContext(toolMessageId);
+        localTask.report({ error: err.message, status: 'error' });
+      }
       this.#get().failOperation(operationId, {
         type: 'submitToolInteraction',
         message: err.message || 'Unknown error',
@@ -750,134 +701,126 @@ export class ConversationControlActionImpl {
       threadId: this.#get().activeThreadId,
     };
 
-    const { agentId, topicId, threadId, scope } = effectiveContext;
+    const { agentId, topicId, threadId } = effectiveContext;
+    const localTask = getLocalTaskApproval(effectiveContext);
 
     const toolMessage = dbMessageSelectors.getDbMessageById(toolMessageId)(this.#get());
-    if (!toolMessage) return;
+    if (!toolMessage) {
+      localTask?.report({ status: 'error' });
+      this.#get().clearPausedExecutionContext(toolMessageId);
+      return;
+    }
+    const resumeContext = this.#getResumeContextFromMessageChain(toolMessageId);
     const executionContext = this.#get().pausedExecutionContextByMessage[toolMessageId];
+    const useGateway = await this.#resolveInterventionRoute(
+      effectiveContext,
+      executionContext,
+      toolMessage,
+    );
+    if (useGateway === undefined) return;
 
     const { operationId } = startOperation({
       type: 'skipToolInteraction',
+      ...(localTask && { parentOperationId: localTask.operationId }),
       context: {
-        agentId,
+        ...effectiveContext,
         topicId: topicId ?? undefined,
         threadId: threadId ?? undefined,
-        scope,
         messageId: toolMessageId,
       },
       metadata: { executionContext },
     });
 
-    let useGateway: boolean;
-    let history: UIChatMessage[] | undefined;
-    try {
-      useGateway = await this.#shouldUseGatewayResume(
-        effectiveContext,
-        executionContext,
-        toolMessage,
-      );
-      if (!useGateway) history = await this.#loadResumeHistory(effectiveContext, toolMessageId);
-    } catch (error) {
-      this.#get().failOperation(operationId, {
-        message: error instanceof Error ? error.message : String(error),
-        type: 'skipToolInteraction',
-      });
-      return;
-    }
-
-    const resumeContext = this.#getResumeContextFromMessageChain(toolMessageId, history);
-    const { workingModel } = resumeContext;
     const optimisticContext: OptimisticUpdateContext = { operationId };
 
-    // 1. Mark intervention as rejected (skipped) with reason
-    await this.#get().optimisticUpdateMessagePlugin(
-      toolMessageId,
-      { intervention: { rejectedReason: reason, status: 'rejected' } },
-      optimisticContext,
-      ...this.#pluginUpdateOptions(effectiveContext),
-    );
-
-    const toolContent = reason ? `User skipped: ${reason}` : 'User skipped this question.';
-    await this.#get().optimisticUpdateMessageContent(
-      toolMessageId,
-      toolContent,
-      undefined,
-      optimisticContext,
-    );
-
-    // 2. Create a user message indicating the skip
-    const requestMetadata = resumeContext.requestMetadata;
-    const userMessageContent = reason ? `I'll skip this. ${reason}` : "I'll skip this.";
-    const groupId = toolMessage.groupId;
-    const userMsg = await this.#get().optimisticCreateMessage(
-      {
-        agentId: agentId!,
-        content: userMessageContent,
-        groupId: groupId ?? undefined,
-        ...(requestMetadata && { metadata: requestMetadata }),
-        ...(topicId &&
-          !effectiveContext.groupId &&
-          !threadId &&
-          (!scope || scope === 'main') && { parentId: toolMessageId }),
-        role: 'user',
-        threadId: threadId ?? undefined,
-        topicId: topicId ?? undefined,
-      },
-      optimisticContext,
-    );
-
-    if (!userMsg) {
-      this.#get().failOperation(operationId, {
-        type: 'skipToolInteraction',
-        message: 'Failed to create user message',
-      });
-      return;
-    }
-
-    if (useGateway) {
-      const pausedOpIds = this.#getRunningServerOps(effectiveContext).map((op) => op.id);
-      try {
-        await this.#get().executeGatewayAgent({
-          context: effectiveContext,
-          message: '',
-          metadata: requestMetadata,
-          parentMessageId: userMsg.id,
-          resumeInteraction: {
-            parentMessageId: userMsg.id,
-            phase: 'user_input',
-          },
-        });
-        this.#completeOpsById(pausedOpIds);
-        this.#get().clearPausedExecutionContext(toolMessageId);
-        completeOperation(operationId);
-      } catch (error) {
-        const err = error as Error;
-        console.error('[skipToolInteraction][server] Gateway resume failed:', err);
-        this.#get().failOperation(operationId, {
-          type: 'skipToolInteraction',
-          message: err.message || 'Unknown error',
-        });
-      }
-      return;
-    }
-
-    // 3. Resume agent from user message
-    const currentMessages = this.#buildResumeMessages(effectiveContext, history, [
-      toolMessageId,
-      userMsg.id,
-    ]);
-
-    const { state, context: initialContext } = this.#get().internal_createAgentState({
-      messages: currentMessages,
-      parentMessageId: userMsg.id,
-      agentId,
-      topicId,
-      threadId: threadId ?? undefined,
-      operationId,
-      workingModel,
-    });
-
     try {
+      const history = useGateway
+        ? undefined
+        : await this.#loadResumeHistory(effectiveContext, toolMessageId);
+
+      // 1. Mark intervention as rejected (skipped) with reason
+      await this.#get().optimisticUpdateMessagePlugin(
+        toolMessageId,
+        { intervention: { rejectedReason: reason, status: 'rejected' } },
+        optimisticContext,
+        ...this.#pluginUpdateOptions(effectiveContext),
+      );
+
+      const toolContent = reason ? `User skipped: ${reason}` : 'User skipped this question.';
+      await this.#get().optimisticUpdateMessageContent(
+        toolMessageId,
+        toolContent,
+        undefined,
+        optimisticContext,
+      );
+
+      // 2. Create a user message indicating the skip
+      const requestMetadata = resumeContext.requestMetadata;
+      const userMessageContent = reason ? `I'll skip this. ${reason}` : "I'll skip this.";
+      const groupId = toolMessage.groupId;
+      const userMsg = await this.#get().optimisticCreateMessage(
+        {
+          agentId: agentId!,
+          content: userMessageContent,
+          groupId: groupId ?? undefined,
+          ...(requestMetadata && { metadata: requestMetadata }),
+          ...(this.#usesPagedHistory(effectiveContext) && { parentId: toolMessageId }),
+          role: 'user',
+          threadId: threadId ?? undefined,
+          topicId: topicId ?? undefined,
+        },
+        optimisticContext,
+      );
+
+      if (!userMsg) throw new Error('Failed to create user message');
+
+      if (useGateway) {
+        const pausedOpIds = this.#getRunningServerOps(effectiveContext).map((op) => op.id);
+        try {
+          await this.#get().executeGatewayAgent({
+            context: effectiveContext,
+            message: '',
+            metadata: requestMetadata,
+            parentMessageId: userMsg.id,
+            resumeInteraction: {
+              parentMessageId: userMsg.id,
+              phase: 'user_input',
+            },
+          });
+          this.#completeOpsById(pausedOpIds);
+          this.#get().clearPausedExecutionContext(toolMessageId);
+          completeOperation(operationId);
+        } catch (error) {
+          const err = error as Error;
+          console.error('[skipToolInteraction][server] Gateway resume failed:', err);
+          this.#get().failOperation(operationId, {
+            type: 'skipToolInteraction',
+            message: err.message || 'Unknown error',
+          });
+        }
+        return;
+      }
+
+      // 3. Resume agent from user message
+      const currentMessages = this.#buildResumeMessages(effectiveContext, history, [
+        toolMessageId,
+        userMsg.id,
+      ]);
+      const { workingModel } = this.#getResumeContextFromMessageChain(
+        toolMessageId,
+        currentMessages,
+      );
+
+      const { state, context: initialContext } = this.#get().internal_createAgentState({
+        messages: currentMessages,
+        parentMessageId: userMsg.id,
+        agentId,
+        topicId,
+        threadId: threadId ?? undefined,
+        operationId,
+        workingModel,
+      });
+
       await executeClientAgent({
         context: effectiveContext,
         executionContext,
@@ -894,7 +837,11 @@ export class ConversationControlActionImpl {
       completeOperation(operationId);
     } catch (error) {
       const err = error as Error;
-      console.error('[skipToolInteraction] Error executing agent runtime:', err);
+      console.error('[skipToolInteraction] Unable to resume the interaction:', err);
+      if (localTask) {
+        this.#get().clearPausedExecutionContext(toolMessageId);
+        localTask.report({ error: err.message, status: 'error' });
+      }
       this.#get().failOperation(operationId, {
         type: 'skipToolInteraction',
         message: err.message || 'Unknown error',
@@ -914,39 +861,56 @@ export class ConversationControlActionImpl {
       threadId: this.#get().activeThreadId,
     };
 
-    const { agentId, topicId, threadId, scope } = effectiveContext;
-
+    const { topicId, threadId } = effectiveContext;
+    const localTask = getLocalTaskApproval(effectiveContext);
     const toolMessage = dbMessageSelectors.getDbMessageById(toolMessageId)(this.#get());
-    if (!toolMessage) return;
+    if (!toolMessage) {
+      if (localTask) {
+        this.#get().clearPausedExecutionContext(toolMessageId);
+        this.#get().cancelOperation(localTask.operationId, 'User cancelled interaction');
+      }
+      return;
+    }
 
     const { operationId } = startOperation({
       type: 'cancelToolInteraction',
       context: {
-        agentId,
+        ...effectiveContext,
         topicId: topicId ?? undefined,
         threadId: threadId ?? undefined,
-        scope,
         messageId: toolMessageId,
       },
     });
 
     const optimisticContext = { operationId };
 
-    await this.#get().optimisticUpdateMessagePlugin(
-      toolMessageId,
-      { intervention: { rejectedReason: 'User cancelled interaction', status: 'rejected' } },
-      optimisticContext,
-    );
-
     const toolContent = 'User cancelled this interaction.';
-    await this.#get().optimisticUpdateMessageContent(
-      toolMessageId,
-      toolContent,
-      undefined,
-      optimisticContext,
-    );
-
-    completeOperation(operationId);
+    try {
+      await this.#get().optimisticUpdateMessagePlugin(
+        toolMessageId,
+        { intervention: { rejectedReason: 'User cancelled interaction', status: 'rejected' } },
+        optimisticContext,
+      );
+      await this.#get().optimisticUpdateMessageContent(
+        toolMessageId,
+        toolContent,
+        undefined,
+        optimisticContext,
+      );
+      this.#get().clearPausedExecutionContext(toolMessageId);
+      completeOperation(operationId);
+    } catch (error) {
+      this.#get().failOperation(operationId, {
+        message: (error as Error).message,
+        type: 'cancelToolInteraction',
+      });
+      throw error;
+    } finally {
+      if (localTask) {
+        this.#get().clearPausedExecutionContext(toolMessageId);
+        this.#get().cancelOperation(localTask.operationId, 'User cancelled interaction');
+      }
+    }
   };
 
   /**
@@ -1147,6 +1111,25 @@ export class ConversationControlActionImpl {
     }
   };
 
+  #persistToolRejection = async (
+    messageId: string,
+    reason: string | undefined,
+    operationId: string,
+    effectiveContext: ConversationContext,
+  ): Promise<void> => {
+    const context = { operationId };
+    await this.#get().optimisticUpdateMessagePlugin(
+      messageId,
+      { intervention: { rejectedReason: reason, status: 'rejected' } },
+      context,
+      ...this.#pluginUpdateOptions(effectiveContext),
+    );
+    const content = reason
+      ? `User reject this tool calling with reason: ${reason}`
+      : 'User reject this tool calling without reason';
+    await this.#get().optimisticUpdateMessageContent(messageId, content, undefined, context);
+  };
+
   rejectToolCalling = async (
     messageId: string,
     reason?: string,
@@ -1161,25 +1144,54 @@ export class ConversationControlActionImpl {
       threadId: this.#get().activeThreadId,
     };
 
-    const { agentId, topicId, threadId, scope } = effectiveContext;
+    const { topicId, threadId } = effectiveContext;
 
+    const localTask = getLocalTaskApproval(effectiveContext);
+    const stopLocalTask = () => {
+      if (localTask) {
+        this.#get().clearPausedExecutionContext(messageId);
+        this.#get().cancelOperation(
+          localTask.operationId,
+          reason || 'Group task tool was rejected',
+        );
+      }
+    };
     const toolMessage = dbMessageSelectors.getDbMessageById(messageId)(this.#get());
-    if (!toolMessage) return;
+    if (!toolMessage) {
+      stopLocalTask();
+      return;
+    }
     const executionContext = this.#get().pausedExecutionContextByMessage[messageId];
+    const useGateway = await this.#resolveInterventionRoute(
+      effectiveContext,
+      executionContext,
+      toolMessage,
+    );
+    if (useGateway === undefined) return;
 
     // Create an operation to carry the context for optimistic updates
     const { operationId } = startOperation({
       type: 'rejectToolCalling',
       context: {
-        agentId,
+        ...effectiveContext,
         topicId: topicId ?? undefined,
         threadId: threadId ?? undefined,
-        scope,
         messageId,
       },
       metadata: { executionContext },
     });
 
+    try {
+      await this.#persistToolRejection(messageId, reason, operationId, effectiveContext);
+    } catch (error) {
+      this.#get().failOperation(operationId, {
+        message: (error as Error).message,
+        type: 'rejectToolCalling',
+      });
+      throw error;
+    } finally {
+      stopLocalTask();
+    }
     const requestMetadata = this.#getResumeContextFromMessageChain(messageId).requestMetadata;
 
     // Server-mode: start a **new** Gateway op carrying the rejection.
@@ -1187,17 +1199,17 @@ export class ConversationControlActionImpl {
     // `rejected_continue` share the same code path (both surface the
     // rejection to the LLM as user feedback), so a separate `rejected`
     // decision adds complexity without behavioural difference.
-    try {
-      if (await this.#shouldUseGatewayResume(effectiveContext, executionContext, toolMessage)) {
-        const toolCallId = toolMessage.tool_call_id;
-        if (!toolCallId) {
-          console.warn(
-            '[rejectToolCalling][server] tool message missing tool_call_id; skipping resume',
-          );
-          completeOperation(operationId);
-          return;
-        }
-        const pausedOpIds = this.#getRunningServerOps(effectiveContext).map((op) => op.id);
+    if (useGateway) {
+      const toolCallId = toolMessage.tool_call_id;
+      if (!toolCallId) {
+        console.warn(
+          '[rejectToolCalling][server] tool message missing tool_call_id; skipping resume',
+        );
+        completeOperation(operationId);
+        return;
+      }
+      const pausedOpIds = this.#getRunningServerOps(effectiveContext).map((op) => op.id);
+      try {
         await this.#get().executeGatewayAgent({
           context: effectiveContext,
           message: '',
@@ -1211,38 +1223,9 @@ export class ConversationControlActionImpl {
           },
         });
         this.#completeOpsById(pausedOpIds);
-      } else {
-        const optimisticContext = { operationId };
-
-        // Optimistic update - update status to rejected and save reason
-        const intervention = {
-          rejectedReason: reason,
-          status: 'rejected',
-        } as const;
-        await this.#get().optimisticUpdateMessagePlugin(
-          toolMessage.id,
-          { intervention },
-          optimisticContext,
-          ...this.#pluginUpdateOptions(effectiveContext),
-        );
-
-        const toolContent = !!reason
-          ? `User reject this tool calling with reason: ${reason}`
-          : 'User reject this tool calling without reason';
-
-        await this.#get().optimisticUpdateMessageContent(
-          messageId,
-          toolContent,
-          undefined,
-          optimisticContext,
-        );
+      } catch (error) {
+        console.error('[rejectToolCalling][server] Gateway resume failed:', error);
       }
-    } catch (error) {
-      this.#get().failOperation(operationId, {
-        message: error instanceof Error ? error.message : String(error),
-        type: 'rejectToolCalling',
-      });
-      throw error;
     }
 
     completeOperation(operationId);
@@ -1253,9 +1236,6 @@ export class ConversationControlActionImpl {
     reason?: string,
     context?: ConversationContext,
   ): Promise<void> => {
-    const toolMessage = dbMessageSelectors.getDbMessageById(messageId)(this.#get());
-    if (!toolMessage) return;
-
     const { executeClientAgent, startOperation, completeOperation } = this.#get();
 
     // Build effective context from provided context or global state
@@ -1265,7 +1245,14 @@ export class ConversationControlActionImpl {
       threadId: this.#get().activeThreadId,
     };
 
-    const { agentId, topicId, threadId, scope } = effectiveContext;
+    const { agentId, topicId, threadId } = effectiveContext;
+    const localTask = getLocalTaskApproval(effectiveContext);
+    const toolMessage = dbMessageSelectors.getDbMessageById(messageId)(this.#get());
+    if (!toolMessage) {
+      localTask?.report({ status: 'error' });
+      this.#get().clearPausedExecutionContext(messageId);
+      return;
+    }
     const executionContext = this.#get().pausedExecutionContextByMessage[messageId];
 
     // Server-mode: start a **new** Gateway op with `decision='rejected_continue'`.
@@ -1273,7 +1260,13 @@ export class ConversationControlActionImpl {
     // the LLM loop with the rejection content surfaced as user feedback.
     // Skip the client-mode `rejectToolCalling` chain below — that would fire
     // a duplicate halting `reject` before this continue signal.
-    if (await this.#shouldUseGatewayResume(effectiveContext, executionContext, toolMessage)) {
+    const useGateway = await this.#resolveInterventionRoute(
+      effectiveContext,
+      executionContext,
+      toolMessage,
+    );
+    if (useGateway === undefined) return;
+    if (useGateway) {
       const requestMetadata = this.#getResumeContextFromMessageChain(messageId).requestMetadata;
       const toolCallId = toolMessage.tool_call_id;
       if (!toolCallId) {
@@ -1287,17 +1280,12 @@ export class ConversationControlActionImpl {
 
       const { operationId } = startOperation({
         type: 'rejectToolCalling',
-        context: {
-          agentId,
-          topicId: topicId ?? undefined,
-          threadId: threadId ?? undefined,
-          scope,
-          messageId,
-        },
+        context: { ...effectiveContext, messageId },
         metadata: { executionContext },
       });
 
       try {
+        await this.#persistToolRejection(messageId, reason, operationId, effectiveContext);
         await this.#get().executeGatewayAgent({
           context: effectiveContext,
           message: '',
@@ -1327,11 +1315,11 @@ export class ConversationControlActionImpl {
     // Create an operation to manage the continue execution
     const { operationId } = startOperation({
       type: 'rejectToolCalling',
+      ...(localTask && { parentOperationId: localTask.operationId }),
       context: {
-        agentId,
+        ...effectiveContext,
         topicId: topicId ?? undefined,
         threadId: threadId ?? undefined,
-        scope,
         messageId,
       },
       metadata: { executionContext },
@@ -1339,15 +1327,13 @@ export class ConversationControlActionImpl {
 
     try {
       const history = await this.#loadResumeHistory(effectiveContext, messageId);
-      await this.#get().rejectToolCalling(messageId, reason, context);
+      await this.#persistToolRejection(messageId, reason, operationId, effectiveContext);
 
       const currentMessages = this.#buildResumeMessages(effectiveContext, history, [messageId]);
       const { requestMetadata, workingModel } = this.#getResumeContextFromMessageChain(
         messageId,
         currentMessages,
       );
-
-      // Create agent state and context to continue from rejected tool message
       const { state, context: initialContext } = this.#get().internal_createAgentState({
         messages: currentMessages,
         parentMessageId: messageId,
@@ -1357,12 +1343,7 @@ export class ConversationControlActionImpl {
         operationId,
         workingModel,
       });
-
-      // Override context with 'userInput' phase to continue as if user provided feedback
-      const agentRuntimeContext: AgentRuntimeContext = {
-        ...initialContext,
-        phase: 'user_input',
-      };
+      const agentRuntimeContext: AgentRuntimeContext = { ...initialContext, phase: 'user_input' };
 
       await executeClientAgent({
         context: effectiveContext,
@@ -1382,6 +1363,10 @@ export class ConversationControlActionImpl {
     } catch (error) {
       const err = error as Error;
       console.error('[rejectAndContinueToolCalling] Error executing agent runtime:', err);
+      if (localTask) {
+        this.#get().clearPausedExecutionContext(messageId);
+        localTask.report({ error: err.message, status: 'error' });
+      }
       this.#get().failOperation(operationId, {
         type: 'rejectToolCalling',
         message: err.message || 'Unknown error',

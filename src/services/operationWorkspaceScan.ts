@@ -5,9 +5,8 @@ import {
 import type { WorkspaceInitResult, WorkspaceRef } from '@lobechat/types';
 
 import { isDesktop } from '@/const/version';
-import { gatewayConnectionService } from '@/services/electron/gatewayConnection';
 import { projectSkillService } from '@/services/projectSkill';
-import { useElectronStore } from '@/store/electron';
+import { resolveDesktopDeviceId } from '@/store/electron/deviceIdentity';
 import { isMacOS } from '@/utils/platform';
 
 export class OperationWorkspaceScanError extends Error {
@@ -26,10 +25,7 @@ export async function scanOperationWorkspace(
 ): Promise<WorkspaceInitResult | undefined> {
   if (!workspace || !['device', 'scratch'].includes(workspace.kind) || !workspace.deviceId)
     return undefined;
-  const localDeviceId = isDesktop
-    ? (useElectronStore.getState().gatewayDeviceInfo?.deviceId ??
-      (await gatewayConnectionService.getDeviceInfo().catch(() => undefined))?.deviceId)
-    : undefined;
+  const localDeviceId = isDesktop ? await resolveDesktopDeviceId() : undefined;
   const local = isDesktop && localDeviceId === workspace.deviceId;
   try {
     return await projectSkillService.scanWorkspace({

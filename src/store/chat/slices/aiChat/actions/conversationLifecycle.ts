@@ -46,7 +46,7 @@ import { type ProjectWorkspaceItem, projectWorkspaceService } from '@/services/p
 import { getAgentStoreState, useAgentStore } from '@/store/agent';
 import { agentSelectors, chatConfigByIdSelectors } from '@/store/agent/selectors';
 import { agentGroupByIdSelectors, getChatGroupStoreState } from '@/store/agentGroup';
-import { selectRuntimeType } from '@/store/chat/slices/aiChat/actions/agentDispatcher';
+import { selectConversationRuntime } from '@/store/chat/slices/aiChat/actions/agentDispatcher';
 import { resolveHeteroResume } from '@/store/chat/slices/aiChat/actions/heteroResume';
 import { dispatchNonHeteroSubAgent } from '@/store/chat/slices/aiChat/actions/nonHeteroSubAgentDispatcher';
 import { PortalViewType } from '@/store/chat/slices/portal/initialState';
@@ -61,12 +61,14 @@ import {
   getCompressionCandidateMessageIds,
   hasRunningCompressionOperation,
 } from '@/store/chat/utils/compression';
+import { DesktopDeviceIdentityUnavailableError } from '@/store/electron/deviceIdentity';
 import { useGlobalStore } from '@/store/global';
 import { systemStatusSelectors } from '@/store/global/selectors';
 import {
   getProjectWorkspaceStoreState,
   resolvePendingTopicExecutionIntent,
 } from '@/store/projectWorkspace';
+import { ProjectDeviceMismatchError } from '@/store/projectWorkspace/topicExecutionIntent';
 import { pageAgentRuntime } from '@/store/tool/slices/builtin/executors/lobe-page-agent';
 import { type StoreSetter } from '@/store/types';
 import { useUserMemoryStore } from '@/store/userMemory';
@@ -143,6 +145,31 @@ const isAbortError = (error: unknown, abortController?: AbortController) =>
     (error.name === 'AbortError' ||
       error.message.includes('aborted') ||
       error.message.includes('cancelled')));
+
+const isTransientHistoryReadError = (error: unknown) => {
+  if (error instanceof TRPCClientError) {
+    const response = error.meta?.response;
+    const status =
+      (response instanceof Response ? response.status : undefined) ?? error.data?.httpStatus;
+    if (typeof status === 'number') return status === 502 || status === 503 || status === 504;
+    return error.cause instanceof TypeError;
+  }
+  return error instanceof TypeError;
+};
+
+const skippedToolResult = {
+  content: 'User bypassed this interaction by sending a message directly.',
+  intervention: { status: 'aborted' } as const,
+};
+
+const readSavedTurnHistory = async (input: { historyHeadId: string; topicId: string }) => {
+  try {
+    return await messageService.getAgentHistoryWithFallback(input);
+  } catch (error) {
+    if (!isTransientHistoryReadError(error)) throw error;
+    return messageService.getAgentHistoryWithFallback(input);
+  }
+};
 
 const createAbortError = () =>
   Object.assign(new Error('Compression cancelled'), { name: 'AbortError' });
@@ -231,6 +258,7 @@ export class ConversationLifecycleActionImpl {
     messages: inputMessages,
     parentId: inputParentId,
     pageSelections,
+    onSendReady,
     onTopicCreated,
   }: SendMessageWithContextParams): Promise<SendMessageResult | undefined> => {
     let editorData = inputEditorData;
@@ -281,6 +309,7 @@ export class ConversationLifecycleActionImpl {
         compressContext.topicId &&
         !hasRunningCompressionOperation(Object.values(this.#get().operations), compressContext)
       ) {
+        if (onSendReady?.() === false) return;
         await this.executeCompression(compressContext, '');
       }
       return;
@@ -292,6 +321,7 @@ export class ConversationLifecycleActionImpl {
       const hasFile = files && files.length > 0;
       // If no message content besides the action tag and no files, just navigate to a new topic without sending
       if (!hasNonActionContent(editorData) && !hasFile) {
+        if (onSendReady?.() === false) return;
         await this.#get().switchTopic(null);
         return;
       }
@@ -404,6 +434,7 @@ export class ConversationLifecycleActionImpl {
       .find((op) => op && AI_RUNTIME_OPERATION_TYPES.includes(op.type) && op.status === 'running');
 
     if (runningAgentOp) {
+      if (onSendReady?.() === false) return;
       // Snapshot file previews so the tray can render thumbnails AND the
       // resumed sendMessage can rebuild imageList/videoList — by the time
       // we drain, chatUploadFileList has long been cleared.
@@ -436,6 +467,7 @@ export class ConversationLifecycleActionImpl {
     }
 
     if (onlyAddUserMessage) {
+      if (onSendReady?.() === false) return;
       await this.#get().addUserMessage({
         message,
         fileList: fileIdList,
@@ -487,28 +519,46 @@ export class ConversationLifecycleActionImpl {
     const topicWorkspaceState = context.topicId
       ? projectWorkspaceState.topicStatesById[context.topicId]
       : undefined;
-    const pendingExecution = await resolvePendingTopicExecutionIntent({
-      agentId,
-      groupId: context.groupId,
-      isNewTopic: !context.topicId,
-      topicId: context.topicId,
-      topicSnapshot: existingTopic?.metadata?.executionSnapshot ?? topicWorkspaceState?.snapshot,
-      topicMetadata: existingTopic?.metadata,
-    });
-    let runtimeType = selectRuntimeType({
-      boundDeviceId:
-        pendingExecution?.intent.targetDeviceId ?? agentConfig?.agencyConfig?.boundDeviceId,
-      executionTarget: pendingExecution?.intent.target,
-      hasSelectedLocalMcp: selectedTools.some((tool) =>
-        isDeviceLocalMcpIdentifier(tool.identifier),
-      ),
-      heterogeneousProvider,
-      isGatewayMode: this.#get().isGatewayModeEnabled(agentId),
-      // Callers that need to pin the runtime (e.g. task topics that were
-      // started server-side via runTask) pass `forceRuntime` to override
-      // the agent's local/cloud preference.
-      parentRuntime: forceRuntime,
-    });
+    let pendingExecution;
+    let runtimeType: Awaited<ReturnType<typeof selectConversationRuntime>>;
+    try {
+      pendingExecution = await resolvePendingTopicExecutionIntent({
+        agentId,
+        groupId: context.groupId,
+        isNewTopic: !context.topicId,
+        topicId: context.topicId,
+        topicSnapshot: existingTopic?.metadata?.executionSnapshot ?? topicWorkspaceState?.snapshot,
+        topicMetadata: existingTopic?.metadata,
+      });
+      const executionTarget = pendingExecution?.intent.target;
+      runtimeType = await selectConversationRuntime({
+        boundDeviceId:
+          pendingExecution?.intent.targetDeviceId ??
+          (isDesktop && context.groupId && executionTarget === 'local'
+            ? undefined
+            : agentConfig?.agencyConfig?.boundDeviceId),
+        executionTarget,
+        groupId: context.groupId,
+        hasSelectedLocalMcp: selectedTools.some((tool) =>
+          isDeviceLocalMcpIdentifier(tool.identifier),
+        ),
+        heterogeneousProvider,
+        isGatewayMode: this.#get().isGatewayModeEnabled(agentId),
+        // Callers that need to pin the runtime (e.g. task topics that were
+        // started server-side via runTask) pass `forceRuntime` to override
+        // the agent's local/cloud preference.
+        parentRuntime: forceRuntime,
+      });
+    } catch (error) {
+      if (error instanceof DesktopDeviceIdentityUnavailableError) {
+        antdMessage.error(error.message);
+      } else if (error instanceof ProjectDeviceMismatchError) {
+        antdMessage.error(t('workspaceRuntime.otherDeviceProject', { ns: 'chat' }));
+      } else {
+        throw error;
+      }
+      return;
+    }
     const draftIntent = pendingExecution?.draftKey
       ? projectWorkspaceState.draftByConversationKey[pendingExecution.draftKey]
       : undefined;
@@ -573,6 +623,8 @@ export class ConversationLifecycleActionImpl {
       );
       return;
     }
+
+    if (onSendReady?.() === false) return;
 
     // Use provided messages or query from store
     // For /newTopic from existing topic, start with empty message list (fresh topic)
@@ -1261,15 +1313,19 @@ export class ConversationLifecycleActionImpl {
       threadId: data.createdThreadId ?? operationContext.threadId,
     };
 
-    // ── Auto-dismiss pending tool interventions ──
-    // Uses direct dispatch (updateMessage) instead of optimisticUpdatePlugin because
-    // agent runtime checks pluginIntervention.status, not plugin.intervention.status.
-    {
-      const msgs = displayMessageSelectors.getDisplayMessagesByKey(messageMapKey(execContext))(
-        this.#get(),
-      );
+    const displayKey = messageMapKey(execContext);
+    const displayed = displayMessageSelectors.getDisplayMessagesByKey(displayKey)(this.#get());
+    const historyTopicId =
+      !directMentionRoute &&
+      !execContext.groupId &&
+      !execContext.threadId &&
+      (data.__isPartialMessages || displayed.some(({ role }) => role === 'compressedGroup'))
+        ? execContext.topicId
+        : undefined;
 
-      const pendingToolMsgIds = msgs.flatMap((m) => {
+    // Preserve the existing intervention behavior for the runtimes using local history.
+    if (!historyTopicId) {
+      const pendingToolMsgIds = displayed.flatMap((m) => {
         const ids: string[] = [];
         if (m.role === 'tool' && m.pluginIntervention?.status === 'pending') ids.push(m.id);
 
@@ -1288,8 +1344,8 @@ export class ConversationLifecycleActionImpl {
           id: msgId,
           type: 'updateMessage',
           value: {
-            pluginIntervention: { status: 'aborted' },
-            content: 'User bypassed this interaction by sending a message directly.',
+            pluginIntervention: skippedToolResult.intervention,
+            content: skippedToolResult.content,
           },
         });
         void messageService.updateMessagePlugin(
@@ -1305,6 +1361,13 @@ export class ConversationLifecycleActionImpl {
       }
     }
 
+    const sentTurn = {
+      assistantMessageId: data.assistantMessageId,
+      createdThreadId: data.createdThreadId,
+      createdTopicId: data.isCreateNewTopic ? data.topicId : undefined,
+      userMessageId: data.userMessageId,
+    };
+
     // ── AI execution (client mode) ──
     {
       try {
@@ -1318,20 +1381,66 @@ export class ConversationLifecycleActionImpl {
             parentOperationId: operationId,
           });
         } else {
-          let displayMessages = displayMessageSelectors.getDisplayMessagesByKey(
-            messageMapKey(execContext),
-          )(this.#get());
-          if (
-            execContext.topicId &&
-            !execContext.groupId &&
-            !execContext.threadId &&
-            (data.__isPartialMessages ||
-              displayMessages.some(({ role }) => role === 'compressedGroup'))
-          ) {
-            const history = await messageService.getAgentHistory({
-              historyHeadId: data.userMessageId,
-              topicId: execContext.topicId,
-            });
+          let displayMessages = displayMessageSelectors.getDisplayMessagesByKey(displayKey)(
+            this.#get(),
+          );
+          if (historyTopicId) {
+            let history: UIChatMessage[];
+            try {
+              history = await readSavedTurnHistory({
+                historyHeadId: data.userMessageId,
+                topicId: historyTopicId,
+              });
+              const bypassed = await Promise.all(
+                history
+                  .filter(
+                    (row) => row.role === 'tool' && row.pluginIntervention?.status === 'pending',
+                  )
+                  .map(async (row) => {
+                    const result = await messageService.updateToolMessage(
+                      row.id,
+                      skippedToolResult,
+                      execContext,
+                      { returnUpdatedMessage: true },
+                    );
+                    if (!result.success || !result.message) {
+                      throw new Error('Tool bypass was not committed');
+                    }
+                    return result.message;
+                  }),
+              );
+              if (bypassed.length) {
+                const committed = new Map(bypassed.map((row) => [row.id, row]));
+                history = history.map((row) => committed.get(row.id) ?? row);
+
+                const current = this.#get().dbMessagesMap[displayKey] ?? [];
+                this.#get().replaceMessages(
+                  current.map((row) => committed.get(row.id) ?? row),
+                  { context: execContext },
+                );
+              }
+            } catch (cause) {
+              const error = {
+                body: { code: 'AGENT_HISTORY_UNAVAILABLE' },
+                message: t('response.UnknownChatFetchError', { ns: 'error' }),
+                type: 'AgentRuntimeError' as const,
+              };
+              const key = messageMapKey(execContext);
+              const current = this.#get().dbMessagesMap[key] ?? [];
+              this.#get().replaceMessages(
+                current.map((row) =>
+                  row.id === sentTurn.assistantMessageId ? { ...row, error } : row,
+                ),
+                { context: execContext },
+              );
+              console.error('Could not load the saved turn history', cause);
+              await messageService
+                .updateMessage(sentTurn.assistantMessageId, { error }, execContext, {
+                  returnUpdatedMessage: true,
+                })
+                .catch(console.error);
+              return sentTurn;
+            }
             const assistant = displayMessages.find(({ id }) => id === data.assistantMessageId);
             displayMessages = parse(assistant ? [...history, assistant] : history).flatList;
           }
@@ -1396,13 +1505,7 @@ export class ConversationLifecycleActionImpl {
       }
     }
 
-    // Return result for callers who need message IDs
-    return {
-      assistantMessageId: data.assistantMessageId,
-      createdThreadId: data.createdThreadId,
-      createdTopicId: data.isCreateNewTopic ? data.topicId : undefined,
-      userMessageId: data.userMessageId,
-    };
+    return sentTurn;
   };
 
   async #executeDirectMentionRoute({
@@ -1636,7 +1739,10 @@ export class ConversationLifecycleActionImpl {
 
     try {
       if (usesPagedHistory && historyHeadId) {
-        const history = await messageService.getAgentHistory({ historyHeadId, topicId });
+        const history = await messageService.getAgentHistoryWithFallback({
+          historyHeadId,
+          topicId,
+        });
         const candidates = partitionContextMessages(history).candidateMessages;
         if (!candidates.some(({ role }) => role !== 'compressedGroup')) {
           this.#get().internal_dispatchMessage(
