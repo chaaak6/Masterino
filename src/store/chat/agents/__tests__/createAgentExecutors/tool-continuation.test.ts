@@ -152,19 +152,24 @@ it.each<{
     const context = { agentId: 'test-agent', topicId: 'test-topic' };
     const messageKey = messageMapKey(context);
     const userMessage = createUserMessage({ id: 'msg_user' });
+    const historyStart = userMessage.createdAt - 60_000;
     const history = compression
       ? Array.from({ length: 3 }, (_, index) => [
           createUserMessage({
             content:
               `Historical request ${index}. ` +
               'Verify the invoice number and its currency. '.repeat(45),
+            createdAt: historyStart + index * 2,
             id: `old-user-${index}`,
+            updatedAt: historyStart + index * 2,
           }),
           createAssistantMessage({
             content:
               `Historical response ${index}. ` +
               'The customer confirmed the amount and invoice identifier. '.repeat(45),
+            createdAt: historyStart + index * 2 + 1,
             id: `old-assistant-${index}`,
+            updatedAt: historyStart + index * 2 + 1,
           }),
         ]).flat()
       : [];
@@ -254,7 +259,6 @@ it.each<{
           await options.onFinish?.('', { toolCalls: calls, type: 'stop' });
         } else if (compression === 'provider-error' && providerCalls === 2) {
           await options.onErrorHandle?.({
-            body: { contextWindowTokens: windowTokens },
             message: 'Provider rejected the context',
             type: 'ExceededContextWindow',
           });
@@ -332,22 +336,23 @@ it.each<{
       );
       return archive && messageIds?.some((id) => archivedIds.has(id)) ? [...found, archive] : found;
     });
-    vi.mocked(messageService.createCompressionGroup).mockResolvedValue({
-      messageGroupId: groupId,
-      messages: [],
-      messagesToSummarize: history,
+    let compressedHistory: UIChatMessage[] = [];
+    vi.mocked(messageService.createCompressionGroup).mockImplementation(async ({ messageIds }) => {
+      compressedHistory = history.filter(({ id }) => messageIds.includes(id));
+      return { messageGroupId: groupId, messages: [], messagesToSummarize: compressedHistory };
     });
     vi.mocked(messageService.finalizeCompression).mockImplementation(async ({ content }) => {
-      const { createdAt, updatedAt } = history[0];
+      const { createdAt, updatedAt } = compressedHistory[0];
       const summary: UIChatMessage = {
-        compressedMessages: history,
+        compressedMessages: compressedHistory,
         content,
         createdAt,
         id: groupId,
         role: 'compressedGroup',
         updatedAt,
       };
-      const tail = persistedThroughCommit.slice(history.length);
+      const compressedIds = new Set(compressedHistory.map(({ id }) => id));
+      const tail = persistedThroughCommit.filter(({ id }) => !compressedIds.has(id));
       const continuation = store.dbMessagesMap[messageKey]
         .slice(-1)
         .filter((message) => message.parentId === tail.at(-1)?.id);
@@ -409,7 +414,10 @@ it.each<{
     const firstStep = await runtime.step(
       createInitialState({
         messages: originalMessages,
-        metadata: compression === 'final-preflight' ? { modelCatalogSnapshot } : undefined,
+        metadata:
+          compression === 'final-preflight' || compression === 'threshold'
+            ? { modelCatalogSnapshot }
+            : undefined,
         modelRuntimeConfig: modelConfig,
         operationId,
         toolManifestMap: { [LocalSystemManifest.identifier]: LocalSystemManifest },
@@ -605,13 +613,18 @@ it.each<{
       expectedResults,
     );
     if (compression) {
+      const archivedHistory = compression === 'provider-error' ? history : history.slice(0, -2);
       expect(messageService.createCompressionGroup).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ messageIds: history.map(({ id }) => id) }),
+        expect.objectContaining({ messageIds: archivedHistory.map(({ id }) => id) }),
       );
       expect(summaryRequests.length).toBeGreaterThan(0);
       const summarizedText = JSON.stringify(summaryRequests);
       expect(summarizedText).toContain('Historical request 0');
       expect(summarizedText).not.toContain('The current invoice audit record');
+      if (compression !== 'provider-error') {
+        expect(summarizedText).not.toContain('Historical response 2');
+        expect(JSON.stringify(nextMessages)).toContain('Historical response 2');
+      }
       expect(messageService.finalizeCompression).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ content: summaryText, messageGroupId: groupId }),
       );

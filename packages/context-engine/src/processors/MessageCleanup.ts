@@ -41,9 +41,9 @@ export class MessageCleanupProcessor extends BaseProcessor {
         cleanedMessage = {
           ...cleanedMessage,
           ...(message.id && { id: message.id }),
-          ...((message.metadata?.pinned || ('pinned' in message && message.pinned)) && {
-            metadata: { pinned: true },
-          }),
+          ...((message.meta?.systemInjection ||
+            message.metadata?.pinned ||
+            ('pinned' in message && message.pinned)) && { metadata: { pinned: true } }),
         };
       }
 
