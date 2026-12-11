@@ -1,5 +1,6 @@
 import { AgentManagementIdentifier } from '@lobechat/builtin-tool-agent-management';
 import { isDesktop, LOADING_FLAT } from '@lobechat/const';
+import { parse } from '@lobechat/conversation-flow';
 import { isDeviceLocalMcpIdentifier } from '@lobechat/electron-client-ipc';
 import type {
   ChatImageItem,
@@ -126,6 +127,7 @@ const runHeterogeneousFromExistingMessage = async (
     parentMessageId: string;
     parentOperationId: string;
     prompt: string;
+    selectReply?: boolean;
   },
 ): Promise<string> => {
   const { context, heterogeneousProvider, imageList, parentMessageId, parentOperationId, prompt } =
@@ -159,6 +161,7 @@ const runHeterogeneousFromExistingMessage = async (
     // front. The adapter backfills the actual model later if the CLI reports it.
     provider: heterogeneousProvider.type,
     role: 'assistant',
+    ...(params.selectReply && { selectReply: true }),
     threadId: context.threadId ?? undefined,
     topicId: context.topicId ?? undefined,
   });
@@ -591,7 +594,8 @@ export const generationSlice: StateCreator<
       buildRetryInitialContext(item.editorData),
     );
 
-    // Get context messages up to and including the target message
+    const usesPagedHistory =
+      !!context.topicId && !context.groupId && !context.threadId && context.scope === 'main';
     const contextMessages = displayMessages.slice(0, currentIndex + 1);
     if (contextMessages.length <= 0) return;
 
@@ -637,13 +641,19 @@ export const generationSlice: StateCreator<
         },
       );
 
+      const persistedHistory =
+        usesPagedHistory && runtimeType === 'client' && topicId
+          ? await messageService.getCompatibleAgentHistory({ historyHeadId: messageId, topicId })
+          : undefined;
+      const selectReplyOnServer = usesPagedHistory && !persistedHistory?.legacy;
+
       // Calculate next branch index by counting children of this user message
       // We need to count how many assistant messages have this user message as parent
       const { dbMessages } = get();
       const branches = dbMessages.filter((m) => m.parentId === messageId && m.role !== 'tool');
       // New branch index = current children count (since index is 0-based)
       const nextBranchIndex = branches.length;
-      if (branches.length) {
+      if (branches.length && !selectReplyOnServer) {
         const visibleReply = displayMessages[currentIndex + 1];
         const visibleBranchIndex = branches.findIndex(({ id }) => id === visibleReply?.id);
         const previousBranchIndex =
@@ -667,9 +677,9 @@ export const generationSlice: StateCreator<
       }
 
       // Switch to the new branch so the UI shows the incoming response immediately
-      await chatStore.switchMessageBranch(messageId, nextBranchIndex, {
-        operationId,
-      });
+      if (!selectReplyOnServer) {
+        await chatStore.switchMessageBranch(messageId, nextBranchIndex, { operationId });
+      }
 
       // ── Gateway mode: trigger server-side regeneration ──
       if (runtimeType === 'gateway') {
@@ -685,6 +695,7 @@ export const generationSlice: StateCreator<
             }
           },
           parentMessageId: messageId,
+          ...(usesPagedHistory && { selectReply: true }),
         });
 
         if (!result.success) {
@@ -717,6 +728,7 @@ export const generationSlice: StateCreator<
           parentMessageId: messageId,
           parentOperationId: operationId,
           prompt: item.content,
+          ...(usesPagedHistory && { selectReply: true }),
         });
         chatStore.completeOperation(operationId);
         if (hooks.onRegenerateComplete) hooks.onRegenerateComplete(messageId);
@@ -724,14 +736,17 @@ export const generationSlice: StateCreator<
       }
 
       // ── Client mode: run agent locally ──
-      // Execute agent runtime with full context from ConversationStore
+      const messages = persistedHistory
+        ? parse(persistedHistory.messages).flatList
+        : contextMessages;
       const result = await chatStore.executeClientAgent({
         context,
         initialContext,
-        messages: contextMessages,
+        messages,
         parentMessageId: messageId,
         parentMessageType: 'user',
         parentOperationId: operationId,
+        ...(selectReplyOnServer && { selectReply: true }),
       });
 
       const replaceable = result?.status === 'done' || result?.status === 'waiting_for_human';

@@ -230,7 +230,7 @@ describe('ConversationLifecycle actions', () => {
     });
 
     describe('message creation', () => {
-      it('should render pending compressedGroup immediately for /compact', async () => {
+      it('marks the published boundary and keeps loaded history and the latest turn after /compact', async () => {
         setupMockSelectors({
           agentConfig: {
             chatConfig: { compressionModelId: 'summary-model' },
@@ -245,6 +245,8 @@ describe('ConversationLifecycle actions', () => {
         const existingMessages = [
           createMockMessage({ id: 'user-1', role: 'user', topicId }),
           createMockMessage({ id: 'assistant-1', role: 'assistant', topicId }),
+          createMockMessage({ id: 'user-2', role: 'user', topicId }),
+          createMockMessage({ id: 'assistant-2', role: 'assistant', topicId }),
         ];
 
         await act(async () => {
@@ -256,6 +258,7 @@ describe('ConversationLifecycle actions', () => {
           });
         });
 
+        vi.spyOn(messageService, 'getAgentHistory').mockResolvedValue(existingMessages);
         const createCompressionGroupSpy = vi
           .spyOn(messageService, 'createCompressionGroup')
           .mockResolvedValue({
@@ -273,18 +276,20 @@ describe('ConversationLifecycle actions', () => {
           });
         const fetchSummarySpy = vi
           .spyOn(chatService, 'fetchPresetTaskResult')
-          .mockResolvedValue(undefined);
-        vi.spyOn(messageService, 'finalizeCompression').mockResolvedValue({
-          messages: [
-            {
-              id: 'group-1',
-              content: 'summary',
-              role: 'compressedGroup',
-              createdAt: Date.now(),
-              updatedAt: Date.now(),
-            } as any,
-          ],
-        });
+          .mockImplementation(async () => {
+            expect(useChatStore.getState().dbMessagesMap[key].map(({ id }) => id)).toEqual([
+              'user-1',
+              'assistant-1',
+              'user-2',
+              'assistant-2',
+              expect.stringMatching(/^tmp_compress_/),
+            ]);
+          });
+        const finalizeCompressionSpy = vi
+          .spyOn(messageService, 'finalizeCompression')
+          .mockResolvedValue({
+            boundaryMessageId: 'assistant-1',
+          });
 
         const optimisticCreateTmpMessageSpy = vi.spyOn(
           result.current,
@@ -339,6 +344,14 @@ describe('ConversationLifecycle actions', () => {
           expect.objectContaining({
             params: expect.objectContaining({ model: 'summary-model', provider: 'aihub' }),
           }),
+        );
+        expect(finalizeCompressionSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ includeTimelineSnapshot: false }),
+        );
+        expect(useChatStore.getState().dbMessagesMap[key]).toEqual(
+          existingMessages.map((message) =>
+            message.id === 'assistant-1' ? { ...message, compressionBoundary: true } : message,
+          ),
         );
       });
 
@@ -719,6 +732,138 @@ describe('ConversationLifecycle actions', () => {
         expect(requestPayload?.newUserMessage.content).toContain('identifier="lobe-artifacts"');
         expect(requestPayload?.newUserMessage.content).toContain('name="Artifacts"');
         expect(result.current.executeClientAgent).toHaveBeenCalled();
+      });
+
+      describe('loading runtime history for a saved turn', () => {
+        const topicId = TEST_IDS.TOPIC_ID;
+        const context = { agentId: TEST_IDS.SESSION_ID, threadId: null, topicId };
+        const key = messageMapKey(context);
+        const user = createMockMessage({ id: TEST_IDS.USER_MESSAGE_ID, role: 'user', topicId });
+        const assistant = createMockMessage({
+          id: TEST_IDS.ASSISTANT_MESSAGE_ID,
+          parentId: user.id,
+          role: 'assistant',
+          topicId,
+        });
+
+        const savedTurn = () =>
+          vi.spyOn(aiChatService, 'sendMessageInServer').mockResolvedValue({
+            __isPartialMessages: true,
+            assistantMessageId: assistant.id,
+            isCreateNewTopic: false,
+            messages: [user, assistant],
+            topicId,
+            userMessageId: user.id,
+          });
+
+        it('retries an interrupted history read and runs the same saved turn once', async () => {
+          const { result } = renderHook(() => useChatStore());
+          const send = savedTurn();
+          const history = vi
+            .spyOn(messageService, 'getAgentHistory')
+            .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+            .mockResolvedValueOnce([user]);
+
+          await act(async () => {
+            await result.current.sendMessage({ context, message: 'Continue the saved turn' });
+          });
+
+          expect(send).toHaveBeenCalledOnce();
+          expect(history).toHaveBeenCalledTimes(2);
+          expect(history).toHaveBeenLastCalledWith({ historyHeadId: user.id, topicId });
+          expect(result.current.executeClientAgent).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+              directUserMessageId: user.id,
+              parentMessageId: assistant.id,
+            }),
+          );
+        });
+
+        it('waits for a pending tool bypass to persist before continuing with saved history', async () => {
+          const { result } = renderHook(() => useChatStore());
+          savedTurn();
+          const toolCall = {
+            apiName: 'readFile',
+            arguments: '{}',
+            id: 'call-1',
+            identifier: 'local',
+            type: 'builtin' as const,
+          };
+          const origin = createMockMessage({ id: 'origin', role: 'user', topicId });
+          const caller = createMockMessage({
+            id: 'caller',
+            parentId: origin.id,
+            role: 'assistant',
+            tools: [toolCall],
+            topicId,
+          });
+          const tool = createMockMessage({
+            content: '',
+            id: 'pending-tool',
+            parentId: caller.id,
+            plugin: toolCall,
+            pluginIntervention: { status: 'pending' },
+            role: 'tool',
+            tool_call_id: toolCall.id,
+            topicId,
+          });
+          const history = [origin, caller, tool, { ...user, parentId: caller.id }];
+
+          vi.spyOn(messageService, 'getAgentHistory').mockResolvedValue(history);
+          const commit = Promise.withResolvers<{ message: typeof tool; success: true }>();
+          const save = vi
+            .spyOn(messageService, 'updateToolMessage')
+            .mockReturnValue(commit.promise);
+          const reason = 'User bypassed this interaction by sending a message directly.';
+          let turn: ReturnType<typeof result.current.sendMessage>;
+          await act(async () => {
+            turn = result.current.sendMessage({ context, message: 'Continue without this file' });
+          });
+
+          expect(save).toHaveBeenCalledExactlyOnceWith(
+            tool.id,
+            { content: reason, intervention: { status: 'aborted' } },
+            expect.objectContaining({ topicId }),
+            { returnUpdatedMessage: true },
+          );
+          expect(result.current.executeClientAgent).not.toHaveBeenCalled();
+
+          await act(async () => {
+            commit.resolve({
+              message: { ...tool, content: reason, pluginIntervention: { status: 'aborted' } },
+              success: true,
+            });
+            await turn;
+          });
+          expect(result.current.executeClientAgent).toHaveBeenCalledOnce();
+          const [input] = vi.mocked(result.current.executeClientAgent).mock.calls[0];
+          expect(JSON.stringify(input.messages)).toContain(reason);
+        });
+
+        it('attaches an error to the existing assistant when history remains unavailable', async () => {
+          const { result } = renderHook(() => useChatStore());
+          const send = savedTurn();
+          vi.spyOn(messageService, 'getAgentHistory').mockRejectedValue(
+            new TypeError('Failed to fetch'),
+          );
+          vi.spyOn(messageService, 'updateMessage').mockResolvedValue({ success: true });
+
+          await act(async () => {
+            await result.current.sendMessage({ context, message: 'Continue the saved turn' });
+          });
+
+          expect(send).toHaveBeenCalledOnce();
+          expect(result.current.executeClientAgent).not.toHaveBeenCalled();
+          expect(result.current.messagesMap[key]).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                error: expect.objectContaining({ message: expect.any(String) }),
+                id: assistant.id,
+                parentId: user.id,
+              }),
+            ]),
+          );
+        });
       });
 
       it('should merge partial persisted messages into existing topic history', async () => {
@@ -2001,7 +2146,8 @@ describe('ConversationLifecycle actions', () => {
         vi.spyOn(aiChatService, 'sendMessageInServer').mockResolvedValue({
           createdThreadId,
           messages: [userMessage, assistantMessage],
-          topics: [],
+          topics: { items: [], total: 0 },
+          topicId: TEST_IDS.TOPIC_ID,
           assistantMessageId: TEST_IDS.ASSISTANT_MESSAGE_ID,
           userMessageId: TEST_IDS.USER_MESSAGE_ID,
         } as any);
@@ -2009,7 +2155,7 @@ describe('ConversationLifecycle actions', () => {
         (messageService.updateMessage as any).mockImplementation(
           async (_id: string, value: any) => {
             assistantMessage = { ...assistantMessage, ...value };
-            return { messages: [userMessage, assistantMessage], success: true };
+            return { message: assistantMessage, success: true };
           },
         );
         (messageService.createMessage as any).mockImplementation(async (params: any) => {
@@ -2063,6 +2209,7 @@ describe('ConversationLifecycle actions', () => {
             ],
           }),
           expect.objectContaining({ agentId: TEST_IDS.SESSION_ID }),
+          { returnUpdatedMessage: true },
         );
         expect(messageService.createMessage).toHaveBeenCalledWith(
           expect.objectContaining({
@@ -2702,8 +2849,16 @@ describe('ConversationLifecycle actions', () => {
         });
       });
 
-      // gateway routing was actually taken (precondition for the assertion below)
-      expect(executeGatewayAgentSpy).toHaveBeenCalled();
+      expect(executeGatewayAgentSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          optimisticMessageIds: {
+            assistant: expect.any(String),
+            user: expect.any(String),
+          },
+        }),
+      );
+      const { assistant, user } = executeGatewayAgentSpy.mock.calls[0][0].optimisticMessageIds;
+      expect(assistant).not.toBe(user);
       // and the client-side post-persist title hook was NOT reached
       expect(summaryTopicTitleSpy).not.toHaveBeenCalled();
     });

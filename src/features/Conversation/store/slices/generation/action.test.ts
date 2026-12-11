@@ -1,6 +1,7 @@
 import { AgentManagementIdentifier } from '@lobechat/builtin-tool-agent-management';
 import type * as LobechatConstModule from '@lobechat/const';
 import { act } from '@testing-library/react';
+import { TRPCClientError } from '@trpc/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { message as antdMessage } from '@/components/AntdStaticMethods';
@@ -850,6 +851,115 @@ describe('Generation Actions', () => {
         expect(mockSwitchMessageBranch).not.toHaveBeenCalled();
       } finally {
         check.mockRestore();
+      }
+    });
+
+    it('selects the regenerated reply on a server with only the legacy history API', async () => {
+      const question = {
+        content: 'EDIT-B-169',
+        createdAt: 1,
+        id: 'edited-user',
+        role: 'user' as const,
+        updatedAt: 2,
+      };
+      const reply = {
+        content: 'EDIT-A-169',
+        createdAt: 2,
+        id: 'old-reply',
+        parentId: question.id,
+        role: 'assistant' as const,
+        updatedAt: 2,
+      };
+      const history = vi
+        .spyOn(messageService, 'getAgentHistory')
+        .mockRejectedValueOnce(
+          Object.assign(new TRPCClientError('No procedure found'), { data: { code: 'NOT_FOUND' } }),
+        );
+      const legacy = vi
+        .spyOn(messageService, 'getMessages')
+        .mockResolvedValueOnce([question, reply]);
+      try {
+        const store = createStore({
+          context: { agentId: 'session-1', scope: 'main', topicId: 'topic-1' },
+        });
+        store.setState({ dbMessages: [question, reply], displayMessages: [question, reply] });
+        mockExecuteClientAgent.mockResolvedValueOnce({ status: 'done' });
+        await store.getState().regenerateUserMessage(question.id);
+
+        expect(mockSwitchMessageBranch).toHaveBeenCalledExactlyOnceWith(question.id, 1, {
+          operationId: 'test-op-id',
+        });
+        expect(mockExecuteClientAgent).toHaveBeenCalledWith(
+          expect.objectContaining({
+            messages: [expect.objectContaining({ content: 'EDIT-B-169' })],
+          }),
+        );
+      } finally {
+        history.mockRestore();
+        legacy.mockRestore();
+      }
+    });
+
+    it('regenerates from the saved question and selects only the persisted reply', async () => {
+      const { useChatStore } = await import('@/store/chat');
+      const internal_dispatchMessage = vi.fn();
+      vi.mocked(useChatStore.getState).mockReturnValueOnce({
+        ...useChatStore.getState(),
+        internal_dispatchMessage,
+      });
+      const question = {
+        content: 'Original question',
+        createdAt: 2,
+        id: 'msg-1',
+        role: 'user' as const,
+        updatedAt: 2,
+      };
+      const prior = {
+        content: 'Earlier turn outside the display page',
+        createdAt: 1,
+        id: 'prior',
+        role: 'assistant' as const,
+        updatedAt: 1,
+      };
+      const update = vi
+        .spyOn(messageService, 'updateMessageMetadata')
+        .mockResolvedValue({ success: true });
+      const history = vi
+        .spyOn(messageService, 'getAgentHistory')
+        .mockResolvedValue([prior, question]);
+      try {
+        const store = createStore({
+          context: { agentId: 'session-1', scope: 'main', topicId: 'topic-1' },
+        });
+        store.setState({
+          dbMessages: [
+            question,
+            {
+              ...question,
+              branch: { activeBranchIndex: 0, count: 2, parentMessageId: question.id },
+              id: 'chosen',
+              parentId: question.id,
+              role: 'assistant',
+            },
+          ],
+          displayMessages: [question],
+        });
+        await store.getState().regenerateUserMessage(question.id);
+        expect(update).not.toHaveBeenCalled();
+        expect(internal_dispatchMessage).not.toHaveBeenCalled();
+        expect(history).toHaveBeenCalledWith({ historyHeadId: question.id, topicId: 'topic-1' });
+        expect(mockExecuteClientAgent).toHaveBeenCalledWith(
+          expect.objectContaining({
+            selectReply: true,
+            messages: expect.arrayContaining([
+              expect.objectContaining({ id: 'prior' }),
+              expect.objectContaining({ id: question.id }),
+            ]),
+          }),
+        );
+      } finally {
+        history.mockRestore();
+        update.mockRestore();
       }
     });
 

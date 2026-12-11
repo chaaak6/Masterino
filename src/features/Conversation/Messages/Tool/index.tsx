@@ -11,14 +11,19 @@ import Tool from './Tool';
 
 interface ToolMessageProps {
   disableEditing?: boolean;
+  hasOlderMessages?: boolean;
   id: string;
   index: number;
 }
 
-const ToolMessage = memo<ToolMessageProps>(({ disableEditing, id, index }) => {
+const ToolMessage = memo<ToolMessageProps>(({ disableEditing, hasOlderMessages, id, index }) => {
   const { t } = useTranslation('plugin');
   const { allowed: canEdit } = usePermission('edit_own_content');
   const item = useConversationStore(dataSelectors.getDbMessageById(id), isEqual) as UIChatMessage;
+  const parentOnOlderPage = useConversationStore(
+    (s) =>
+      !!hasOlderMessages && !!item.parentId && !dataSelectors.getDbMessageById(item.parentId)(s),
+  );
   const deleteToolMessage = useConversationStore((s) => s.deleteToolMessage);
   const [loading, setLoading] = useState(false);
 
@@ -33,7 +38,7 @@ const ToolMessage = memo<ToolMessageProps>(({ disableEditing, id, index }) => {
 
   return (
     <Flexbox gap={4} paddingBlock={12}>
-      {canEdit && !disableEditing && (
+      {canEdit && !disableEditing && !parentOnOlderPage && (
         <Alert
           title={t('inspector.orphanedToolCall')}
           type={'secondary'}
