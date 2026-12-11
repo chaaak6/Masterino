@@ -57,6 +57,7 @@ RUN set -e && \
 FROM base AS builder
 
 ARG USE_CN_MIRROR
+ARG MASTERINO_BUILD_LOW_MEMORY=false
 
 # Node
 ENV NODE_OPTIONS="--max-old-space-size=8192"
@@ -88,7 +89,12 @@ RUN --mount=type=cache,id=masterino-npm-cache,target=/root/.npm,sharing=locked \
     if [ "${USE_CN_MIRROR:-false}" = "true" ]; then \
         pnpm config set registry "https://registry.npmmirror.com/"; \
     fi && \
-    pnpm install --frozen-lockfile --node-linker=hoisted --prefer-offline --prod=false && \
+    set -- && \
+    if [ "$MASTERINO_BUILD_LOW_MEMORY" = "true" ]; then set -- --ignore-scripts; fi && \
+    pnpm install --frozen-lockfile --node-linker=hoisted --prefer-offline --prod=false "$@" && \
+    if [ "$MASTERINO_BUILD_LOW_MEMORY" = "true" ]; then \
+        node node_modules/@lobehub/editor/scripts/postinstall-lexical-patch.cjs; \
+    fi && \
     test -x node_modules/.bin/tsx && \
     mkdir -p /deps && \
     echo '{"name":"deps","private":true}' > /deps/package.json && \
@@ -146,7 +152,22 @@ RUN pnpm exec tsx scripts/dockerPrebuild.mts && \
 # 【新增】node_modules/.cache 挂载：babel / terser 等构建工具缓存跨构建复用。
 RUN --mount=type=cache,id=masterino-next-cache,target=/app/.next/cache,sharing=locked \
     --mount=type=cache,id=masterino-build-cache,target=/app/node_modules/.cache,sharing=locked \
-    npm run build:docker
+    if [ "$MASTERINO_BUILD_LOW_MEMORY" = "true" ]; then \
+        RAYON_NUM_THREADS=2 pnpm run build:spa && \
+        RAYON_NUM_THREADS=2 pnpm run build:spa:mobile && \
+        RAYON_NUM_THREADS=2 pnpm run build:spa:auth && \
+        pnpm run build:spa:copy; \
+    else \
+        npm run build:docker; \
+    fi
+
+# The low-memory Next.js build frees each compiler worker before starting the next.
+RUN --mount=type=cache,id=masterino-next-cache,target=/app/.next/cache,sharing=locked \
+    --mount=type=cache,id=masterino-build-cache,target=/app/node_modules/.cache,sharing=locked \
+    if [ "$MASTERINO_BUILD_LOW_MEMORY" = "true" ]; then \
+        DOCKER=true MALLOC_ARENA_MAX=2 NEXT_TELEMETRY_DISABLED=1 NODE_OPTIONS=--max-old-space-size=4096 \
+            RAYON_NUM_THREADS=2 pnpm exec next build --webpack; \
+    fi
 
 ## Application image, copy all the files for production
 FROM ${BASE_REGISTRY}/busybox:1.37 AS app

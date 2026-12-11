@@ -16,12 +16,13 @@ interface StatusIndicatorProps {
    */
   isToolExecuting?: boolean;
   result?: { content: string | null; error?: any; state?: any };
+  resultPending?: boolean;
   /** Successful tool payload that should surface as warning (e.g. activateTools with only notFound). */
   successVariant?: 'default' | 'warning';
 }
 
 const StatusIndicator = memo<StatusIndicatorProps>(
-  ({ intervention, isToolExecuting, result, successVariant }) => {
+  ({ intervention, isToolExecuting, result, resultPending, successVariant }) => {
     const { t } = useTranslation('chat');
 
     const hasError = !!result?.error;
@@ -52,6 +53,14 @@ const StatusIndicator = memo<StatusIndicatorProps>(
       icon = <Icon color={cssVar.colorError} icon={X} />;
     } else if (isPending) {
       icon = <Icon color={cssVar.colorInfo} icon={HandIcon} />;
+    } else if (resultPending) {
+      icon = isToolExecuting ? (
+        <NeuralNetworkLoading size={16} />
+      ) : (
+        <Tooltip title={t('messageAction.interrupted')}>
+          <Icon color={cssVar.colorWarning} icon={AlertTriangle} />
+        </Tooltip>
+      );
     } else if (hasSuccessResult && !hasError && successVariant === 'warning') {
       icon = <Icon color={cssVar.colorWarning} icon={AlertTriangle} />;
     } else if (hasResult || isToolComplete) {

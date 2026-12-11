@@ -14,15 +14,24 @@ const RETRYABLE_NETWORK_CODES = new Set([
 const valueAt = (value: unknown, key: string): unknown =>
   value && typeof value === 'object' ? (value as Record<string, unknown>)[key] : undefined;
 
+export const getToolCallHttpStatus = (error: unknown): number | undefined => {
+  const status =
+    valueAt(valueAt(error, 'data'), 'httpStatus') ??
+    valueAt(valueAt(error, 'cause'), 'toolLifecycleHttpStatus') ??
+    valueAt(valueAt(valueAt(error, 'meta'), 'response'), 'status');
+  return typeof status === 'number' ? status : undefined;
+};
+
 export const isRetryableToolCallTransportError = (error: unknown): boolean => {
   const name = valueAt(error, 'name');
   if (name === 'AbortError') return false;
 
-  const status = valueAt(valueAt(error, 'data'), 'httpStatus');
-  if (typeof status === 'number') return RETRYABLE_HTTP_STATUSES.has(status);
+  const cause = valueAt(error, 'cause');
+  if (valueAt(cause, 'name') === 'AbortError') return false;
+  const status = getToolCallHttpStatus(error);
+  if (status !== undefined) return RETRYABLE_HTTP_STATUSES.has(status);
 
   const directCode = valueAt(error, 'code');
-  const cause = valueAt(error, 'cause');
   const causeCode = valueAt(cause, 'code');
   if (
     (typeof directCode === 'string' && RETRYABLE_NETWORK_CODES.has(directCode)) ||

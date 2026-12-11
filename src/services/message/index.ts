@@ -18,6 +18,7 @@ import {
   type UpdateMessageResult,
 } from '@lobechat/types';
 import { type HeatmapsProps } from '@lobehub/charts';
+import { TRPCClientError } from '@trpc/client';
 
 import { lambdaClient } from '@/libs/trpc/client';
 
@@ -71,6 +72,42 @@ export class MessageService {
 
   getAgentHistory = (params: Parameters<typeof lambdaClient.message.getAgentHistory.query>[0]) =>
     lambdaClient.message.getAgentHistory.query(params);
+
+  getAgentHistoryWithFallback = async (params: {
+    historyHeadId: string;
+    topicId: string;
+  }): Promise<UIChatMessage[]> => {
+    try {
+      return await this.getAgentHistory(params);
+    } catch (error) {
+      if (!(error instanceof TRPCClientError) || error.data?.code !== 'NOT_FOUND') throw error;
+    }
+
+    // The old API returns at most the earliest 1,000 rows. A capped or incomplete
+    // response cannot be used to safely resume, regenerate, or summarize.
+    const rows = await this.getMessages({ topicId: params.topicId });
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const head = byId.get(params.historyHeadId);
+    if (rows.length >= 1000 || !head)
+      throw new Error('The server could not return complete history');
+
+    const path = new Set<string>();
+    let root = head;
+    while (true) {
+      path.add(root.id);
+      if (!root.parentId) break;
+      const parent = byId.get(root.parentId);
+      if (!parent || path.has(parent.id)) throw new Error('The returned history is incomplete');
+      root = parent;
+    }
+
+    return rows.filter(
+      (row) =>
+        path.has(row.id) ||
+        row.createdAt < root.createdAt ||
+        (row.role === 'tool' && row.parentId && path.has(row.parentId)),
+    );
+  };
 
   countMessages = async (params?: {
     endDate?: string;
@@ -207,6 +244,7 @@ export class MessageService {
     id: string,
     value: {
       content?: string;
+      intervention?: { status: 'aborted' };
       metadata?: Record<string, any>;
       pluginError?: any;
       pluginState?: Record<string, any>;

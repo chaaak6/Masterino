@@ -683,38 +683,40 @@ describe('prepareToolCallExecution', () => {
     ]);
   });
 
-  it('lets a read-only topic grant cover a later write on the same path', async () => {
-    const outside = path.join(homeDir, 'granted-write');
-    await mkdir(outside);
-    const context: DeviceToolCallExecutionContext = {
-      ...primaryContext(),
-      accessRoots: [
-        ...primaryContext().accessRoots!,
-        {
-          deviceId: 'device-1',
-          expiresAt: '2099-01-01T00:00:00.000Z',
-          grantId: 'grant-write',
-          modes: ['read'],
-          rootPath: outside,
-          scope: 'topic',
-          source: 'user-approval',
-          topicId: 'topic-1',
-        },
-      ],
-    };
+  it.each(['manual', 'auto-run', 'headless'] as const)(
+    'requires fresh consent before writing through a read-only topic grant in %s mode',
+    async (approvalMode) => {
+      const outside = path.join(homeDir, 'granted-write');
+      await mkdir(outside);
+      const context: DeviceToolCallExecutionContext = {
+        ...primaryContext(),
+        approvalMode,
+        accessRoots: [
+          ...primaryContext().accessRoots!,
+          {
+            deviceId: 'device-1',
+            expiresAt: '2099-01-01T00:00:00.000Z',
+            grantId: 'grant-write',
+            modes: ['read'],
+            rootPath: outside,
+            scope: 'topic',
+            source: 'user-approval',
+            topicId: 'topic-1',
+          },
+        ],
+      };
 
-    await expect(
-      prepareToolCallExecution({
-        apiName: 'writeFile',
-        args: { content: 'ok', path: path.join(outside, 'created.txt') },
-        context,
-        homeDir,
-        trace: { deviceId: 'device-1', topicId: 'topic-1' },
-      }),
-    ).resolves.toMatchObject({
-      scopeAudit: [expect.objectContaining({ mode: 'write', scopeVerdict: 'grant:grant-write' })],
-    });
-  });
+      await expect(
+        prepareToolCallExecution({
+          apiName: 'writeFile',
+          args: { content: 'ok', path: path.join(outside, 'created.txt') },
+          context,
+          homeDir,
+          trace: { deviceId: 'device-1', topicId: 'topic-1' },
+        }),
+      ).rejects.toMatchObject({ code: 'INTERVENTION_REQUIRED' });
+    },
+  );
 
   it('asks for consent on an out-of-scope manual write', async () => {
     const outside = path.join(homeDir, 'manual-write');

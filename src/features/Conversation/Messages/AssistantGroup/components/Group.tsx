@@ -13,6 +13,7 @@ import { POST_TOOL_FINAL_ANSWER_SCORE_THRESHOLD } from '../constants';
 import {
   areWorkflowToolsComplete,
   getPostToolAnswerSplitIndex,
+  isToolAwaitingIntervention,
   scoreBlockContentAsAnswerLike,
 } from '../toolDisplayNames';
 import { CollapsedMessage } from './CollapsedMessage';
@@ -356,7 +357,7 @@ const hasRenderedContentAfter = (segments: GroupRenderSegment[], index: number):
  * pending tools, so the completion shortcut must not be applied here.
  */
 const hasPendingIntervention = (blocks: RenderableAssistantContentBlock[]): boolean =>
-  blocks.some((block) => block.tools?.some((tool) => tool.intervention?.status === 'pending'));
+  blocks.some((block) => block.tools?.some(isToolAwaitingIntervention));
 
 const Group = memo<GroupChildrenProps>(
   ({

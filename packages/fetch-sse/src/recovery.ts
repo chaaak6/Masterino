@@ -15,6 +15,8 @@ export interface StreamRecoveryOptions {
   /** First valid data from a retried attempt; headers alone do not prove recovery. */
   onRecovered?: () => void;
   onRetry?: (state: StreamRecoveryState) => Promise<void> | void;
+  /** Keep interrupted text visible until a single replacement attempt finishes successfully. */
+  retryPartialText?: boolean;
 }
 
 export const getRetryDelay = (error: ChatMessageError, response?: Response): number | undefined => {

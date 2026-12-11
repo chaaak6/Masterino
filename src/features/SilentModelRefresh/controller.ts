@@ -25,7 +25,7 @@ interface RefreshOptions {
   apply: (
     response: Extract<SilentModelCatalogResponse, { status: 'changed' }>,
     signal: AbortSignal,
-  ) => Promise<boolean | void> | boolean | void;
+  ) => Promise<boolean | 'superseded' | void> | boolean | 'superseded' | void;
   check: (
     knownRevision: string | undefined,
     signal: AbortSignal,
@@ -154,6 +154,11 @@ export class SilentModelRefreshController {
         if (applied === false) {
           this.lastFailure = Date.now();
           setCatalogCheckStatus('error');
+          return;
+        }
+        if (applied === 'superseded') {
+          this.lastFailure = 0;
+          setCatalogCheckStatus('idle');
           return;
         }
         this.revision = response.revision;
