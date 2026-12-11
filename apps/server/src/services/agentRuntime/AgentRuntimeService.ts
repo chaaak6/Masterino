@@ -397,6 +397,21 @@ export class AgentRuntimeService {
     return true;
   }
 
+  async isOperationActive(operationId: string): Promise<boolean> {
+    const state = await this.coordinator.loadAgentState(operationId);
+    // Keep a freshly queued operation protected while its first step starts.
+    if (state?.status === 'idle' && state.stepCount === 0) {
+      const queuedAt = new Date(state.lastModified ?? '').getTime();
+      return !Number.isFinite(queuedAt) || Date.now() - queuedAt < 5 * 60_000;
+    }
+    return (
+      !!state &&
+      state.status !== 'done' &&
+      state.status !== 'error' &&
+      state.status !== 'interrupted'
+    );
+  }
+
   // ==================== Operation Management ====================
 
   /**

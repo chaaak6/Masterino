@@ -1707,6 +1707,23 @@ describe('AgentRuntimeService', () => {
     });
   });
 
+  it('protects freshly queued idle operations and releases expired idle starts', async () => {
+    mockCoordinator.loadAgentState
+      .mockResolvedValueOnce({
+        lastModified: new Date().toISOString(),
+        status: 'idle',
+        stepCount: 0,
+      })
+      .mockResolvedValueOnce({
+        lastModified: new Date(0).toISOString(),
+        status: 'idle',
+        stepCount: 0,
+      });
+
+    await expect(service.isOperationActive('queued')).resolves.toBe(true);
+    await expect(service.isOperationActive('expired')).resolves.toBe(false);
+  });
+
   describe('interruptOperation', () => {
     it('should interrupt a running operation', async () => {
       mockCoordinator.loadAgentState.mockResolvedValue({

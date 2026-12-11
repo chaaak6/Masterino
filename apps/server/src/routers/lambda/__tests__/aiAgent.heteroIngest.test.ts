@@ -4,8 +4,11 @@ import { type LobeChatDatabase } from '@lobechat/database';
 import { getTestDB } from '@lobechat/database/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { TaskModel } from '@/database/models/task';
+import { TaskTopicModel } from '@/database/models/taskTopic';
+
 import { aiAgentRouter } from '../aiAgent';
-import { cleanupTestUser, createTestUser } from './integration/setup';
+import { cleanupTestUser, createTestTopic, createTestUser } from './integration/setup';
 
 // Mock getServerDB to return our test database instance
 let testDB: LobeChatDatabase;
@@ -131,6 +134,40 @@ describe('aiAgentRouter.heteroIngest / heteroFinish', () => {
   });
 
   describe('heteroFinish', () => {
+    it.each(['success', 'error', 'cancelled'] as const)(
+      'leaves a signal notification open for the final %s',
+      async (result) => {
+        const topicId = await createTestTopic(serverDB, userId);
+        const taskModel = new TaskModel(serverDB, userId);
+        const taskTopicModel = new TaskTopicModel(serverDB, userId);
+        const task = await taskModel.create({
+          currentTopicId: topicId,
+          instruction: 'Report test result.',
+          name: 'CLI task',
+          status: 'running',
+        });
+        const operationId = 'op-test-signal';
+        await taskTopicModel.add(task.id, topicId, { operationId, seq: 1 });
+        const caller = createCaller();
+        const input = { agentType: 'claude-code' as const, operationId, topicId };
+
+        await caller.heteroFinish({ ...input, result: 'cancelled' });
+        expect(await taskTopicModel.findByTopicId(topicId)).toMatchObject({ status: 'running' });
+        expect(await taskModel.findById(task.id)).toMatchObject({ status: 'running' });
+
+        await caller.heteroFinish({
+          ...input,
+          ...(result === 'cancelled' && { final: true as const }),
+          result,
+        });
+        expect(await taskTopicModel.findByTopicId(topicId)).toMatchObject({
+          status:
+            result === 'success' ? 'completed' : result === 'cancelled' ? 'canceled' : 'failed',
+        });
+        expect(await taskModel.findById(task.id)).toMatchObject({ status: 'paused' });
+      },
+    );
+
     it('forwards finish payload to the service and acks', async () => {
       const result = await createCaller().heteroFinish({
         agentType: 'claude-code',

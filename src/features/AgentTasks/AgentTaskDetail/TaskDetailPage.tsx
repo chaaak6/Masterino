@@ -1,4 +1,4 @@
-import { Button, Flexbox } from '@lobehub/ui';
+import { Button, Flexbox, Text } from '@lobehub/ui';
 import { memo, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
@@ -39,6 +39,13 @@ const TaskDetailPage = memo<TaskDetailPageProps>(({ taskId, showTaskAgentPanelTo
   const setActiveTaskId = useTaskStore((s) => s.setActiveTaskId);
   const useFetchTaskDetail = useTaskStore((s) => s.useFetchTaskDetail);
   const saveStatus = useTaskStore(taskDetailSelectors.taskSaveStatus);
+  const pauseNotice = useTaskStore((s) => {
+    const task = s.taskDetailMap[taskId];
+    if (task?.status !== 'paused') return;
+    if (task.error) return 'taskDetail.runPausedWithError';
+    if (task.pauseReason === 'dependency-checkpoint')
+      return 'taskDetail.pausedForDependencyCheckpoint';
+  });
   const hasTaskDetail = useTaskStore((s) => !!s.taskDetailMap[taskId]);
   const [showTaskAgentPanel, toggleTaskAgentPanel] = useGlobalStore((s) => [
     systemStatusSelectors.showTaskAgentPanel(s),
@@ -122,6 +129,16 @@ const TaskDetailPage = memo<TaskDetailPageProps>(({ taskId, showTaskAgentPanelTo
                       <TaskModelConfig />
                     </Flexbox>
                     <TaskDetailRunPauseAction />
+                    {pauseNotice && (
+                      <Text
+                        role={'status'}
+                        type={
+                          pauseNotice === 'taskDetail.runPausedWithError' ? 'warning' : 'secondary'
+                        }
+                      >
+                        {t(pauseNotice)}
+                      </Text>
+                    )}
                   </Flexbox>
                   <TaskProperties />
                 </Flexbox>

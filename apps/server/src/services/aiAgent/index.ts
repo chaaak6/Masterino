@@ -55,7 +55,7 @@ import type {
 import { RequestTrigger, ThreadStatus, ThreadType } from '@lobechat/types';
 import type { ExecutionContext, ExecutionEnv } from '@lobechat/types/src/executionContext';
 import type { ModelCatalogSnapshot } from '@lobechat/types/src/modelCatalog';
-import { nanoid } from '@lobechat/utils';
+import { nanoid, safeParseJSON } from '@lobechat/utils';
 import debug from 'debug';
 
 import { AgentModel } from '@/database/models/agent';
@@ -2111,7 +2111,7 @@ export class AiAgentService {
           completionWebhook: hooks?.find((h) => h.type === 'onComplete')?.webhook,
           // Store deviceId + heteroType so interruptTask can cancel remote processes
           ...(isRemoteHetero && remoteDeviceId
-            ? { deviceId: remoteDeviceId, heteroType }
+            ? { deviceId: remoteDeviceId, heteroType, startedAt: new Date().toISOString() }
             : undefined),
           operationId,
           scope: appContext?.scope ?? undefined,
@@ -2268,6 +2268,18 @@ export class AiAgentService {
             topicId,
             userMessageId: userMessageRecord?.id ?? parentMessageId ?? '',
           };
+        }
+        const launch = safeParseJSON<{ pid?: number; taskId?: string }>(result.content);
+        if (
+          launch?.taskId === operationId &&
+          typeof launch.pid === 'number' &&
+          Number.isSafeInteger(launch.pid) &&
+          launch.pid > 1 &&
+          launch.pid <= 0x7fff_ffff
+        ) {
+          await this.topicModel
+            .setRunningOperationDeviceProcess(topicId, operationId, launch.pid)
+            .catch((error) => log('execAgent: failed to record remote process id: %O', error));
         }
       } else {
         // Local CLI hetero (claude-code / codex) — fork between device dispatch
@@ -4434,6 +4446,59 @@ export class AiAgentService {
     return usage.llm?.tokens?.total;
   }
 
+  async isTaskOperationActive(operationId: string, topicId: string): Promise<boolean> {
+    const topic = await this.topicModel.findById(topicId);
+    const remote = topic?.metadata?.runningOperation;
+    if (
+      topic &&
+      remote?.operationId === operationId &&
+      remote.deviceId &&
+      remote.heteroType &&
+      isRemoteHeterogeneousType(remote.heteroType)
+    ) {
+      const completed =
+        remote.startedAt &&
+        topic.completedAt &&
+        new Date(topic.completedAt) >= new Date(remote.startedAt);
+      if (completed) return false;
+      // Silence alone cannot expire a device run. After a quiet period, ask
+      // the device for positive evidence that the recorded process has exited.
+      if (
+        remote.deviceProcessId &&
+        Date.now() - new Date(topic.updatedAt).getTime() >= 5 * 60_000
+      ) {
+        return !(await this.hasRemoteTaskStopped(
+          remote.deviceId,
+          operationId,
+          remote.deviceProcessId,
+        ));
+      }
+      return true;
+    }
+    return this.agentRuntimeService.isOperationActive(operationId);
+  }
+
+  private async hasRemoteTaskStopped(
+    deviceId: string,
+    taskId: string,
+    pid?: number,
+    waitMs?: number,
+  ): Promise<boolean> {
+    const result = await deviceGateway
+      .executeToolCall(
+        { deviceId, userId: this.userId },
+        {
+          apiName: 'getHeteroTaskStatus',
+          arguments: JSON.stringify({ pid, taskId, waitMs }),
+          identifier: 'getHeteroTaskStatus',
+        },
+        5_000,
+      )
+      .catch(() => undefined);
+    const status = safeParseJSON<{ status?: string; taskId?: string }>(result?.content);
+    return !!result?.success && status?.taskId === taskId && status.status === 'stopped';
+  }
+
   /**
    * Interrupt a running task
    *
@@ -4442,10 +4507,16 @@ export class AiAgentService {
    */
   async interruptTask(params: {
     operationId?: string;
+    requireRemoteAcknowledgement?: boolean;
     threadId?: string;
     topicId?: string;
-  }): Promise<{ operationId?: string; success: boolean; threadId?: string }> {
-    const { threadId, operationId, topicId } = params;
+  }): Promise<{
+    operationId?: string;
+    operationInactive?: boolean;
+    success: boolean;
+    threadId?: string;
+  }> {
+    const { threadId, operationId, topicId, requireRemoteAcknowledgement } = params;
 
     log('interruptTask: threadId=%s, operationId=%s', threadId, operationId);
 
@@ -4471,14 +4542,18 @@ export class AiAgentService {
     // is independent of the local operation registry.
     if (topicId) {
       const topic = await this.topicModel.findById(topicId);
-      const runningOp = (topic?.metadata as any)?.runningOperation as
-        | { deviceId?: string; heteroType?: string; operationId?: string }
-        | undefined;
+      const runningOp = topic?.metadata?.runningOperation;
 
       if (
         runningOp?.deviceId &&
         runningOp.heteroType &&
-        isRemoteHeterogeneousType(runningOp.heteroType)
+        isRemoteHeterogeneousType(runningOp.heteroType) &&
+        (!runningOp.operationId || runningOp.operationId === resolvedOperationId) &&
+        !(
+          runningOp.startedAt &&
+          topic?.completedAt &&
+          new Date(topic.completedAt) >= new Date(runningOp.startedAt)
+        )
       ) {
         const taskId = runningOp.operationId ?? resolvedOperationId;
         log(
@@ -4487,7 +4562,7 @@ export class AiAgentService {
           runningOp.deviceId,
           taskId,
         );
-        await deviceGateway
+        const remoteResult = await deviceGateway
           .executeToolCall(
             { deviceId: runningOp.deviceId, userId: this.userId },
             {
@@ -4497,7 +4572,38 @@ export class AiAgentService {
             },
             5_000,
           )
-          .catch((err) => log('interruptTask: cancelHeteroTask dispatch failed: %O', err));
+          .catch((err) => {
+            if (requireRemoteAcknowledgement) throw err;
+            log('interruptTask: cancelHeteroTask dispatch failed: %O', err);
+            return undefined;
+          });
+        if (requireRemoteAcknowledgement) {
+          // A successful signal dispatch or an empty device registry can both
+          // coexist with a live detached process. Require an actual exit check.
+          const reply = safeParseJSON<{
+            message?: string;
+            pid?: number;
+            success?: boolean;
+            taskId?: string;
+          }>(remoteResult?.content);
+          const missingMessage = `No task found with taskId: ${taskId}`;
+          const notRegistered =
+            reply?.message === missingMessage || remoteResult?.content === missingMessage;
+          const signaled = remoteResult?.success && reply?.success !== false;
+          const pid =
+            runningOp.deviceProcessId ?? (reply?.taskId === taskId ? reply.pid : undefined);
+          if (
+            (!notRegistered && !signaled) ||
+            !(await this.hasRemoteTaskStopped(
+              runningOp.deviceId,
+              taskId,
+              pid,
+              signaled && !notRegistered ? 2_000 : undefined,
+            ))
+          ) {
+            throw new Error('Could not confirm that the device stopped the task.');
+          }
+        }
       }
     }
 
@@ -4515,6 +4621,7 @@ export class AiAgentService {
 
       return {
         operationId: resolvedOperationId,
+        operationInactive: true,
         success: alreadyCancelled,
         threadId: thread?.id,
       };

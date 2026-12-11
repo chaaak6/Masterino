@@ -4,6 +4,7 @@ import type {
   TaskDetailData,
   TaskDetailSubtask,
   TaskDetailWorkspaceNode,
+  TaskContext,
   TaskItem,
   TaskStatus,
   TaskTopicHandoff,
@@ -12,6 +13,7 @@ import type {
 import { TRPCError } from '@trpc/server';
 
 import { AgentModel } from '@/database/models/agent';
+import { AgentOperationModel } from '@/database/models/agentOperation';
 import { BriefModel } from '@/database/models/brief';
 import { ProjectWorkspaceModel } from '@/database/models/projectWorkspace';
 import { TaskModel } from '@/database/models/task';
@@ -140,22 +142,19 @@ export class TaskService {
     const target = await this.taskTopicModel.findByTopicId(topicId);
     if (!target) throw new TRPCError({ code: 'NOT_FOUND', message: 'Topic not found.' });
 
-    if (target.status !== 'running') {
-      throw new TRPCError({
-        code: 'BAD_REQUEST',
-        message: `Topic is not running (current status: ${target.status}).`,
-      });
-    }
-
-    if (target.operationId) {
-      const aiAgentService = new AiAgentService(this.db, this.userId, {
-        workspaceId: this.workspaceId,
-      });
-      await aiAgentService.interruptTask({ operationId: target.operationId });
-    }
-
-    await this.taskTopicModel.updateStatus(target.taskId, topicId, 'canceled');
-    await this.taskModel.updateStatus(target.taskId, 'paused');
+    let interrupted = true;
+    await this.taskModel.updateUserStatus(target.taskId, 'paused', { error: null }, async (db) => {
+      const topicModel = new TaskTopicModel(db, this.userId, this.workspaceId);
+      const current = await topicModel.findByTopicId(topicId);
+      if (!current || current.status !== 'running') {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'Topic is not running.' });
+      }
+      interrupted = await this.interruptRunningTopics(db, target.taskId, { onlyTopicId: topicId });
+      if (!interrupted) return false;
+      const others = await topicModel.findByTaskId(target.taskId);
+      return others.every((topic) => topic.status !== 'running');
+    });
+    if (!interrupted) this.throwUnconfirmedStop();
   }
 
   /**
@@ -181,11 +180,7 @@ export class TaskService {
       deleteDatabaseRecords: async (_topic, scratchWorkspaceId) => {
         await this.db.transaction(async (transaction) => {
           const transactionDb = transaction as LobeChatDatabase;
-          const taskTopicModel = new TaskTopicModel(
-            transactionDb,
-            this.userId,
-            this.workspaceId,
-          );
+          const taskTopicModel = new TaskTopicModel(transactionDb, this.userId, this.workspaceId);
           const topicModel = new TopicModel(transactionDb, this.userId, this.workspaceId);
           const projectWorkspaceModel = new ProjectWorkspaceModel(transactionDb, this.userId);
 
@@ -254,18 +249,107 @@ export class TaskService {
     return result;
   }
 
-  /**
-   * Transition a task to a new status, cascading the side effects:
-   *   - leaving `running`: interrupt + cancel still-running topics
-   *   - entering `completed`: check parent checkpoint, count sibling
-   *     completions, kick off any newly-unlocked downstream tasks.
-   */
+  private async interruptRunningTopics(
+    db: LobeChatDatabase,
+    taskId: string,
+    options: { onlyTopicId?: string; timeout?: boolean } = {},
+  ): Promise<boolean> {
+    const topicModel = new TaskTopicModel(db, this.userId, this.workspaceId);
+    const operationModel = new AgentOperationModel(db, this.userId, this.workspaceId);
+    const aiAgentService = new AiAgentService(db, this.userId, { workspaceId: this.workspaceId });
+    const topics = await topicModel.findByTaskId(taskId);
+    let allInterrupted = true;
+
+    for (const topic of topics) {
+      if (topic.status !== 'running' || !topic.topicId) continue;
+      if (options.onlyTopicId && topic.topicId !== options.onlyTopicId) continue;
+      const { operationId, topicId } = topic;
+      if (operationId) {
+        try {
+          const result = await aiAgentService.interruptTask({
+            operationId,
+            requireRemoteAcknowledgement: true,
+            topicId,
+          });
+          if (
+            !result.success &&
+            !result.operationInactive &&
+            !(await operationModel.findById(operationId))?.completedAt
+          ) {
+            allInterrupted = false;
+            continue;
+          }
+        } catch (error) {
+          console.error('[TaskService] failed to interrupt topic %s:', topicId, error);
+          allInterrupted = false;
+          continue;
+        }
+      }
+      await topicModel.finishIfRunning(taskId, topicId, options.timeout ? 'timeout' : 'canceled');
+    }
+    return allInterrupted;
+  }
+
+  private throwUnconfirmedStop(): never {
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message: 'Could not stop the running task. Try again shortly.',
+    });
+  }
+
+  private isHeartbeatTimedOut(task: TaskItem): boolean {
+    return (
+      task.status === 'running' &&
+      !!task.heartbeatTimeout &&
+      !!task.lastHeartbeatAt &&
+      Date.now() - new Date(task.lastHeartbeatAt).getTime() > task.heartbeatTimeout * 1000
+    );
+  }
+
+  async stopTimedOutTask(id: string, status: 'failed' | 'paused') {
+    return this.taskModel.updateUserStatus(
+      id,
+      status,
+      { completedAt: status === 'failed' ? new Date() : undefined, error: 'Heartbeat timeout' },
+      async (db, task) =>
+        this.isHeartbeatTimedOut(task) &&
+        (await this.interruptRunningTopics(db, id, { timeout: true })),
+    );
+  }
+
+  static async sweepHeartbeatTimeouts(db: LobeChatDatabase) {
+    const stuck = await TaskModel.findStuckTasks(db);
+    const failed: string[] = [];
+
+    for (const task of stuck) {
+      const workspaceId = task.workspaceId ?? undefined;
+      const service = new TaskService(db, task.createdByUserId, workspaceId);
+      const stopped = await service.stopTimedOutTask(task.id, 'failed');
+      if (stopped?.previousStatus !== 'running' || stopped.task.status !== 'failed') continue;
+
+      const briefModel = new BriefModel(db, task.createdByUserId, workspaceId);
+      await briefModel.create({
+        agentId: task.assigneeAgentId || undefined,
+        priority: 'urgent',
+        summary: `Task has been running without heartbeat update for more than ${task.heartbeatTimeout} seconds.`,
+        taskId: task.id,
+        title: `${task.identifier} heartbeat timeout`,
+        trigger: 'task',
+        type: 'error',
+      });
+      failed.push(task.identifier);
+    }
+    return { checked: stuck.length, failed };
+  }
+
+  /** Transition task status and start newly unlocked dependents on completion. */
   async updateStatus(input: {
     error?: string;
     id: string;
     status: TaskStatus;
+    trackManually?: boolean;
   }): Promise<UpdateStatusResult> {
-    const { id, status, error: errorMsg } = input;
+    const { id, status, error: errorMsg, trackManually } = input;
 
     if (errorMsg && status !== 'failed') {
       throw new TRPCError({
@@ -273,45 +357,53 @@ export class TaskService {
         message: 'Task error can only be provided when status is failed.',
       });
     }
-
-    const resolved = await this.resolveOrThrow(id);
-
-    if (resolved.status === 'running' && status !== 'running') {
-      const topics = await this.taskTopicModel.findByTaskId(resolved.id);
-      const aiAgentService = new AiAgentService(this.db, this.userId, {
-        workspaceId: this.workspaceId,
-      });
-
-      for (const t of topics) {
-        if (t.status !== 'running' || !t.topicId) continue;
-
-        // Interrupt the remote operation first; if it fails, skip cancellation
-        // to avoid desynchronizing DB state from a still-running operation.
-        if (t.operationId) {
-          try {
-            await aiAgentService.interruptTask({ operationId: t.operationId });
-          } catch (err) {
-            console.error(
-              '[TaskService.updateStatus] failed to interrupt topic %s:',
-              t.topicId,
-              err,
-            );
-            continue;
-          }
-        }
-
-        await this.taskTopicModel.cancelIfRunning(resolved.id, t.topicId);
-      }
+    if (status === 'running' && !trackManually) {
+      throw new TRPCError({ code: 'BAD_REQUEST', message: 'Use task.run to start a task.' });
     }
 
-    const extra: Record<string, unknown> = {};
-    if (status === 'running') extra.startedAt = new Date();
+    const resolved = await this.resolveOrThrow(id);
+    const extra: {
+      completedAt?: Date;
+      error?: string | null;
+      lastHeartbeatAt?: Date;
+      startedAt?: Date;
+    } = {
+      error: errorMsg ?? null,
+    };
+    if (status === 'running') extra.lastHeartbeatAt = extra.startedAt = new Date();
     if (status === 'completed' || status === 'failed' || status === 'canceled')
       extra.completedAt = new Date();
-    if (errorMsg) extra.error = errorMsg;
 
-    const task = await this.taskModel.updateStatus(resolved.id, status, extra);
-    if (!task) throw new TRPCError({ code: 'NOT_FOUND', message: 'Task not found' });
+    const isStop =
+      status === 'paused' || status === 'canceled' || status === 'failed' || status === 'completed';
+    let interrupted = true;
+    const transition = await this.taskModel.updateUserStatus(
+      resolved.id,
+      status,
+      extra,
+      async (db, task, hasActiveLease) => {
+        if (isStop) {
+          interrupted = await this.interruptRunningTopics(db, resolved.id);
+          return status !== 'paused' || interrupted;
+        }
+        const topicModel = new TaskTopicModel(db, this.userId, this.workspaceId);
+        const topics = await topicModel.findByTaskId(resolved.id);
+        if (!hasActiveLease && topics.every((topic) => topic.status !== 'running')) return true;
+        // The updated automation configuration applies after the active run.
+        if (status === 'scheduled') return false;
+        // Disarming a schedule also leaves a run in progress alone. The automation
+        // config has already been cleared, so completing this run won't re-arm it.
+        if (status === 'backlog' && task.status === 'scheduled' && !task.automationMode)
+          return false;
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'The task has an active run. Pause it before changing its status.',
+        });
+      },
+    );
+    if (!transition) throw new TRPCError({ code: 'NOT_FOUND', message: 'Task not found' });
+    if (status === 'paused' && !interrupted) this.throwUnconfirmedStop();
+    const { previousStatus, task } = transition;
 
     // Stamp the schedule run-count window each time the user (re)starts a
     // scheduled task. The cron dispatcher itself flips a task running →
@@ -321,8 +413,9 @@ export class TaskService {
     // task_topics created since this timestamp.
     if (
       status === 'scheduled' &&
+      task.status === 'scheduled' &&
       task.automationMode === 'schedule' &&
-      resolved.status !== 'running'
+      previousStatus !== 'running'
     ) {
       await this.taskModel.updateContext(task.id, {
         scheduler: { scheduleStartedAt: new Date().toISOString() },
@@ -438,21 +531,9 @@ export class TaskService {
     let task = await this.taskModel.resolve(taskIdOrIdentifier);
     if (!task) return null;
 
-    // Auto-detect heartbeat timeout for running tasks before assembling detail.
-    if (task.status === 'running' && task.heartbeatTimeout && task.lastHeartbeatAt) {
-      const elapsed = (Date.now() - new Date(task.lastHeartbeatAt).getTime()) / 1000;
-      if (elapsed > task.heartbeatTimeout) {
-        await this.taskModel.updateStatus(task.id, 'paused', { error: 'Heartbeat timeout' });
-        await this.taskTopicModel.timeoutRunning(task.id);
-        task = await this.taskModel.resolve(taskIdOrIdentifier);
-        if (!task) return null;
-      }
-    }
-
-    // Clear stale heartbeat timeout error once the task is no longer running.
-    if (task.status !== 'running' && task.error === 'Heartbeat timeout') {
-      await this.taskModel.update(task.id, { error: null });
-      task = { ...task, error: null };
+    if (this.isHeartbeatTimedOut(task)) {
+      task = (await this.stopTimedOutTask(task.id, 'paused'))?.task ?? null;
+      if (!task) return null;
     }
 
     const [allDescendants, dependencies, topics, briefs, comments, workspace] = await Promise.all([
@@ -730,6 +811,7 @@ export class TaskService {
       instruction: task.instruction,
       name: task.name,
       parent,
+      pauseReason: (task.context as TaskContext | null)?.pauseReason,
       priority: task.priority,
       review: this.taskModel.getReviewConfig(task),
       schedule:

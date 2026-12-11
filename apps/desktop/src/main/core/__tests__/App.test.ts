@@ -66,6 +66,7 @@ vi.mock('@/modules/updater/installUpdate', () => ({
 }));
 
 vi.mock('@lobechat/local-file-shell', () => ({
+  createRecentPlatformTaskProcesses: () => ({ getStatus: vi.fn(), remember: vi.fn() }),
   ShellProcessManager: class {
     cleanupAll = vi.fn();
   },

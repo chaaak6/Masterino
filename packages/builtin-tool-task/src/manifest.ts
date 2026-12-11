@@ -259,7 +259,7 @@ export const TaskManifest: BuiltinToolManifest = {
     },
     {
       description:
-        'Trigger an actual run of a task — this kicks off the assigned agent in a new (or continued) topic. Use this to START tasks; do NOT use updateTaskStatus(running) to start a task, that only flips the status flag without actually executing anything. The task must already have an assigneeAgentId; if not, edit the task to assign one first. Will fail with a CONFLICT-style error if the task already has a running topic (cancel it first or pass continueTopicId).',
+        'Start or resume a task by launching the assigned agent in a new or continued topic. Assign an agent first. If the task already has a running topic, cancel it first or specify another topic to continue.',
       name: TaskApiName.runTask,
       parameters: {
         properties: {
@@ -342,7 +342,7 @@ export const TaskManifest: BuiltinToolManifest = {
     },
     {
       description:
-        "Update a task's status. Use to mark tasks as completed, canceled, paused, resumed, or failed. To START a task (transition into running), use runTask — it actually launches the agent. updateTaskStatus only flips the status flag without execution. If identifier is omitted, this only works when there is a current task context.",
+        "Update a task's status. Use runTask to start or resume execution. If identifier is omitted, this only works when there is a current task context.",
       name: TaskApiName.updateTaskStatus,
       parameters: {
         properties: {
@@ -358,7 +358,7 @@ export const TaskManifest: BuiltinToolManifest = {
           status: {
             description:
               'New status for the task. Use error only when setting the status to failed.',
-            enum: [...TASK_STATUSES],
+            enum: TASK_STATUSES.filter((status) => status !== 'running'),
             type: 'string',
           },
         },
