@@ -1051,9 +1051,10 @@ export default {
   'tool.intervention.mode.allowList': 'Allow List',
   'tool.intervention.mode.allowListDesc': 'Only automatically execute approved tools',
   'tool.intervention.mode.autoRun': 'Auto Approve',
-  'tool.intervention.mode.autoRunDesc': 'Automatically approve all tool executions',
+  'tool.intervention.mode.autoRunDesc':
+    'Account-wide: automatically approve eligible calls; mandatory checks still apply',
   'tool.intervention.mode.manual': 'Manual',
-  'tool.intervention.mode.manualDesc': 'Manual approval required for each invocation',
+  'tool.intervention.mode.manualDesc': 'Account-wide: ask for approval when a tool requires it',
   'tool.intervention.onboarding.agentIdentity.editHint':
     'You can edit the name or avatar directly below.',
   'tool.intervention.onboarding.agentIdentity.namePlaceholder': 'Agent name',
@@ -1260,8 +1261,16 @@ export default {
   'workingPanel.localFile.closeOther': 'Close Others',
   'workingPanel.localFile.closeRight': 'Close to the Right',
   'workingPanel.localFile.error': "Couldn't load this file",
+  'workingPanel.localFile.preview.headingNotFound': 'Heading not found',
+  'workingPanel.localFile.preview.imageUnavailable': 'Image unavailable',
+  'workingPanel.localFile.preview.openExternalSeparately':
+    'Open the linked file separately to authorize access.',
+  'workingPanel.localFile.preview.openVideo': 'Open in system player',
+  'workingPanel.localFile.preview.openVideoError': 'Could not open this video',
   'workingPanel.localFile.preview.raw': 'Raw',
   'workingPanel.localFile.preview.reload': 'Reload preview',
+  'workingPanel.localFile.preview.remoteVideoUnavailable':
+    'Video preview is unavailable on this device',
   'workingPanel.localFile.preview.render': 'Preview',
   'workingPanel.localFile.preview.source': 'Source',
   'workingPanel.localFile.truncated': 'File preview truncated to {{limit}} characters',

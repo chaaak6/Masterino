@@ -882,10 +882,21 @@ export class FlatListBuilder {
             if (toolMsg.pluginError) result.error = toolMsg.pluginError;
             if (toolMsg.pluginState) result.state = toolMsg.pluginState;
 
+            const lifecycle = toolMsg.metadata?.toolLifecycle;
+            const interventionStatus = toolMsg.pluginIntervention?.status;
+            const resultPending =
+              interventionStatus !== 'rejected' &&
+              interventionStatus !== 'aborted' &&
+              (toolMsg.toolResultAcknowledged === false ||
+                (!toolMsg.toolResultAcknowledged &&
+                  !result.error &&
+                  !!lifecycle?.intentFingerprint &&
+                  !lifecycle.resultFingerprint));
             const toolWithResult: ChatToolPayloadWithResult = {
               ...tool,
               intervention: toolMsg.pluginIntervention,
               result,
+              ...(resultPending && { resultPending }),
               result_msg_id: toolMsg.id,
             };
 
@@ -944,7 +955,20 @@ export class FlatListBuilder {
         id: assistant.id,
       } as AssistantContentBlock;
 
-      if (assistant.error) childBlock.error = assistant.error;
+      const errorCode = assistant.error?.body?.code;
+      // A saved result clears the writeback error even when a stop or a new turn
+      // prevents the model from continuing this assistant chain.
+      const recoveredSyncError =
+        (errorCode === 'RESULT_SYNC_FAILED' || errorCode === 'RESULT_SYNC_RETRY_EXHAUSTED') &&
+        toolsWithResults.length > 0 &&
+        toolsWithResults.every((tool) => {
+          const message = toolMap.get(tool.id);
+          return !!(
+            !tool.resultPending &&
+            (message?.metadata?.toolLifecycle?.resultFingerprint || message?.toolResultAcknowledged)
+          );
+        });
+      if (assistant.error && !recoveredSyncError) childBlock.error = assistant.error;
       if (assistant.fileList && assistant.fileList.length > 0)
         childBlock.fileList = assistant.fileList;
       if (assistant.imageList && assistant.imageList.length > 0)

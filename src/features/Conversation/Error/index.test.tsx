@@ -4,13 +4,14 @@ import type * as modelRuntimeModule from '@lobechat/model-runtime';
 import { AgentRuntimeErrorType } from '@lobechat/model-runtime';
 import type * as lobechatTypesModule from '@lobechat/types';
 import type * as lobehubUiModule from '@lobehub/ui';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import ErrorMessageExtra from './index';
 
 const navigateMock = vi.fn();
+const retrySavedTurn = vi.fn().mockResolvedValue(undefined);
 
 const serverConfigMock = vi.hoisted(() => ({ enableBusinessFeatures: false }));
 
@@ -84,10 +85,17 @@ vi.mock('@/business/client/hooks/useRenderBusinessChatErrorMessageExtra', () => 
 }));
 
 vi.mock('@/features/Conversation/ChatItem/components/ErrorContent', () => ({
-  default: ({ error }: { error?: { extra?: ReactNode; message?: string } }) => (
+  default: ({
+    error,
+    onRegenerate,
+  }: {
+    error?: { extra?: ReactNode; message?: string };
+    onRegenerate?: () => void;
+  }) => (
     <div>
       <div>{error?.message}</div>
       {error?.extra}
+      {onRegenerate && <button onClick={onRegenerate}>regenerate</button>}
     </div>
   ),
 }));
@@ -117,6 +125,7 @@ vi.mock('@/features/Conversation/store', () => ({
   useConversationStoreApi: () => ({ getState: () => ({ displayMessages: [] }) }),
   useConversationStore: (selector: (state: unknown) => unknown) =>
     selector({
+      delAndRegenerateMessage: retrySavedTurn,
       deleteMessage: vi.fn(),
       regenerateAssistantMessage: vi.fn(),
     }),
@@ -143,6 +152,47 @@ const typedContextBudgetBody = (code: string) => ({
 describe('ErrorMessageExtra', () => {
   beforeEach(() => {
     serverConfigMock.enableBusinessFeatures = false;
+  });
+
+  it('retries the saved assistant turn when history was unavailable', () => {
+    const retryGroup = vi.fn();
+    render(
+      <ErrorMessageExtra
+        error={{ message: 'response.UnknownChatFetchError' }}
+        onRegenerate={retryGroup}
+        data={{
+          error: {
+            body: { code: 'AGENT_HISTORY_UNAVAILABLE' },
+            type: AgentRuntimeErrorType.AgentRuntimeError,
+          },
+          id: 'saved-assistant',
+        }}
+      />,
+    );
+
+    expect(screen.getByText('response.AgentHistoryUnavailable')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'regenerate' }));
+
+    expect(retrySavedTurn).toHaveBeenCalledOnce();
+    expect(retrySavedTurn).toHaveBeenCalledWith('saved-assistant');
+    expect(retryGroup).not.toHaveBeenCalled();
+  });
+
+  it('offers regeneration for a saved history failure on a standalone assistant message', () => {
+    render(
+      <ErrorMessageExtra
+        error={{ message: 'response.UnknownChatFetchError' }}
+        data={{
+          error: {
+            body: { code: 'AGENT_HISTORY_UNAVAILABLE' },
+            type: AgentRuntimeErrorType.AgentRuntimeError,
+          },
+          id: 'standalone-assistant',
+        }}
+      />,
+    );
+
+    expect(screen.getByRole('button', { name: 'regenerate' })).toBeInTheDocument();
   });
 
   describe('context budget routing', () => {

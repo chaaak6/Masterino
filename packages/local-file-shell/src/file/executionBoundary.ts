@@ -349,6 +349,7 @@ const authorizePath = async ({
     verdict: ScopeVerdict;
   }> = [];
   let rejectedScopedRoot = false;
+  let requiresAdditionalConsent = false;
   for (const root of roots) {
     const rootPath = toAbsolutePath(root.rootPath, context.cwd!, homeDir);
     let realRoot: string;
@@ -384,8 +385,13 @@ const authorizePath = async ({
     }
 
     const verdict = verdictForRoot(root, trace, now);
-    if (verdict) candidates.push({ realRoot, root, verdict });
-    else if (root.scope !== 'primary') rejectedScopedRoot = true;
+    if (!verdict) {
+      if (root.scope !== 'primary') rejectedScopedRoot = true;
+    } else if (root.modes.includes(mode)) {
+      candidates.push({ realRoot, root, verdict });
+    } else {
+      requiresAdditionalConsent = true;
+    }
   }
 
   if (credentialRead) {
@@ -414,7 +420,7 @@ const authorizePath = async ({
     if (mode === 'exec') {
       throw new ExecutionBoundaryError('SCOPE_DENIED', [deniedAudit(trace, mode, target)]);
     }
-    if (autoApprove) {
+    if (autoApprove && !requiresAdditionalConsent) {
       return {
         ...trace,
         mode,

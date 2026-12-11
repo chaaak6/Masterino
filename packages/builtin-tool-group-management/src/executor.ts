@@ -126,7 +126,14 @@ class GroupManagementExecutor extends BaseExecutor<typeof GroupManagementApiName
     params: ExecuteTaskParams,
     ctx: BuiltinToolContext,
   ): Promise<BuiltinToolResult> => {
-    const { agentId, instruction, timeout, skipCallSupervisor, runInClient } = params;
+    const { agentId, instruction, timeout, title, skipCallSupervisor, runInClient } = params;
+
+    if (agentId === ctx.agentId) {
+      return {
+        content: 'Select a group member other than the supervisor for this task.',
+        success: false,
+      };
+    }
 
     // Register afterCompletion callback to trigger async task execution after AgentRuntime completes
     // This follows the same pattern as speak/broadcast - trigger mode, not blocking
@@ -139,6 +146,7 @@ class GroupManagementExecutor extends BaseExecutor<typeof GroupManagementApiName
           skipCallSupervisor,
           supervisorAgentId: ctx.agentId!,
           timeout,
+          title,
           toolMessageId: ctx.messageId,
         }),
       );
@@ -146,11 +154,10 @@ class GroupManagementExecutor extends BaseExecutor<typeof GroupManagementApiName
 
     // Returns stop: true to indicate the supervisor should stop and let the task execute
     return {
-      content: `Triggered async task for agent "${agentId}"${runInClient ? ' (client-side)' : ''}.`,
+      content: `Triggered async task for agent "${agentId}".`,
       state: {
         agentId,
         instruction,
-        runInClient,
         skipCallSupervisor,
         timeout,
         type: 'executeAgentTask',
@@ -164,6 +171,13 @@ class GroupManagementExecutor extends BaseExecutor<typeof GroupManagementApiName
     params: ExecuteTasksParams,
     ctx: BuiltinToolContext,
   ): Promise<BuiltinToolResult> => {
+    if (params.tasks.some(({ agentId }) => agentId === ctx.agentId)) {
+      return {
+        content: 'Select a group member other than the supervisor for this task.',
+        success: false,
+      };
+    }
+
     // Register afterCompletion callback to trigger parallel task execution after AgentRuntime completes
     // This follows the same pattern as executeAgentTask - trigger mode, not blocking
     if (ctx.groupOrchestration && ctx.agentId && ctx.registerAfterCompletion) {
@@ -260,7 +274,7 @@ class GroupManagementExecutor extends BaseExecutor<typeof GroupManagementApiName
     const optionLabels = params.options.map((o) => o.label).join(', ');
     return {
       content: `Voting not yet implemented for question: "${params.question}" with options: ${optionLabels}`,
-      success: true,
+      success: false,
     };
   };
 }

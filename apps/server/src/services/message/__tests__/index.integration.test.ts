@@ -412,6 +412,18 @@ describe('MessageService Integration Tests', () => {
     expect(history).toHaveLength(1002);
     expect(history.at(0)?.id).toBe('long-message-0');
     expect(history.at(-1)?.id).toBe('long-message-1001');
+
+    // Older clients still replace their conversation with the mutation's messages.
+    const legacy = await service.updateMessage(
+      'long-message-1001',
+      { content: 'confirmed tail' },
+      { topicId },
+    );
+    expect(legacy.messages).toHaveLength(1002);
+    expect(legacy.messages?.at(-1)).toMatchObject({
+      content: 'confirmed tail',
+      id: 'long-message-1001',
+    });
   });
 
   describe('createMessage', () => {

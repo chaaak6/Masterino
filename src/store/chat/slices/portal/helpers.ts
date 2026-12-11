@@ -3,6 +3,9 @@ import type { OpenLocalFileParams } from './initialState';
 const LOCAL_FILE_TAB_LOCAL_DEVICE = 'local';
 const LOCAL_FILE_GLOBAL_SCOPE = '__global__';
 
+export const isMarkdownPreviewPath = (filePath: string): boolean =>
+  /\.(?:md|mdx|markdown)$/i.test(filePath);
+
 export const createLocalFileScopeKey = (workingDirectory?: string): string =>
   workingDirectory || LOCAL_FILE_GLOBAL_SCOPE;
 

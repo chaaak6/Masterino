@@ -19,6 +19,7 @@ import type {
 } from '@lobechat/agent-runtime';
 import { UsageCounter } from '@lobechat/agent-runtime';
 import { LocalSystemIdentifier } from '@lobechat/builtin-tool-local-system';
+import { isDesktop } from '@lobechat/const';
 import {
   countContextTokens,
   type OperationSkillSet,
@@ -49,6 +50,10 @@ import { aiAgentService } from '@/services/aiAgent';
 import { chatService, collectClientProviderMediaTokenEstimates } from '@/services/chat';
 import { type ResolvedAgentConfig } from '@/services/chat/mecha';
 import type { ClientBudgetedChatPayload } from '@/services/chat/types';
+import {
+  forgetLocalToolRecovery,
+  readLocalToolRecoveryTickets,
+} from '@/services/electron/localToolRecovery';
 import { messageService } from '@/services/message';
 import { type ChatStore } from '@/store/chat/store';
 import { getCompressionCandidateMessageIds } from '@/store/chat/utils/compression';
@@ -58,6 +63,7 @@ import { sleep } from '@/utils/sleep';
 import { runClientContextCompressionTransaction } from './clientContextCompression';
 import { StreamingHandler } from './StreamingHandler';
 import { createChatStoreToolCallLifecycle } from './toolCallLifecycle';
+import { logToolHandoff } from './toolCallLifecycle/logHandoff';
 import { type StreamChunk } from './types/streaming';
 
 const log = debug('lobe-store:agent-executors');
@@ -320,6 +326,41 @@ export const createAgentExecutors = (context: {
           throw new Error('Failed to create assistant message');
         }
         assistantMessageId = assistantMessageItem.id;
+
+        if (isDesktop) {
+          // Once the next assistant message exists durably, reloading must not
+          // start the same continuation. Keep tickets up to that point.
+          const messages = context.get().dbMessagesMap[context.messageKey] ?? [];
+          const parent = messages.find(
+            (message) => message.id === llmPayload.parentMessageId && message.role === 'tool',
+          );
+          if (parent) {
+            const tickets = readLocalToolRecoveryTickets();
+            if (parent.plugin?.identifier === LocalSystemIdentifier) {
+              logToolHandoff('renderer_continuation_prepared', {
+                assistantMessageId,
+                executionAttemptId:
+                  parent.metadata?.toolLifecycle?.executionAttemptId ??
+                  tickets.find((ticket) => ticket.messageId === parent.id)?.recoveryId,
+                messageId: parent.id,
+                operationId: context.operationId,
+                toolCallId: parent.tool_call_id,
+                topicId: opContext.topicId,
+              });
+            }
+            for (const ticket of tickets) {
+              const toolMessage = messages.find((message) => message.id === ticket.messageId);
+              if (
+                toolMessage?.role === 'tool' &&
+                toolMessage.parentId === parent.parentId &&
+                (toolMessage.toolResultAcknowledged ||
+                  toolMessage.metadata?.toolLifecycle?.resultFingerprint)
+              ) {
+                forgetLocalToolRecovery(toolMessage.id, ticket.recoveryId);
+              }
+            }
+          }
+        }
 
         // Associate the assistant message with the operation for UI loading states
         context.get().associateMessageWithOperation(assistantMessageId, context.operationId);
@@ -677,6 +718,7 @@ export const createAgentExecutors = (context: {
       const streamPromise = chatService.createAssistantMessageStream({
         abortController,
         recovery: {
+          retryPartialText: isDesktop && llmPayload.provider === 'newapi',
           onAttemptReset: () => handler.discardAttempt(),
           onRecovered: () =>
             context

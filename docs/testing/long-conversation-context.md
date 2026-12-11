@@ -55,3 +55,27 @@
 | 错误来源               | 本地重复、缺少工具结果与上游长度拒绝分开记录。上游拒绝恢复最多一次。         |
 
 逐项记录通过、失败或阻塞。每个失败附复现步骤、Electron 请求证据、服务端关联日志及修复后复验结果。
+
+## PR #169 desktop acceptance on the test service
+
+Use the existing test Electron profile with the existing Masterino app deployment in `masterino-test`.
+Start a fresh main topic and create a fictional label in the topic's temporary workspace. Add editable
+Word-compatible text and a transparent PNG. Follow up by reporting that some text cannot be edited
+and the PNG export does nothing. Ask the agent to inspect its files, edit the source, run the command,
+read its output, and continue from the previous result. Use per-field checks and repeat the cycle using
+new test cases and actual tools. Submit each prompt through the app and wait for the turn to settle.
+Count persisted conversation rows by topic throughout the run. Do not seed or import rows for this run.
+
+| Case | Desktop action                                                                                                                        | Evidence                                                                                                                                                                  |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A01  | Continue the task around rows 990, 1,000 and 1,020.                                                                                   | A successful local tool receipt beyond row 1,000 is included in the next model request with the same tool-call ID, and a final reply is rendered.                         |
+| A02  | Switch topics during a tool call, reopen the long topic and continue. Scroll back and reopen again.                                   | The newest page loads first, older pages preserve ordering and scroll position, and the reopened task uses its persisted files and results.                               |
+| A03  | After saving a new turn, interrupt its first history read, then allow the same read to recover. Repeat with the history unavailable.  | Temporary failure reuses the original user and assistant IDs. Persistent failure shows an error on the original turn. No duplicate user message or model call is created. |
+| A04  | Edit the most recent prompt from A to B and send. Delay the save response. Then edit an older prompt using Save.                      | No model request precedes the confirmed edit, and the next request contains B. Editing the older prompt creates no new response.                                          |
+| A05  | Run a tool with manual approval. Send a new prompt instead of approving it. Open the topic again. In a separate turn, approve a read. | The skipped tool's status and bypass reason are persisted and included in model history. Approval still runs the intended read once.                                      |
+| A06  | Open a standard short topic during old-server compatibility testing. Regenerate and run manual compression.                           | The fallback uses the correct branch when legacy history is complete. A capped or incomplete legacy response produces an error without calling a model on stale history.  |
+| A07  | Send a short text-only chat, switch between reply branches and reload.                                                                | Text chat, branch choice and message ordering behave as before.                                                                                                           |
+
+Record the test topic ID, renderer build or commit, test Pod image digest, counts around the boundary,
+and sanitized request IDs from Electron DevTools. Cross-check tool acknowledgements and model start/end
+in the test Pod logs. Keep test inputs and artifacts separate from production conversations.

@@ -191,6 +191,7 @@ const ChatList = memo<ChatListProps>(
             <MessageItem
               defaultWorkflowExpandLevel={defaultWorkflowExpandLevel}
               footerRender={receiptRender}
+              hasOlderMessages={history.hasOlder}
               id={id}
               index={index}
               isLatestItem={isLatestItem}
@@ -216,6 +217,7 @@ const ChatList = memo<ChatListProps>(
         compressionMarkers,
         displayMessageIds.length,
         defaultWorkflowExpandLevel,
+        history.hasOlder,
         receiptsByAnchor,
         t,
       ],

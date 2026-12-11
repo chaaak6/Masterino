@@ -344,7 +344,7 @@ export const useEffectiveWorkspace = (
       context,
       cwd: context.cwd,
       draftKey,
-      draftRuntimeEditable: isDraft && draft?.runtimeEditable === true,
+      draftRuntimeEditable: isDraft && (Boolean(activeGroupId) || draft?.runtimeEditable === true),
       isDraft,
       loadError,
       loading,
@@ -359,6 +359,7 @@ export const useEffectiveWorkspace = (
       workspace: context.workspace,
     };
   }, [
+    activeGroupId,
     agencyConfig,
     chatConfig,
     currentDeviceId,
