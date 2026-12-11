@@ -220,10 +220,13 @@ export default class Browser {
     if (isMac && this.identifier === 'app') {
       browserWindow.webContents.on('did-finish-load', () => {
         if (!browserWindow.isDestroyed() && browserWindow.isVisible()) {
-          // A reload replaces the document in the same translucent macOS window.
-          // Request a fresh frame even if Chromium retained the old surface.
-          browserWindow.webContents.invalidate();
-          logger.debug('[app] Requested compositor frame after renderer load.');
+          const { webContents } = browserWindow;
+          webContents.invalidate();
+          // A surface copy nudges the macOS compositor when invalidation alone
+          // leaves the translucent window blank after reloading the renderer.
+          void webContents.capturePage({ height: 1, width: 1, x: 0, y: 0 }).catch((error) => {
+            logger.debug('[app] Could not refresh compositor frame after renderer load:', error);
+          });
         }
       });
     }

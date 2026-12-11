@@ -41,6 +41,7 @@ const {
     show: vi.fn(),
     unmaximize: vi.fn(),
     webContents: {
+      capturePage: vi.fn().mockResolvedValue(undefined),
       invalidate: vi.fn(),
       openDevTools: vi.fn(),
       send: vi.fn(),
@@ -807,10 +808,17 @@ describe('Browser', () => {
     expect(didFinishLoad).toBeTypeOf('function');
     didFinishLoad();
     expect(mockBrowserWindow.webContents.invalidate).toHaveBeenCalledTimes(1);
+    expect(mockBrowserWindow.webContents.capturePage).toHaveBeenCalledExactlyOnceWith({
+      height: 1,
+      width: 1,
+      x: 0,
+      y: 0,
+    });
 
     mockBrowserWindow.isVisible.mockReturnValue(false);
     didFinishLoad();
     expect(mockBrowserWindow.webContents.invalidate).toHaveBeenCalledTimes(1);
+    expect(mockBrowserWindow.webContents.capturePage).toHaveBeenCalledTimes(1);
   });
 
   describe('top-level navigation handling', () => {
