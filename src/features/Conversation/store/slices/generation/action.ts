@@ -320,7 +320,10 @@ export interface GenerationAction {
   /**
    * Regenerate a user message
    */
-  regenerateUserMessage: (messageId: string) => Promise<{ branchIndex: number } | void>;
+  regenerateUserMessage: (
+    messageId: string,
+    confirmedEdit?: Pick<UIChatMessage, 'content' | 'editorData'>,
+  ) => Promise<{ branchIndex: number } | void>;
 
   /**
    * Re-invoke a tool message
@@ -574,18 +577,42 @@ export const generationSlice: StateCreator<
     await get().regenerateUserMessage(userId);
   },
 
-  regenerateUserMessage: async (messageId: string) => {
-    const { context, displayMessages, hooks } = get();
+  regenerateUserMessage: async (messageId: string, confirmedEdit) => {
+    const { context, hooks } = get();
+    let { displayMessages } = get();
+    let refreshedMessages: UIChatMessage[] | undefined;
     const chatStore = useChatStore.getState();
 
     // Check if already regenerating via operation system
     const isRegenerating = operationSelectors.isMessageProcessing(messageId)(chatStore);
     if (isRegenerating) return;
 
-    // Find the message in current conversation messages
+    if (confirmedEdit && !displayMessages.some(({ id }) => id === messageId)) {
+      // A committed edit can outlive a renderer page. Read the current scope
+      // again and respect whichever branch the authoritative view selects.
+      const next = await messageService.getMessages(context).catch(() => undefined);
+      displayMessages = get().displayMessages;
+      if (next && !displayMessages.some(({ id }) => id === messageId)) {
+        refreshedMessages = next;
+        displayMessages = parse(next).flatList;
+      }
+    }
+
     const currentIndex = displayMessages.findIndex((c) => c.id === messageId);
-    const item = displayMessages[currentIndex];
-    if (!item || !validateMessageImages(item)) return;
+    const selected = displayMessages[currentIndex];
+    if (!selected) {
+      if (confirmedEdit) antdMessage.error(t('inputQueue.loadBranchError', { ns: 'chat' }));
+      return;
+    }
+    if (!validateMessageImages(selected)) return;
+    const item = confirmedEdit
+      ? {
+          ...selected,
+          content: confirmedEdit.content,
+          editorData:
+            confirmedEdit.editorData === undefined ? selected.editorData : confirmedEdit.editorData,
+        }
+      : selected;
 
     if (!(await checkRegenerationWorkspace(context, chatStore))) return;
 
@@ -596,8 +623,8 @@ export const generationSlice: StateCreator<
 
     const usesPagedHistory =
       !!context.topicId && !context.groupId && !context.threadId && context.scope === 'main';
-    const contextMessages = displayMessages.slice(0, currentIndex + 1);
-    if (contextMessages.length <= 0) return;
+    // Get context messages up to and including the target message
+    const contextMessages = [...displayMessages.slice(0, currentIndex), item];
 
     // ===== Hook: onBeforeRegenerate =====
     if (hooks.onBeforeRegenerate) {
@@ -649,7 +676,7 @@ export const generationSlice: StateCreator<
 
       // Calculate next branch index by counting children of this user message
       // We need to count how many assistant messages have this user message as parent
-      const { dbMessages } = get();
+      const dbMessages = refreshedMessages ?? get().dbMessages;
       const branches = dbMessages.filter((m) => m.parentId === messageId && m.role !== 'tool');
       // New branch index = current children count (since index is 0-based)
       const nextBranchIndex = branches.length;

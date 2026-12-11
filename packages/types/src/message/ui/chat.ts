@@ -187,6 +187,8 @@ export interface UIChatMessage {
    */
   children?: AssistantContentBlock[];
   chunksList?: ChatFileChunk[];
+  /** Physical message IDs archived by the group, including rows hidden by display grouping. */
+  compressedMessageIds?: string[];
   /**
    * All messages within a compression group (role: 'compressedGroup')
    * Used for rendering expanded view with conversation-flow parsing

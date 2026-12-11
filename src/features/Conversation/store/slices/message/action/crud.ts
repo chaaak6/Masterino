@@ -19,6 +19,13 @@ import isEqual from 'fast-deep-equal';
 import { type StateCreator } from 'zustand';
 
 import { messageService } from '@/services/message';
+import {
+  invalidateMessageWrites,
+  recordConfirmedBranchChange,
+  saveMessageContent,
+  withMessageDeletion,
+} from '@/store/chat/slices/message/utils/pendingMessageWrites';
+import { messageMapKey } from '@/store/chat/utils/messageMapKey';
 
 import { type Store as ConversationStore } from '../../../action';
 import { dataSelectors } from '../../data/selectors';
@@ -93,7 +100,7 @@ export interface MessageCRUDAction {
 
   // ===== Update Content ===== //
   /**
-   * Update message content with optimistic update
+   * Save content and report whether the server accepted the write.
    */
   updateMessageContent: (
     id: string,
@@ -108,7 +115,7 @@ export interface MessageCRUDAction {
       search?: GroundingSearch;
       tools?: ChatToolPayload[];
     },
-  ) => Promise<void>;
+  ) => Promise<boolean>;
 
   /**
    * Update message error with optimistic update
@@ -194,6 +201,7 @@ export const messageCRUDSlice: StateCreator<
 
     // Clear from database
     await messageService.removeMessagesByAssistant(context.agentId, context.topicId ?? undefined);
+    invalidateMessageWrites(messageMapKey(context));
 
     // Clear local state
     replaceMessages([]);
@@ -279,11 +287,10 @@ export const messageCRUDSlice: StateCreator<
     const message = dataSelectors.getDbMessageById(id)(get());
     if (!message) return;
 
-    // Optimistic update
-    internal_dispatchMessage({ id, type: 'deleteMessage' });
-
-    // Persist to database
-    const result = await messageService.removeMessage(id, context);
+    const result = await withMessageDeletion(messageMapKey(context), [id], () => {
+      internal_dispatchMessage({ id, type: 'deleteMessage' });
+      return messageService.removeMessage(id, context);
+    });
 
     if (result?.success && result.messages) {
       replaceMessages(result.messages);
@@ -314,16 +321,13 @@ export const messageCRUDSlice: StateCreator<
       ids = ids.concat(toolResultIds);
     }
 
-    // Optimistic update
-    internal_dispatchMessage({ ids, type: 'deleteMessages' });
-
-    // Persist to database
-    // Use removeMessage for single message to properly handle parentId chain
-    // Use removeMessages for batch deletion (e.g., assistantGroup with children)
-    const result =
-      ids.length === 1
-        ? await messageService.removeMessage(ids[0], context)
-        : await messageService.removeMessages(ids, context);
+    const result = await withMessageDeletion(messageMapKey(context), ids, () => {
+      internal_dispatchMessage({ ids, type: 'deleteMessages' });
+      // Single-message deletion also repairs the parent chain.
+      return ids.length === 1
+        ? messageService.removeMessage(ids[0], context)
+        : messageService.removeMessages(ids, context);
+    });
 
     if (result?.success && result.messages) {
       replaceMessages(result.messages);
@@ -333,11 +337,10 @@ export const messageCRUDSlice: StateCreator<
   deleteMessages: async (ids) => {
     const { internal_dispatchMessage, replaceMessages, context } = get();
 
-    // Optimistic update
-    internal_dispatchMessage({ ids, type: 'deleteMessages' });
-
-    // Persist to database
-    const result = await messageService.removeMessages(ids, context);
+    const result = await withMessageDeletion(messageMapKey(context), ids, () => {
+      internal_dispatchMessage({ ids, type: 'deleteMessages' });
+      return messageService.removeMessages(ids, context);
+    });
 
     if (result?.success && result.messages) {
       replaceMessages(result.messages);
@@ -350,20 +353,20 @@ export const messageCRUDSlice: StateCreator<
     const message = dataSelectors.getDbMessageById(id)(get());
     if (!message || message.role !== 'tool') return;
 
-    // 1. Remove tool message
-    internal_dispatchMessage({ id, type: 'deleteMessage' });
+    const result = await withMessageDeletion(messageMapKey(context), [id], () => {
+      // 1. Remove tool message
+      internal_dispatchMessage({ id, type: 'deleteMessage' });
 
-    // 2. Remove tool from parent assistant message
-    if (message.parentId && message.tool_call_id) {
-      internal_dispatchMessage({
-        id: message.parentId,
-        tool_call_id: message.tool_call_id,
-        type: 'deleteMessageTool',
-      });
-    }
-
-    // Persist to database
-    const result = await messageService.removeMessage(id, context);
+      // 2. Remove tool from parent assistant message
+      if (message.parentId && message.tool_call_id) {
+        internal_dispatchMessage({
+          id: message.parentId,
+          tool_call_id: message.tool_call_id,
+          type: 'deleteMessageTool',
+        });
+      }
+      return messageService.removeMessage(id, context);
+    });
 
     if (result?.success && result.messages) {
       replaceMessages(result.messages);
@@ -397,50 +400,24 @@ export const messageCRUDSlice: StateCreator<
 
   // ===== Update Content ===== //
   updateMessageContent: async (id, content, extra) => {
-    const { internal_dispatchMessage, context } = get();
-    const value = {
-      content,
-      editorData: extra?.editorData,
-      imageList: extra?.imageList,
-      metadata: extra?.metadata,
-      model: extra?.model,
-      provider: extra?.provider,
-      reasoning: extra?.reasoning,
-      search: extra?.search,
-      tools: extra?.tools,
-    };
-    const previous = dataSelectors.getDbMessageById(id)(get());
-    internal_dispatchMessage({ id, type: 'updateMessage', value });
-    const expected = dataSelectors.getDbMessageById(id)(get());
-    const acknowledge = (message: typeof previous) => {
-      if (message) {
-        get().internal_dispatchMessage({ expected, type: 'acknowledgeMessage', value: message });
-      }
-    };
-
-    let result: Awaited<ReturnType<typeof messageService.updateMessage>>;
-    try {
-      result = await messageService.updateMessage(id, value, context, {
-        returnUpdatedMessage: true,
-      });
-    } catch (error) {
-      // A lost response can hide a successful write. Reconcile just this row,
-      // including when the edited message belongs to an older loaded page.
-      const saved = await messageService.getMessageById(id).catch(() => null);
-      acknowledge(saved ?? previous);
-      if (
-        saved?.content === content &&
-        (value.editorData === undefined || isEqual(saved.editorData, value.editorData))
-      ) {
-        return;
-      }
-      throw error;
-    }
-    if (!result?.success) {
-      acknowledge(previous);
-      throw new Error('Message update was not committed');
-    }
-    acknowledge(result.message);
+    const { context, replaceMessages } = get();
+    return saveMessageContent({
+      context,
+      id,
+      patch: {
+        content,
+        editorData: extra?.editorData,
+        imageList: extra?.imageList,
+        metadata: extra?.metadata,
+        model: extra?.model,
+        provider: extra?.provider,
+        reasoning: extra?.reasoning,
+        search: extra?.search,
+        tools: extra?.tools,
+      },
+      readLocal: () => get().dbMessages,
+      replaceMessages,
+    });
   },
 
   updateMessageError: async (id, error) => {
@@ -462,13 +439,17 @@ export const messageCRUDSlice: StateCreator<
   updateMessageMetadata: async (id, metadata) => {
     const { internal_dispatchMessage, replaceMessages, context } = get();
 
-    // Optimistic update
-    internal_dispatchMessage({ id, type: 'updateMessageMetadata', value: metadata });
+    const changesBranch = metadata.activeBranchIndex !== undefined;
+    if (!changesBranch) {
+      internal_dispatchMessage({ id, type: 'updateMessageMetadata', value: metadata });
+    }
 
-    // Persist to database
     const result = await messageService.updateMessageMetadata(id, metadata, context);
-
     if (result?.success && result.messages) {
+      const row = get().dbMessages.find((message) => message.id === id);
+      if (changesBranch && (row?.metadata?.activeBranchIndex ?? 0) !== metadata.activeBranchIndex) {
+        recordConfirmedBranchChange(messageMapKey(context), id);
+      }
       replaceMessages(result.messages);
     }
   },

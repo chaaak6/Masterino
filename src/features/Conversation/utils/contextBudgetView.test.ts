@@ -232,6 +232,93 @@ describe('buildContextBudgetErrorViewModel', () => {
       expect(vm.allowsAutoRetry).toBe(false);
     });
 
+    it('does not blame the latest message when tool definitions and system instructions fill the window', () => {
+      const payload: ContextBudgetFailurePayload = {
+        decision: {
+          actions: ['truncate_tool_results', 'detach_attachments', 'switch_model', 'fork_topic'],
+          code: 'TAIL_TOO_LARGE',
+          kind: 'fail',
+          offending: [
+            { estimatedTokens: 20_469, source: 'system' },
+            { estimatedTokens: 18_200, source: 'tools' },
+            { estimatedTokens: 17_800, source: 'tools' },
+            { estimatedTokens: 11_900, source: 'tools' },
+            { estimatedTokens: 1507, source: 'text' },
+          ],
+        },
+        trace: { effectiveWindowTokens: 49_152, estimatedPromptTokens: 96_194 },
+      };
+
+      const view = buildContextBudgetErrorViewModel(payload);
+      expect(view.titleKey).toBe('contextBudget.title.CONFIGURATION_TOO_LARGE');
+      expect(view.descKey).toBe('contextBudget.desc.CONFIGURATION_TOO_LARGE');
+      expect(view.largestSource).toMatchObject({ estimatedTokens: 47_900, source: 'tools' });
+      expect(view.actions.map(({ id }) => id)).toEqual(['switch_model']);
+      expect(view.hintKeys).toEqual(['contextBudget.hint.switchModel']);
+    });
+
+    it('uses the prompt budget after reserving output tokens', () => {
+      const payload = failure('TAIL_TOO_LARGE');
+      payload.decision.offending = [{ estimatedTokens: 48_500, source: 'tools' }];
+      payload.trace = { effectiveWindowTokens: 49_152, windowPromptTokens: 48_128 };
+
+      const parsed = getContextBudgetFailureFromErrorBody({ contextBudget: payload });
+      expect(buildContextBudgetErrorViewModel(parsed!).titleKey).toBe(
+        'contextBudget.title.CONFIGURATION_TOO_LARGE',
+      );
+    });
+
+    it('does not treat a soft compression threshold as the capacity for assistant configuration', () => {
+      const payload = failure('TAIL_TOO_LARGE');
+      payload.decision.offending = [
+        { estimatedTokens: 30_000, source: 'tools' },
+        { estimatedTokens: 20_000, source: 'text' },
+      ];
+      payload.trace = {
+        ...payload.trace,
+        effectiveWindowTokens: 49_152,
+        windowPromptTokens: 48_128,
+      };
+      const parsed = getContextBudgetFailureFromErrorBody({
+        contextBudget: { ...payload, trace: { ...payload.trace, budgetTokens: 24_064 } },
+      });
+      expect(buildContextBudgetErrorViewModel(parsed!).titleKey).toBe(
+        'contextBudget.title.TAIL_TOO_LARGE',
+      );
+    });
+
+    it.each([false, true])(
+      'retains a supported recovery without a model picker (legacy payload: %s)',
+      (legacy) => {
+        const payload = failure('TAIL_TOO_LARGE');
+        payload.decision.actions = legacy ? ['fork_topic'] : ['switch_model', 'fork_topic'];
+        payload.decision.offending = [{ estimatedTokens: 50_000, source: 'system' }];
+        payload.trace = { effectiveWindowTokens: 49_152 };
+
+        const view = buildContextBudgetErrorViewModel(payload, {
+          availableActions: ['fork_topic'],
+        });
+        expect(view.titleKey).toBe('contextBudget.title.CONFIGURATION_TOO_LARGE');
+        expect(view.actions.map(({ id, primary }) => [id, primary])).toEqual([
+          ['fork_topic', true],
+        ]);
+        expect(view.hintKeys).not.toContain('contextBudget.hint.switchModel');
+      },
+    );
+
+    it('offers the clean topic handler when a legacy configuration error lists no usable actions', () => {
+      const payload = failure('TAIL_TOO_LARGE');
+      payload.decision.actions = ['truncate_tool_results', 'detach_attachments'];
+      payload.decision.offending = [{ estimatedTokens: 50_000, source: 'system' }];
+      payload.trace = { effectiveWindowTokens: 49_152 };
+
+      const view = buildContextBudgetErrorViewModel(payload, { availableActions: ['fork_topic'] });
+
+      expect(view.titleKey).toBe('contextBudget.title.CONFIGURATION_TOO_LARGE');
+      expect(view.actions.map(({ id, primary }) => [id, primary])).toEqual([['fork_topic', true]]);
+      expect(view.hintKeys).toEqual(['contextBudget.hint.forkTopic']);
+    });
+
     it('TAIL_TOO_LARGE: a dominant tool result unlocks truncation as the leading action', () => {
       const payload: ContextBudgetFailurePayload = {
         decision: {
@@ -291,9 +378,7 @@ describe('buildContextBudgetErrorViewModel', () => {
       expect(vm.actions[0].disabledReasonKey).toBe(
         'contextBudget.action.retryCompressionUnavailable',
       );
-      expect(
-        vm.actions.some((a) => a.id === 'retry_compression' && !a.disabled),
-      ).toBe(false);
+      expect(vm.actions.some((a) => a.id === 'retry_compression' && !a.disabled)).toBe(false);
       expect(vm.hintKeys).toEqual([
         'contextBudget.hint.truncateToolResults',
         'contextBudget.hint.detachAttachments',
@@ -336,7 +421,10 @@ describe('buildContextBudgetErrorViewModel', () => {
       expect(vm.allowsAutoRetry).toBe(false);
       expect(vm.originalMessagesPreserved).toBe(false);
       expect(vm.noteKey).toBe('contextBudget.note.autoRetryStopped');
-      expect(vm.hintKeys).toEqual(['contextBudget.hint.switchModel', 'contextBudget.hint.forkTopic']);
+      expect(vm.hintKeys).toEqual([
+        'contextBudget.hint.switchModel',
+        'contextBudget.hint.forkTopic',
+      ]);
     });
 
     it('only offers contract actions the decision actually listed', () => {
@@ -513,8 +601,8 @@ describe('resolveContextRecoveryPresentation', () => {
   it('renders the terminal card only after pending → failure', () => {
     const terminal = failure('TAIL_TOO_LARGE');
 
-    expect(
-      resolveContextRecoveryPresentation({ failure: terminal, isCompressing: false }),
-    ).toEqual({ failure: terminal, kind: 'error' });
+    expect(resolveContextRecoveryPresentation({ failure: terminal, isCompressing: false })).toEqual(
+      { failure: terminal, kind: 'error' },
+    );
   });
 });

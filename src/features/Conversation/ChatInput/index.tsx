@@ -21,6 +21,7 @@ import {
 import { useChatStore } from '@/store/chat';
 import { operationSelectors, topicSelectors } from '@/store/chat/selectors';
 import { selectCurrentTurnTodosFromMessages } from '@/store/chat/slices/message/selectors/dbMessage';
+import { type QueuedMessage } from '@/store/chat/slices/operation/types';
 import { messageMapKey } from '@/store/chat/utils/messageMapKey';
 import { DesktopDeviceIdentityUnavailableError } from '@/store/electron/deviceIdentity';
 import { fileChatSelectors, useFileStore } from '@/store/file';
@@ -194,6 +195,16 @@ const ChatInput = memo<ChatInputProps>(
     // ConversationStore state
     const context = useConversationStore((s) => s.context);
     const draftKey = useMemo(() => messageMapKey(context), [context]);
+    const queuedDraft = useRef<{
+      draftKey: string;
+      routing: Pick<QueuedMessage, 'forceRuntime' | 'metadata' | 'parentId'>;
+    }>(undefined);
+    const editQueuedMessage = useCallback(
+      ({ forceRuntime, metadata, parentId }: QueuedMessage) => {
+        queuedDraft.current = { draftKey, routing: { forceRuntime, metadata, parentId } };
+      },
+      [draftKey],
+    );
     const [agentId, inputMessage, sendMessage, stopGenerating] = useConversationStore((s) => [
       s.context.agentId,
       s.inputMessage,
@@ -201,6 +212,27 @@ const ChatInput = memo<ChatInputProps>(
       s.stopGenerating,
     ]);
     const updateInputMessage = useConversationStore((s) => s.updateInputMessage);
+    const handleMarkdownChange = useCallback(
+      (content: string) => {
+        if (queuedDraft.current?.draftKey === draftKey && !content.trim()) {
+          const files = useFileStore.getState();
+          if (
+            fileChatSelectors.chatUploadFileList(files, draftKey).length === 0 &&
+            fileChatSelectors.chatContextSelections(files, draftKey).length === 0
+          ) {
+            queuedDraft.current = undefined;
+          }
+        }
+        updateInputMessage(content);
+      },
+      [draftKey, updateInputMessage],
+    );
+    useEffect(
+      () => () => {
+        if (queuedDraft.current?.draftKey === draftKey) queuedDraft.current = undefined;
+      },
+      [draftKey],
+    );
     const setEditor = useConversationStore((s) => s.setEditor);
     const setChatInputOverlayHeight = useConversationStore((s) => s.setChatInputOverlayHeight);
 
@@ -259,6 +291,11 @@ const ChatInput = memo<ChatInputProps>(
 
     // Computed state
     const isInputEmpty = !inputMessage.trim() && fileList.length === 0 && contextList.length === 0;
+    useEffect(() => {
+      if (isInputEmpty && queuedDraft.current?.draftKey === draftKey) {
+        queuedDraft.current = undefined;
+      }
+    }, [draftKey, isInputEmpty]);
     const { placeholderVariant, showSendMenu, showStopButton } = getConversationChatInputUiState({
       disableFollowUpVariant,
       isInputEmpty,
@@ -301,6 +338,7 @@ const ChatInput = memo<ChatInputProps>(
         if (disableQueue && isInputLoading) return;
 
         // Get content before clearing
+        const previousQueuedDraft = queuedDraft.current;
         const message = getMarkdownContent();
         if (!message.trim() && currentFileList.length === 0 && currentContextList.length === 0)
           return;
@@ -333,6 +371,7 @@ const ChatInput = memo<ChatInputProps>(
         }
 
         const isDraftUnchanged = () =>
+          queuedDraft.current === previousQueuedDraft &&
           sameChatAttachmentDraft(fileStore, useFileStore.getState(), draftKey) &&
           getMarkdownContent() === message;
         if (!isDraftUnchanged()) {
@@ -341,6 +380,7 @@ const ChatInput = memo<ChatInputProps>(
         }
 
         await sendMessage({
+          ...(previousQueuedDraft?.draftKey === draftKey && previousQueuedDraft.routing),
           editorData: getEditorData(),
           files: currentFileList,
           message,
@@ -349,6 +389,7 @@ const ChatInput = memo<ChatInputProps>(
               antdMessage.warning(t('attachments.draftChanged'));
               return false;
             }
+            queuedDraft.current = undefined;
             clearContent();
             fileStore.clearChatUploadFileList({ preserveAttachments: true }, draftKey);
             fileStore.clearChatContextSelections(draftKey);
@@ -410,7 +451,7 @@ const ChatInput = memo<ChatInputProps>(
               zIndex: 10,
             }}
           >
-            {!disableQueue && hasQueuedMessages && <QueueTray />}
+            {!disableQueue && hasQueuedMessages && <QueueTray onEdit={editQueuedMessage} />}
             <TodoProgress topAttached={!disableQueue && hasQueuedMessages} />
             <OpStatusTray topAttached={(!disableQueue && hasQueuedMessages) || hasTodos} />
           </Flexbox>
@@ -460,7 +501,7 @@ const ChatInput = memo<ChatInputProps>(
             onEditorReady?.(instance);
           }
         }}
-        onMarkdownContentChange={updateInputMessage}
+        onMarkdownContentChange={handleMarkdownChange}
         onSend={handleSend}
       >
         {children ?? defaultContent}

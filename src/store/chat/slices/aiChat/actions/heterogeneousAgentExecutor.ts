@@ -1467,7 +1467,8 @@ export const executeHeterogeneousAgent = async (
     const terminalEvent = deferredTerminalEvent as AgentStreamEvent | null;
     if (!isAborted() && terminalEvent?.type !== 'error') {
       const contextKey = messageMapKey(context);
-      const remainingQueued = get().drainQueuedMessages?.(contextKey) ?? [];
+      const remainingQueued =
+        get().drainQueuedMessages?.(contextKey, { mergeCompatibleOnly: true }) ?? [];
       if (remainingQueued.length > 0) {
         // Force-complete this op + mark unread BEFORE the next sendMessage,
         // otherwise its queue check (covering all AI_RUNTIME_OPERATION_TYPES)
@@ -1497,6 +1498,7 @@ export const executeHeterogeneousAgent = async (
               ...(merged.forceRuntime ? { forceRuntime: merged.forceRuntime } : {}),
               message: merged.content,
               metadata: merged.metadata,
+              ...(merged.parentId ? { parentId: merged.parentId } : {}),
             })
             .catch((e: unknown) => {
               console.error(

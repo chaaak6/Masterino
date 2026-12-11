@@ -1,4 +1,5 @@
 import { Flexbox } from '@lobehub/ui';
+import { toast } from '@lobehub/ui/base-ui';
 import { createStaticStyles, cx } from 'antd-style';
 import { type ReactNode } from 'react';
 import { memo, Suspense, useCallback } from 'react';
@@ -144,12 +145,17 @@ const MessageContent = memo<MessageContentProps>(
                   !validateMessageImages(attachmentMessage)
                 )
                   return;
-                await updateMessageContent(id, value, {
-                  editorData: newEditorData as Record<string, any> | undefined,
-                });
+                const editorData = newEditorData as Record<string, any> | undefined;
+                const saved = await updateMessageContent(id, value, { editorData }).catch(
+                  () => false,
+                );
+                if (!saved) {
+                  toast.error(t('feedback.errors.submitFailed'));
+                  return;
+                }
                 onEditingChange(false);
                 if (canCreate && shouldSendOnConfirm) {
-                  await regenerateUserMessage(id);
+                  await regenerateUserMessage(id, { content: value, editorData });
                 }
               }}
             />

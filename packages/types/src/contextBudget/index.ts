@@ -93,6 +93,7 @@ export type ContextCompressionOutcome =
 /** Redacted observability record: it carries ids/counts, never message or attachment content. */
 export interface ContextBudgetTrace {
   attempt: CompressionAttempt;
+  budgetTokens?: number;
   decision: ContextBudgetDecision;
   effectiveWindowSource: string;
   effectiveWindowTokens: number;
@@ -101,6 +102,8 @@ export interface ContextBudgetTrace {
   operationId: string;
   payloadFingerprint: ContextPayloadFingerprint;
   providerId: string;
+  /** Full prompt capacity after reserving output, independent of the soft compression threshold. */
+  windowPromptTokens?: number;
 }
 
 const actionsForFailure = (code: ContextBudgetFailCode): ContextBudgetAction[] => {

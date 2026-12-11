@@ -346,6 +346,8 @@ export default {
   'input.warpWithKey': 'Press <key/> to insert a line break',
   'inputQueue.delete': 'Delete',
   'inputQueue.edit': 'Edit',
+  'inputQueue.loadBranchError':
+    'The message was saved, but its branch history could not be loaded. Refresh the conversation and retry the reply.',
   'inputQueue.sendNow': 'Send now (interrupts current run)',
   'intentUnderstanding.title': 'Understanding your intent...',
   'inviteMembers': 'Invite members',

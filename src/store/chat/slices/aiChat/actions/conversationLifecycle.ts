@@ -27,6 +27,7 @@ import type {
   SendMessageServerResponse,
   UIChatMessage,
 } from '@lobechat/types';
+import { ChatErrorType } from '@lobechat/types';
 import { nanoid } from '@lobechat/utils';
 import { TRPCClientError } from '@trpc/client';
 import { t } from 'i18next';
@@ -76,7 +77,9 @@ import { markdownToTxt } from '@/utils/markdownToTxt';
 
 import { dbMessageSelectors, displayMessageSelectors, topicSelectors } from '../../../selectors';
 import { messageMapKey } from '../../../utils/messageMapKey';
+import { selectConversationBranch } from '../../../utils/selectConversationBranch';
 import { topicMapKey } from '../../../utils/topicMapKey';
+import { recordMessageArchive } from '../../message/utils/pendingMessageWrites';
 import { AI_RUNTIME_OPERATION_TYPES, type QueuedFile } from '../../operation/types';
 import type { CommandSendOverrides, SingleAgentMentionDirectRoute } from './commandBus';
 import {
@@ -459,6 +462,7 @@ export class ConversationLifecycleActionImpl {
           ...(forceRuntime ? { forceRuntime } : {}),
           interruptMode: 'soft',
           metadata: userMessageMetadata,
+          ...(inputParentId && !forceNewTopicFromExisting ? { parentId: inputParentId } : {}),
           createdAt: Date.now(),
         },
         runningAgentOp.id,
@@ -642,7 +646,8 @@ export class ConversationLifecycleActionImpl {
     });
 
     // Use provided parentId or calculate from messages
-    let parentId: string | undefined = forceNewTopicFromExisting ? undefined : inputParentId;
+    const explicitParentId = forceNewTopicFromExisting ? undefined : inputParentId;
+    let parentId = explicitParentId;
     if (!parentId && lastMessage) {
       parentId = displayMessageSelectors.findLastMessageId(lastMessage.id)(this.#get());
     }
@@ -1200,6 +1205,15 @@ export class ConversationLifecycleActionImpl {
           : persistedMessages,
       };
 
+      if (explicitParentId) {
+        const cachedMessages = this.#get().dbMessagesMap[finalMessageKey] ?? [];
+        data.messages = mergePartialPersistedMessages(
+          cachedMessages.filter(({ id }) => !id.startsWith('tmp_')),
+          data.messages,
+          [tempId, tempAssistantId],
+        );
+      }
+
       this.#get().replaceMessages(data.messages, {
         context: finalContext,
         action: 'sendMessage/serverResponse',
@@ -1381,10 +1395,83 @@ export class ConversationLifecycleActionImpl {
             parentOperationId: operationId,
           });
         } else {
-          let displayMessages = displayMessageSelectors.getDisplayMessagesByKey(displayKey)(
-            this.#get(),
-          );
-          if (historyTopicId) {
+          let runMessages: UIChatMessage[];
+          if (explicitParentId) {
+            const { assistantMessageId, userMessageId } = data;
+            const getBranch = (messages: UIChatMessage[]) => {
+              const branch = selectConversationBranch(messages, assistantMessageId);
+              const user = branch.messages.find(({ id }) => id === userMessageId);
+              const assistant = branch.messages.at(-1);
+              return !branch.missingParentId &&
+                user?.parentId === explicitParentId &&
+                assistant?.id === assistantMessageId &&
+                assistant.parentId === userMessageId
+                ? branch.messages
+                : undefined;
+            };
+            let branch = getBranch(data.messages);
+            let fetched = false;
+            const pageSize = 1000;
+            try {
+              for (let current = 0; !branch; current++) {
+                const page = await messageService.getMessages(
+                  {
+                    agentId: execContext.agentId,
+                    current,
+                    groupId: execContext.groupId ?? undefined,
+                    pageSize,
+                    threadId: execContext.threadId,
+                    topicId: execContext.topicId,
+                  },
+                  { signal: abortController.signal },
+                );
+                fetched = true;
+                data.messages = attachSendTimeMetadataToUserMessage(
+                  mergePartialPersistedMessages(data.messages, page, []).sort(
+                    (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+                  ),
+                  data.userMessageId,
+                  userMessageMetadata,
+                );
+                branch = getBranch(data.messages);
+                if (page.length < pageSize) break;
+              }
+            } catch (error) {
+              if (isAbortError(error, abortController)) return;
+              console.error('[sendMessage] Failed to load inserted branch', error);
+            }
+            if (fetched) this.#get().replaceMessages(data.messages, { context: execContext });
+            if (!branch) {
+              const message = t('inputQueue.loadBranchError', { ns: 'chat' });
+              antdMessage.error(message);
+              await this.#get().optimisticUpdateMessageError(
+                data.assistantMessageId,
+                { message, type: ChatErrorType.UnknownChatFetchError },
+                { operationId },
+              );
+              return {
+                assistantMessageId: data.assistantMessageId,
+                userMessageId: data.userMessageId,
+              };
+            }
+            if (data.messages.some(({ id }) => id === explicitParentId)) {
+              const siblings = data.messages.filter(
+                (entry) => entry.parentId === explicitParentId && entry.role !== 'tool',
+              );
+              const branchIndex = siblings.findIndex(({ id }) => id === userMessageId);
+              if (siblings.length > 1 && branchIndex >= 0) {
+                await this.#get()
+                  .switchMessageBranch(explicitParentId, branchIndex, {
+                    operationId,
+                    preserveLoadedMessages: fetched,
+                  })
+                  .catch((error) =>
+                    console.error('[sendMessage] Failed to select inserted branch', error),
+                  );
+              }
+            }
+            runMessages = branch;
+          } else if (historyTopicId) {
             let history: UIChatMessage[];
             try {
               history = await readSavedTurnHistory({
@@ -1441,8 +1528,12 @@ export class ConversationLifecycleActionImpl {
                 .catch(console.error);
               return sentTurn;
             }
-            const assistant = displayMessages.find(({ id }) => id === data.assistantMessageId);
-            displayMessages = parse(assistant ? [...history, assistant] : history).flatList;
+            const assistant = displayed.find(({ id }) => id === data.assistantMessageId);
+            runMessages = parse(assistant ? [...history, assistant] : history).flatList;
+          } else {
+            runMessages = displayMessageSelectors.getDisplayMessagesByKey(
+              messageMapKey(execContext),
+            )(this.#get());
           }
 
           // When agents are @mentioned, inject a slim callAgent-only manifest
@@ -1478,10 +1569,11 @@ export class ConversationLifecycleActionImpl {
             executionContext: frozenExecutionContext,
             initialContext: mergedAgentRuntimeInitialContext,
             metadata: requestMetadata,
-            messages: displayMessages,
+            messages: runMessages,
             parentMessageId: data.assistantMessageId,
             parentMessageType: 'assistant',
             parentOperationId: operationId,
+            preserveRunBranch: Boolean(explicitParentId),
             inPortalThread: !!data.createdThreadId,
             skipCreateFirstMessage: true,
             skillContext: frozenSkillContext,
@@ -1805,6 +1897,7 @@ export class ConversationLifecycleActionImpl {
         topicId,
       });
 
+      if (!usesPagedHistory) recordMessageArchive(contextKey, messageIds);
       if (usesPagedHistory) {
         const currentRows = this.#get().dbMessagesMap[contextKey] ?? [];
         this.#get().replaceMessages(

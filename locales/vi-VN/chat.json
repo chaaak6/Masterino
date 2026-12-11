@@ -342,6 +342,7 @@
   "input.warpWithKey": "Nhấn <key/> để xuống dòng",
   "inputQueue.delete": "Xóa",
   "inputQueue.edit": "Chỉnh sửa",
+  "inputQueue.loadBranchError": "Tin nhắn đã được lưu nhưng không thể tải lịch sử của nhánh này. Hãy làm mới cuộc trò chuyện rồi thử tạo lại câu trả lời.",
   "inputQueue.sendNow": "Gửi ngay (ngắt quá trình hiện tại)",
   "intentUnderstanding.title": "Đang hiểu ý định của bạn...",
   "inviteMembers": "Mời thành viên",

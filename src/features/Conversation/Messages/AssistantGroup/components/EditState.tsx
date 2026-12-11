@@ -1,4 +1,4 @@
-import { message } from 'antd';
+import { toast } from '@lobehub/ui/base-ui';
 import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -19,6 +19,8 @@ const EditState = memo<EditStateProps>(({ id, content, editorData }) => {
     s.modifyMessageContent,
   ]);
 
+  const { t } = useTranslation('common');
+
   return (
     <EditorModal
       editorData={editorData}
@@ -29,13 +31,16 @@ const EditState = memo<EditStateProps>(({ id, content, editorData }) => {
       }}
       onConfirm={async (value, newEditorData) => {
         if (!id) return;
-        try {
-          await updateMessageContent(id, value, newEditorData as Record<string, any> | undefined);
-          toggleMessageEditing(id, false);
-        } catch (error) {
-          console.error('[EditState] message save failed', error);
-          message.error(t('unknownError.title'));
+        const saved = await updateMessageContent(
+          id,
+          value,
+          newEditorData as Record<string, any> | undefined,
+        ).catch(() => false);
+        if (!saved) {
+          toast.error(t('feedback.errors.submitFailed'));
+          return;
         }
+        toggleMessageEditing(id, false);
       }}
     />
   );

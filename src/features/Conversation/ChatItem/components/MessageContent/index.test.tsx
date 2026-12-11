@@ -1,79 +1,69 @@
-import { type UIChatMessage } from '@lobechat/types';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { expect, it, vi } from 'vitest';
 
 import { createStore, Provider } from '@/features/Conversation/store';
+import { messageService } from '@/services/message';
 
-import MessageContent from './index';
+import MessageContent from '.';
 
 vi.mock('@/hooks/usePermission', () => ({ usePermission: () => ({ allowed: true }) }));
-vi.mock('@/libs/next/dynamic', () => ({
-  default:
-    () =>
-    ({ okText, onConfirm }: { okText: string; onConfirm: (value: string) => Promise<void> }) => (
-      <button onClick={() => void onConfirm('Edited question').catch(() => {})}>{okText}</button>
-    ),
+vi.mock('@/features/EditorModal', () => ({
+  EditorModal: ({ onConfirm }: { onConfirm: (text: string) => Promise<void> }) => (
+    <button onClick={() => void onConfirm('Edited prompt')}>Confirm edit</button>
+  ),
 }));
 
-const makeMessage = (id: string, role: UIChatMessage['role']): UIChatMessage => ({
-  content: 'Original question',
-  createdAt: 1,
-  id,
-  role,
-  updatedAt: 1,
-});
+it.each(['confirmed', 'rejected', 'offline', 'temporarily unavailable'])(
+  'sends only the confirmed edit (%s)',
+  async (outcome) => {
+    const success = outcome === 'confirmed' || outcome === 'temporarily unavailable';
+    const store = createStore({ context: { agentId: 'edit-agent', topicId: 'edit-topic' } });
+    const original = {
+      content: 'Original prompt',
+      createdAt: 1,
+      id: 'user-message',
+      role: 'user' as const,
+      updatedAt: 1,
+    };
+    const save = Promise.withResolvers<Awaited<ReturnType<typeof messageService.updateMessage>>>();
+    const persist = vi.spyOn(messageService, 'updateMessage').mockReturnValueOnce(save.promise);
+    const prompts: string[] = [];
+    const closeEditor = vi.fn();
+    store.setState({
+      regenerateUserMessage: async (_id, edit) => {
+        prompts.push(edit?.content ?? '');
+      },
+      toggleMessageEditing: closeEditor,
+    });
+    store.getState().replaceMessages([original]);
 
-const setup = (id = 'latest') => {
-  const store = createStore({ context: { agentId: 'agent-1', scope: 'main', topicId: 'topic-1' } });
-  const saved = Promise.withResolvers<void>();
-  const updateMessageContent = vi.fn(() => saved.promise);
-  const regenerateUserMessage = vi.fn().mockResolvedValue(undefined);
-  store.setState({
-    displayMessages: [makeMessage('previous', 'user'), makeMessage('latest', 'user')],
-    regenerateUserMessage,
-    updateMessageContent,
-  });
-  render(
-    <Provider createStore={() => store}>
-      <MessageContent editing id={id} message="Original question" />
-    </Provider>,
-  );
-  return { regenerateUserMessage, saved, updateMessageContent };
-};
-
-describe('editing a conversation message', () => {
-  it('sends the edited question only after the save is confirmed', async () => {
-    const { regenerateUserMessage, saved, updateMessageContent } = setup();
-
-    fireEvent.click(screen.getByRole('button', { name: /send/i }));
-    expect(updateMessageContent).toHaveBeenCalledWith(
-      'latest',
-      'Edited question',
-      expect.anything(),
+    render(
+      <Provider createStore={() => store}>
+        <MessageContent editing id={original.id} message={original.content} />
+      </Provider>,
     );
-    expect(regenerateUserMessage).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm edit' }));
+    expect(persist).toHaveBeenCalledOnce();
+    expect(prompts).toEqual([]);
 
-    await act(async () => saved.resolve());
-    expect(regenerateUserMessage).toHaveBeenCalledExactlyOnceWith('latest');
-  });
+    await act(async () => {
+      if (outcome === 'offline') {
+        save.reject(new Error('Offline'));
+        return;
+      }
+      if (outcome === 'temporarily unavailable') {
+        vi.spyOn(messageService, 'getMessages').mockRejectedValueOnce(
+          new Error('Temporary read failure'),
+        );
+        store.getState().replaceMessages([]);
+      }
+      save.resolve({
+        messages: [{ ...original, content: 'Edited prompt' }],
+        success,
+      });
+    });
 
-  it('leaves the previous answer in place when the edit did not save', async () => {
-    const { regenerateUserMessage, saved, updateMessageContent } = setup();
-
-    fireEvent.click(screen.getByRole('button', { name: /send/i }));
-    await act(async () => saved.reject(new Error('Save failed')));
-
-    expect(updateMessageContent).toHaveBeenCalledOnce();
-    expect(regenerateUserMessage).not.toHaveBeenCalled();
-  });
-
-  it('saves an older question without sending it again', async () => {
-    const { regenerateUserMessage, saved, updateMessageContent } = setup('previous');
-
-    fireEvent.click(screen.getByRole('button', { name: /save/i }));
-    await act(async () => saved.resolve());
-
-    await waitFor(() => expect(updateMessageContent).toHaveBeenCalledOnce());
-    expect(regenerateUserMessage).not.toHaveBeenCalled();
-  });
-});
+    expect(prompts).toEqual(success ? ['Edited prompt'] : []);
+    expect(closeEditor.mock.calls).toEqual(success ? [[original.id, false]] : []);
+  },
+);

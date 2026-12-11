@@ -57,8 +57,11 @@ export class MessageService {
 
   getMessageById = (id: string) => lambdaClient.message.getMessageById.query({ id });
 
-  getMessages = async (params: MessageQueryContext): Promise<UIChatMessage[]> => {
-    const data = await lambdaClient.message.getMessages.query(params);
+  getMessages = async (
+    params: MessageQueryContext & { current?: number; messageIds?: string[]; pageSize?: number },
+    options?: { signal?: AbortSignal },
+  ): Promise<UIChatMessage[]> => {
+    const data = await lambdaClient.message.getMessages.query(params, options);
 
     return data as unknown as UIChatMessage[];
   };

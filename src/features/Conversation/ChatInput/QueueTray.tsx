@@ -125,7 +125,11 @@ const QueuedFilePreview = memo<QueuedFilePreviewProps>(({ file }) => {
 
 QueuedFilePreview.displayName = 'QueuedFilePreview';
 
-const QueueTray = memo(() => {
+interface QueueTrayProps {
+  onEdit: (message: QueuedMessage) => void;
+}
+
+const QueueTray = memo<QueueTrayProps>(({ onEdit }) => {
   const { t } = useTranslation('chat');
   const context = useConversationStore((s) => s.context);
 
@@ -142,6 +146,7 @@ const QueueTray = memo(() => {
   // when the user clicks the pencil.
   const handleEdit = useCallback(
     (msg: QueuedMessage) => {
+      if (!editor) return;
       if (
         msg.filesPreview?.length &&
         !restoreChatUploadFiles(reconstructUploadFilesFromQueue(msg.filesPreview), contextKey)
@@ -149,11 +154,13 @@ const QueueTray = memo(() => {
         message.warning(t('attachments.block.image-count'));
         return;
       }
+      onEdit(msg);
+      if (msg.editorData) editor.setJSONState(msg.editorData);
+      else editor.setDocument('markdown', msg.content);
       removeQueuedMessage(contextKey, msg.id, { preserveAttachments: true });
-      editor?.setDocument('markdown', msg.content);
-      editor?.focus();
+      editor.focus();
     },
-    [contextKey, restoreChatUploadFiles, editor, removeQueuedMessage, t],
+    [contextKey, restoreChatUploadFiles, editor, onEdit, removeQueuedMessage, t],
   );
 
   // "Send now": cancel the currently running agent run for this context, then
@@ -184,6 +191,9 @@ const QueueTray = memo(() => {
           editorData: msg.editorData,
           files: filesArray,
           message: msg.content,
+          ...(msg.forceRuntime ? { forceRuntime: msg.forceRuntime } : {}),
+          ...(msg.metadata ? { metadata: msg.metadata } : {}),
+          ...(msg.parentId ? { parentId: msg.parentId } : {}),
         })
         .catch((e: unknown) => {
           console.error('[QueueTray] sendNow failed:', e);

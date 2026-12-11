@@ -5,6 +5,7 @@ import { memo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { usePermission } from '@/hooks/usePermission';
+import { getCompressedMessageIds } from '@/store/chat/utils/compression';
 
 import { dataSelectors, useConversationStore } from '../../store';
 import Tool from './Tool';
@@ -25,6 +26,15 @@ const ToolMessage = memo<ToolMessageProps>(({ disableEditing, hasOlderMessages, 
       !!hasOlderMessages && !!item.parentId && !dataSelectors.getDbMessageById(item.parentId)(s),
   );
   const deleteToolMessage = useConversationStore((s) => s.deleteToolMessage);
+  const parentId = item?.parentId;
+  const parentArchived = useConversationStore(
+    (s) =>
+      !!parentId &&
+      s.dbMessages.some(
+        (message) =>
+          message.role === 'compressedGroup' && getCompressedMessageIds(message).includes(parentId),
+      ),
+  );
   const [loading, setLoading] = useState(false);
 
   const handleDelete = async () => {
@@ -38,7 +48,7 @@ const ToolMessage = memo<ToolMessageProps>(({ disableEditing, hasOlderMessages, 
 
   return (
     <Flexbox gap={4} paddingBlock={12}>
-      {canEdit && !disableEditing && !parentOnOlderPage && (
+      {canEdit && !disableEditing && !parentOnOlderPage && !parentArchived && (
         <Alert
           title={t('inspector.orphanedToolCall')}
           type={'secondary'}

@@ -220,12 +220,17 @@ export const evaluateContextBudget = (
   const tailTokens =
     partition === initialPartition ? requiredTailTokens : countTail(partition).adjustedTotal;
   const softBudget = Math.max(1, Math.floor(availablePromptTokens * (input.thresholdRatio ?? 0.5)));
-  const useSoftBudget =
-    input.trigger === 'threshold' && tailTokens < softBudget && partition.candidateIds.length > 0;
-  const budgetTokens = useSoftBudget ? softBudget : availablePromptTokens;
   const offending = collectOffendingItems(input, accounting);
   const compressionAttempt = normalizeCompressionAttempt(input.attemptState?.compressionAttempt);
   const sentPayloadFingerprints = input.attemptState?.sentPayloadFingerprints ?? [];
+  // A soft threshold can initiate compression only when older history can be
+  // compressed to reach it. Otherwise the request is governed by the hard limit.
+  const canUseThreshold =
+    input.trigger === 'threshold' &&
+    tailTokens <= softBudget &&
+    partition.candidateIds.length > 0 &&
+    compressionAttempt === 0;
+  const budgetTokens = canUseThreshold ? softBudget : availablePromptTokens;
 
   const decision = decideContextBudget({
     budgetTokens,
@@ -251,6 +256,7 @@ export const evaluateContextBudget = (
     tailTokens,
     trace: {
       attempt: compressionAttempt,
+      budgetTokens,
       decision,
       effectiveWindowSource: window.source,
       effectiveWindowTokens: window.windowTokens,
@@ -261,6 +267,7 @@ export const evaluateContextBudget = (
       payloadFingerprint: accounting.payloadFingerprint,
       providerId: input.providerId,
       warnings: window.warnings,
+      windowPromptTokens: availablePromptTokens,
     },
     window,
   };

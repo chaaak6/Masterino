@@ -29,6 +29,7 @@ export interface QueryMessageParams {
   current?: number;
   groupId?: string | null;
   historyHeadId?: string;
+  messageIds?: string[];
   pageSize?: number;
   sessionId?: string | null;
   threadId?: string | null;
