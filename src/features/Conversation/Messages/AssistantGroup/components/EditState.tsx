@@ -13,7 +13,6 @@ export interface EditStateProps {
 }
 
 const EditState = memo<EditStateProps>(({ id, content, editorData }) => {
-  const { t } = useTranslation('error');
   const [toggleMessageEditing, updateMessageContent] = useConversationStore((s) => [
     s.toggleMessageEditing,
     s.modifyMessageContent,

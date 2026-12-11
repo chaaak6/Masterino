@@ -1,3 +1,4 @@
+import { isDesktop } from '@lobechat/const';
 import type { MessageHistoryCursor, MessageHistoryPage, UIChatMessage } from '@lobechat/types';
 import { TRPCClientError } from '@trpc/client';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -7,6 +8,8 @@ import { messageKeys } from '@/libs/swr/keys';
 import { messageService } from '@/services/message';
 import { getChatStoreState, useChatStore } from '@/store/chat';
 import { operationSelectors } from '@/store/chat/selectors';
+import { recordConfirmedBranchChange } from '@/store/chat/slices/message/utils/pendingMessageWrites';
+import { messageMapKey } from '@/store/chat/utils/messageMapKey';
 
 import { useConversationStoreApi } from '../../store';
 import type { ConversationContext } from '../../types';
@@ -103,12 +106,36 @@ export const useMessageHistory = (context: ConversationContext, enabled: boolean
       onData: (page) => {
         if (!page || !active.current || isRunning()) return;
         const state = store.getState();
+        const recoverLocalTools = () => {
+          if (isDesktop) {
+            void import('@/store/chat/agents/toolCallLifecycle/resumeLocalTools').then(
+              ({ resumeLocalTools }) => {
+                if (active.current) {
+                  return resumeLocalTools(
+                    getChatStoreState,
+                    context,
+                    page.messages,
+                    !!page.branchKey,
+                  );
+                }
+              },
+            );
+          }
+        };
         const pathChanged =
           !!page.branchKey &&
           page.branchKey !== branchKey.current &&
           (branchKey.current !== undefined || page.branchKey !== 'linear');
         const previousSelections = branchSelections.current;
         const keepOlderHistory = pathChanged && sharesOlderHistory(previousSelections, page);
+        if (pathChanged && previousSelections && page.branchSelections) {
+          const key = messageMapKey(context);
+          for (const parent of Object.keys(previousSelections)) {
+            if (previousSelections[parent] !== page.branchSelections[parent]) {
+              recordConfirmedBranchChange(key, parent);
+            }
+          }
+        }
         branchKey.current = page.branchKey;
         branchSelections.current = page.branchSelections;
         if (pathChanged && !keepOlderHistory) {
@@ -118,6 +145,7 @@ export const useMessageHistory = (context: ConversationContext, enabled: boolean
           previousHead.current = new Set(page.messages.map(({ id }) => id));
           state.replaceMessages(page.messages);
           store.setState({ messagesInit: true });
+          recoverLocalTools();
           return;
         }
         const oldHead = previousHead.current;
@@ -164,6 +192,7 @@ export const useMessageHistory = (context: ConversationContext, enabled: boolean
         state.replaceMessages(mergeHistoryPage(retained, page, refreshedIds, true));
         store.setState({ messagesInit: true });
         previousHead.current = new Set(page.messages.map(({ id }) => id));
+        recoverLocalTools();
       },
     },
   );

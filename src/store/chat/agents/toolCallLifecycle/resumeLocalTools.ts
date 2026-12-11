@@ -1,4 +1,5 @@
 import { localSystemExecutor } from '@lobechat/builtin-tool-local-system/client/executor';
+import { parse } from '@lobechat/conversation-flow';
 import type { ChatMessageError, ConversationContext, UIChatMessage } from '@lobechat/types';
 import { t } from 'i18next';
 
@@ -23,8 +24,10 @@ export const resumeLocalTools = async (
   get: () => ChatStore,
   context: ConversationContext,
   messages: UIChatMessage[],
+  paged = false,
 ): Promise<void> => {
-  if (!context.topicId || !context.agentId) return;
+  const { topicId } = context;
+  if (!topicId || !context.agentId) return;
   const key = messageMapKey(context);
   const hasRunningOperation = (except?: string) =>
     Object.values(get().operations).some(
@@ -144,9 +147,9 @@ export const resumeLocalTools = async (
       } catch (error) {
         // An acknowledgement can be lost with the old renderer. The server's
         // matching attempt takes precedence, including an already archived result.
-        const saved = (await messageService.getMessages(context)).find(
-          ({ id }) => id === message.id,
-        );
+        const saved = paged
+          ? await messageService.getMessageById(message.id)
+          : (await messageService.getMessages(context)).find(({ id }) => id === message.id);
         const receipt = saved?.metadata?.toolLifecycle;
         if (receipt?.executionAttemptId !== ticket.recoveryId || !receipt.resultFingerprint)
           throw error;
@@ -158,7 +161,9 @@ export const resumeLocalTools = async (
       return;
     }
     stage = 'refresh-messages';
-    const refreshed = await messageService.getMessages(context);
+    const refreshed = paged
+      ? (await messageService.getHistoryPage({ groupId: context.groupId, topicId })).messages
+      : await messageService.getMessages(context);
     signal.throwIfAborted();
     const anotherRun = hasRunningOperation(operationId);
     const superseded =
@@ -216,15 +221,24 @@ export const resumeLocalTools = async (
           refreshed.find((message) => message.id === id)?.metadata?.toolLifecycle
             ?.resultFingerprint,
       );
-    if (!anotherRun && !superseded) get().replaceMessages(refreshed, { context });
+    if (!paged && !anotherRun && !superseded) get().replaceMessages(refreshed, { context });
     get().completeOperation(operationId);
     if (!anotherRun && !superseded && !stopped && completeBatch) {
       activeMessage = siblings.at(-1)!;
       stage = 'continue-model';
+      const history = paged
+        ? parse(
+            await messageService.getAgentHistoryWithFallback({
+              historyHeadId: activeMessage.id,
+              topicId,
+            }),
+          ).flatList
+        : (get().messagesMap[key] ?? refreshed);
+      if (paged && hasRunningOperation(operationId)) return;
       logToolHandoff('renderer_recovery_continuing', correlate(activeMessage));
       await get().executeClientAgent({
         context,
-        messages: get().messagesMap[key] ?? refreshed,
+        messages: history,
         parentMessageId: activeMessage.id,
         parentMessageType: 'tool',
         workingModel:

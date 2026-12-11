@@ -3,18 +3,18 @@ import {
   type UIChatMessage,
   type UpdateMessageParams,
 } from '@lobechat/types';
-import { chunk } from 'es-toolkit/compat';
+import { chunk, isEqual } from 'es-toolkit/compat';
 
 import { type MessageQueryContext, messageService } from '@/services/message';
 import { getCompressedMessageIds } from '@/store/chat/utils/compression';
 import { messageMapKey, type MessageMapKeyInput } from '@/store/chat/utils/messageMapKey';
-import { merge } from '@/utils/merge';
 
 interface PendingMessageWrite {
   ancestors: ReadonlySet<string>;
   archivedIds: Set<string>;
   assistantId?: string;
   branchChanged?: boolean;
+  confirmedAt?: number;
   id: string;
   parentId?: string;
   removed: boolean;
@@ -368,25 +368,40 @@ export const saveMessageContent = async ({
   const pending = trackMessageWrite(key, id, readLocal());
   try {
     onOptimisticUpdate?.();
-    const result = await messageService.updateMessage(id, patch, context);
-    if (!result?.success || !result.messages) {
+    const result = await messageService
+      .updateMessage(id, patch, context, { returnUpdatedMessage: true })
+      .catch(async (error: unknown) => {
+        const message = await messageService.getMessageById(id).catch(() => null);
+        if (
+          message &&
+          Object.entries(patch).every(
+            ([key, value]) => value === undefined || isEqual(Reflect.get(message, key), value),
+          )
+        ) {
+          return { message, success: true, messages: undefined };
+        }
+        await refreshOnFailure?.();
+        throw error;
+      });
+    if (!result?.success) {
       await refreshOnFailure?.();
       return false;
     }
+    const acknowledged = result.message ?? result.messages?.find((entry) => entry.id === id);
     await projectAcknowledgedMessageWrite({
       apply: ({ assistant, local, row }) => {
-        const updated = {
-          ...row,
-          ...Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)),
-          ...(patch.metadata && { metadata: merge(row.metadata ?? {}, patch.metadata) }),
-          updatedAt: Date.now(),
-        };
+        const updated = acknowledged ?? row;
+        const updatedAt = new Date(updated.updatedAt).getTime();
+        if (updatedAt < (pending.write.confirmedAt ?? 0)) return;
+        for (const write of pendingWrites.get(key) ?? []) {
+          if (write.id === id) write.confirmedAt = updatedAt;
+        }
         replaceMessages(putAcknowledgedMessage(local, updated, assistant));
       },
       context,
       key,
       readLocal,
-      recoveryIds: getStaleCompressionRecoveryIds(readLocal(), result.messages, id),
+      recoveryIds: getStaleCompressionRecoveryIds(readLocal(), result.messages ?? [], id),
       replaceMessages,
       write: pending.write,
     });

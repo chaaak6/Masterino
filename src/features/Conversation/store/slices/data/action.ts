@@ -10,7 +10,10 @@ import { messageKeys } from '@/libs/swr/keys';
 import { messageService } from '@/services/message';
 import { getChatStoreState } from '@/store/chat';
 import { operationSelectors } from '@/store/chat/selectors';
-import { recordMessageSnapshot } from '@/store/chat/slices/message/utils/pendingMessageWrites';
+import {
+  recordConfirmedBranchChange,
+  recordMessageSnapshot,
+} from '@/store/chat/slices/message/utils/pendingMessageWrites';
 import { messageMapKey } from '@/store/chat/utils/messageMapKey';
 
 import { type Store as ConversationStore } from '../../action';
@@ -191,7 +194,10 @@ export const dataSlice: StateCreator<
       const result = await messageService.updateMessageMetadata(branch.parentMessageId, {
         activeBranchIndex: branchIndex,
       });
-      if (result?.success) await mutate(messageKeys.historyPage(state.context));
+      if (result?.success) {
+        recordConfirmedBranchChange(messageMapKey(state.context), branch.parentMessageId);
+        await mutate(messageKeys.historyPage(state.context));
+      }
       return;
     }
     if (!message.parentId) return;

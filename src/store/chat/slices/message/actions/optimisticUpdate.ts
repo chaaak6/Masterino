@@ -23,7 +23,6 @@ import { type ChatStore } from '@/store/chat/store';
 import { messageMapKey } from '@/store/chat/utils/messageMapKey';
 import { type StoreSetter } from '@/store/types';
 
-import { messageMapKey } from '../../../utils/messageMapKey';
 import { dbMessageSelectors } from '../selectors';
 import {
   recordConfirmedBranchChange,

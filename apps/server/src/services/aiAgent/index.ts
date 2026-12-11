@@ -2109,11 +2109,11 @@ export class AiAgentService {
         runningOperation: {
           assistantMessageId: assistantMessageRecord.id,
           completionWebhook: hooks?.find((h) => h.type === 'onComplete')?.webhook,
-          // Store deviceId + heteroType so interruptTask can cancel remote processes
-          ...(isRemoteHetero && remoteDeviceId
-            ? { deviceId: remoteDeviceId, heteroType, startedAt: new Date().toISOString() }
-            : undefined),
+          // All heterogeneous dispatches bypass the in-process coordinator.
+          deviceId: remoteDeviceId,
+          heteroType,
           operationId,
+          startedAt: new Date().toISOString(),
           scope: appContext?.scope ?? undefined,
           threadId: appContext?.threadId ?? undefined,
         },
@@ -4452,9 +4452,8 @@ export class AiAgentService {
     if (
       topic &&
       remote?.operationId === operationId &&
-      remote.deviceId &&
-      remote.heteroType &&
-      isRemoteHeterogeneousType(remote.heteroType)
+      (remote.heteroType ||
+        remote.completionWebhook?.url === '/api/workflows/task/on-topic-complete')
     ) {
       const completed =
         remote.startedAt &&
@@ -4464,7 +4463,9 @@ export class AiAgentService {
       // Silence alone cannot expire a device run. After a quiet period, ask
       // the device for positive evidence that the recorded process has exited.
       if (
-        remote.deviceProcessId &&
+        remote.deviceId &&
+        remote.heteroType &&
+        isRemoteHeterogeneousType(remote.heteroType) &&
         Date.now() - new Date(topic.updatedAt).getTime() >= 5 * 60_000
       ) {
         return !(await this.hasRemoteTaskStopped(
@@ -4536,6 +4537,7 @@ export class AiAgentService {
       throw new Error('Operation ID not found');
     }
 
+    let confirmedDeviceExit = false;
     // 2. Cancel remote hetero process (openclaw / hermes) if applicable.
     // Check topic.metadata.runningOperation for device + heteroType info seeded by execAgent.
     // This runs regardless of whether interruptOperation succeeds — the remote process
@@ -4603,6 +4605,7 @@ export class AiAgentService {
           ) {
             throw new Error('Could not confirm that the device stopped the task.');
           }
+          confirmedDeviceExit = true;
         }
       }
     }
@@ -4621,7 +4624,11 @@ export class AiAgentService {
 
       return {
         operationId: resolvedOperationId,
-        operationInactive: true,
+        operationInactive:
+          !requireRemoteAcknowledgement ||
+          confirmedDeviceExit ||
+          !topicId ||
+          !(await this.isTaskOperationActive(resolvedOperationId, topicId)),
         success: alreadyCancelled,
         threadId: thread?.id,
       };

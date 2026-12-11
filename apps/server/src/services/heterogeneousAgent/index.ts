@@ -253,6 +253,7 @@ export class HeterogeneousAgentService {
           lastAssistantContent,
           operationId,
           reason,
+          topicId,
           // Static IM context stored at hook registration time — spread last so
           // platform fields (applicationId, platformThreadId, type, userPrompt)
           // are authoritative, matching HookDispatcher's { ...event, ...body } order.
