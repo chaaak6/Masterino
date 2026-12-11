@@ -52,12 +52,38 @@ export const resumeLocalTools = async (
       Boolean(message.metadata?.toolLifecycle?.intentFingerprint),
   );
   const last = pending.at(-1);
-  const parent = messages.find((message) => message.id === last?.parentId);
-  if (!last || !parent) return;
+  if (!last?.parentId) return;
 
-  const siblings = messages.filter(
-    (message) => message.role === 'tool' && message.parentId === parent.id,
-  );
+  const getBatch = (rows: UIChatMessage[]) => {
+    const parent = rows.find(({ id }) => id === last.parentId);
+    const siblings = rows.filter((row) => row.role === 'tool' && row.parentId === last.parentId);
+    const missingSibling = parent?.tools?.some(
+      ({ id }) => !siblings.some(({ tool_call_id }) => tool_call_id === id),
+    );
+    return { missingSibling, parent, siblings };
+  };
+
+  let batch = getBatch(messages);
+  if (paged && (!batch.parent || batch.missingSibling)) {
+    recovering.add(key);
+    try {
+      // A large tool batch can straddle the first history page. Read the
+      // stored exchange without mounting older rows in the conversation.
+      const rows = await messageService.getAgentHistoryWithFallback({
+        historyHeadId: last.id,
+        topicId,
+      });
+      batch = getBatch(rows);
+    } catch {
+      // Keep execution tickets so a later fetch can still recover the batch.
+      return;
+    } finally {
+      recovering.delete(key);
+    }
+  }
+  const { missingSibling, parent, siblings } = batch;
+  if (!parent || hasRunningOperation()) return;
+
   const siblingIds = new Set(siblings.map(({ id }) => id));
   const forgetBatch = () => {
     for (const { id } of siblings) {
@@ -74,9 +100,6 @@ export const resumeLocalTools = async (
         (message.role === 'assistant' && message.parentId && siblingIds.has(message.parentId)),
     );
   };
-  const missingSibling = parent.tools?.some(
-    (call) => !siblings.some((message) => message.tool_call_id === call.id),
-  );
   const recovered = new Set(
     siblings
       .filter((message) => message.metadata?.toolLifecycle?.resultFingerprint)
@@ -222,7 +245,6 @@ export const resumeLocalTools = async (
             ?.resultFingerprint,
       );
     if (!paged && !anotherRun && !superseded) get().replaceMessages(refreshed, { context });
-    get().completeOperation(operationId);
     if (!anotherRun && !superseded && !stopped && completeBatch) {
       activeMessage = siblings.at(-1)!;
       stage = 'continue-model';
@@ -234,6 +256,8 @@ export const resumeLocalTools = async (
             }),
           ).flatList
         : (get().messagesMap[key] ?? refreshed);
+      signal.throwIfAborted();
+      get().completeOperation(operationId);
       if (paged && hasRunningOperation(operationId)) return;
       logToolHandoff('renderer_recovery_continuing', correlate(activeMessage));
       await get().executeClientAgent({
@@ -246,6 +270,8 @@ export const resumeLocalTools = async (
             ? { model: parent.model, provider: parent.provider }
             : undefined,
       });
+    } else {
+      get().completeOperation(operationId);
     }
     if (completeBatch || superseded || stopped) forgetBatch();
   } catch (error) {
