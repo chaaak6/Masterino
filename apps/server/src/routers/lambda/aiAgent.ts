@@ -144,6 +144,7 @@ const ExecAgentSchema = z
         /** The agent being edited when scope is 'agent_builder' (not the builder builtin itself). */
         editingAgentId: z.string().optional(),
         groupId: z.string().optional().nullable(),
+        historyHeadId: z.string().min(1).max(255).optional(),
         initialTopicMetadata: z
           .object({
             repos: z.array(z.string()).optional(),
@@ -160,7 +161,9 @@ const ExecAgentSchema = z
           .strict()
           .optional(),
         scope: z.string().optional().nullable(),
+        selectReply: z.boolean().optional(),
         sessionId: z.string().optional(),
+        syncGatewayMessagesById: z.boolean().optional(),
         taskId: z.string().optional().nullable(),
         threadId: z.string().optional().nullable(),
         topicId: z.string().optional().nullable(),
@@ -384,6 +387,7 @@ const InterruptTaskSchema = z
 const AgentStreamEventSchema = z.object({
   data: z.any(),
   operationId: z.string(),
+  sourceSequence: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
   stepIndex: z.number().int().nonnegative(),
   timestamp: z.number().int().nonnegative(),
   type: z.enum([
@@ -436,6 +440,7 @@ const HeteroFinishSchema = z.object({
       type: z.string(),
     })
     .optional(),
+  final: z.literal(true).optional(),
   operationId: z.string().min(1),
   result: z.enum(['success', 'error', 'cancelled']),
   sessionId: z.string().optional(),
@@ -1377,7 +1382,7 @@ export const aiAgentRouter = router({
    * CLI's own end-event was lost mid-flight.
    */
   heteroFinish: heteroAgentProcedure.input(HeteroFinishSchema).mutation(async ({ input, ctx }) => {
-    const { agentType, error, operationId, result, sessionId, topicId } = input;
+    const { agentType, error, final, operationId, result, sessionId, topicId } = input;
 
     log('heteroFinish: topic=%s op=%s type=%s result=%s', topicId, operationId, agentType, result);
 
@@ -1394,14 +1399,18 @@ export const aiAgentRouter = router({
         workspaceId: wsId,
       });
 
-      await heteroService.heteroFinish({
+      const lastAssistantContent = await heteroService.heteroFinish({
         agentType,
         error,
+        ...(final && { final }),
         operationId,
         result,
         sessionId,
         topicId,
       });
+
+      // Older CLIs send a provisional cancellation when forwarding the signal.
+      if (result === 'cancelled' && !final) return { ack: true as const };
 
       // Trigger task lifecycle transition — mirrors the onComplete hook that the
       // normal LLM execAgent path dispatches after AgentRuntimeService finishes.
@@ -1409,12 +1418,7 @@ export const aiAgentRouter = router({
       // the hook is never registered or dispatched; we must call onTopicComplete
       // explicitly here when the CLI signals process exit.
       //
-      // Guard: heteroFinish can be called more than once for the same operation
-      // (signal path sends cancelled, normal exit sends the real result, and
-      // transient transport failures can replay). onTopicComplete is NOT
-      // idempotent (reason='error' creates briefs), so skip the call when the
-      // topic is already in a terminal state.
-      const TERMINAL_TOPIC_STATUSES = new Set(['canceled', 'completed', 'failed', 'timeout']);
+      // A replay or callback from an older operation cannot finish this link.
       try {
         // System-level lookup: heteroFinish is a server-to-server callback from
         // the CLI and doesn't carry a workspace context. Resolve the task topic
@@ -1424,18 +1428,18 @@ export const aiAgentRouter = router({
           .from(taskTopics)
           .where(and(eq(taskTopics.topicId, topicId), eq(taskTopics.userId, ctx.userId)))
           .limit(1);
-        if (taskTopicRow && !TERMINAL_TOPIC_STATUSES.has(taskTopicRow.status)) {
+        if (taskTopicRow?.status === 'running' && taskTopicRow.operationId === operationId) {
           const wsId = taskTopicRow.workspaceId ?? undefined;
           const taskModel = new TaskModel(ctx.serverDB, ctx.userId, wsId);
           const task = await taskModel.findById(taskTopicRow.taskId);
           if (task) {
-            const reason =
-              result === 'success' ? 'done' : result === 'cancelled' ? 'interrupted' : 'error';
             const taskLifecycle = new TaskLifecycleService(ctx.serverDB, ctx.userId, wsId);
             await taskLifecycle.onTopicComplete({
               errorMessage: error?.message,
+              lastAssistantContent,
               operationId,
-              reason,
+              reason:
+                result === 'success' ? 'done' : result === 'cancelled' ? 'interrupted' : 'error',
               taskId: task.id,
               taskIdentifier: task.identifier,
               topicId,

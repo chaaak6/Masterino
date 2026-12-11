@@ -5,11 +5,15 @@ import debug from 'debug';
 import { type SWRResponse } from 'swr';
 import { type StateCreator } from 'zustand/vanilla';
 
-import { useClientDataSWRWithSync } from '@/libs/swr';
+import { mutate, useClientDataSWRWithSync } from '@/libs/swr';
 import { messageKeys } from '@/libs/swr/keys';
 import { messageService } from '@/services/message';
 import { getChatStoreState } from '@/store/chat';
 import { operationSelectors } from '@/store/chat/selectors';
+import {
+  recordConfirmedBranchChange,
+  recordMessageSnapshot,
+} from '@/store/chat/slices/message/utils/pendingMessageWrites';
 import { messageMapKey } from '@/store/chat/utils/messageMapKey';
 
 import { type Store as ConversationStore } from '../../action';
@@ -158,6 +162,7 @@ export const dataSlice: StateCreator<
   replaceMessages: (messages) => {
     const contextKey = messageMapKey(get().context);
     const prevDbMessages = get().dbMessages;
+    recordMessageSnapshot(contextKey, prevDbMessages, messages);
 
     // Parse messages using conversation-flow
     const { flatList } = parse(messages);
@@ -183,7 +188,19 @@ export const dataSlice: StateCreator<
 
     // Get the current message to find its parent
     const message = dataSelectors.getDbMessageById(messageId)(state);
-    if (!message || !message.parentId) return;
+    if (!message) return;
+    const branch = message.branch;
+    if (branch?.parentMessageId && branchIndex >= 0 && branchIndex < branch.count) {
+      const result = await messageService.updateMessageMetadata(branch.parentMessageId, {
+        activeBranchIndex: branchIndex,
+      });
+      if (result?.success) {
+        recordConfirmedBranchChange(messageMapKey(state.context), branch.parentMessageId);
+        await mutate(messageKeys.historyPage(state.context));
+      }
+      return;
+    }
+    if (!message.parentId) return;
 
     // Update the parent's metadata.activeBranchIndex
     // because the branch indicator is on the child message,
@@ -238,6 +255,9 @@ export const dataSlice: StateCreator<
           const prevDbMessages = get().dbMessages;
           const mergedMessages = mergeFetchedMessagesWithLocalState(data, prevDbMessages);
           const storeContextKey = messageMapKey(get().context);
+          if (storeContextKey === contextKey) {
+            recordMessageSnapshot(contextKey, prevDbMessages, mergedMessages);
+          }
 
           // Parse messages using conversation-flow
           const { flatList } = parse(mergedMessages);

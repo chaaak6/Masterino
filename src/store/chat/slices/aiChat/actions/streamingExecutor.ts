@@ -645,7 +645,9 @@ export class StreamingExecutorActionImpl {
     parentMessageId: string;
     parentMessageType: 'user' | 'assistant' | 'tool';
     parentOperationId?: string;
+    preserveRunBranch?: boolean;
     skipCreateFirstMessage?: boolean;
+    selectReply?: boolean;
     skillContext?: SkillProviderContext;
     isSubAgent?: boolean;
     /** Model binding captured by the submitting conversation. */
@@ -1093,7 +1095,9 @@ export class StreamingExecutorActionImpl {
           operationId,
           operationSkills,
           parentId: params.parentMessageId,
+          preserveRunBranch: params.preserveRunBranch,
           skipCreateFirstMessage: params.skipCreateFirstMessage,
+          selectReply: params.selectReply,
           toolsEngine, // Pass toolsEngine for dynamic tool injection via activateTools
         }),
         getOperation: (opId: string) => {

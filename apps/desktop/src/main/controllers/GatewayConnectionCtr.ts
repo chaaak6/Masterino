@@ -42,6 +42,7 @@ import {
   type CreateSpreadsheetParams,
   ExecutionBoundaryError,
   type ExecutionBoundaryTrace,
+  createRecentPlatformTaskProcesses,
   inspectOfficeDocument,
   inspectPresentation,
   type InspectPresentationParams,
@@ -59,6 +60,7 @@ import {
   resolveNewFileConsentDirectory,
   revisePresentation,
   type RevisePresentationParams,
+  signalDetachedPlatformTask,
   toolNeedsDefaultCwd,
   validateOfficeDocument,
   validatePresentation,
@@ -190,6 +192,7 @@ export default class GatewayConnectionCtr extends ControllerModule {
 
   /** In-memory registry for running platform agent tasks (openclaw / hermes). */
   private readonly platformTasks = new Map<string, PlatformTaskEntry>();
+  private readonly recentlyClosedPlatformTasks = createRecentPlatformTaskProcesses();
 
   /** Maps topicId → hermes session_id for multi-turn conversation continuity. */
   private readonly hermesSessionMap = new Map<string, string>();
@@ -1341,6 +1344,17 @@ export default class GatewayConnectionCtr extends ControllerModule {
         return finish({ content: json, state: safeJsonParse(json), success: true });
       }
 
+      case 'getHeteroTaskStatus': {
+        const { pid, taskId, waitMs } = args as { pid?: number; taskId: string; waitMs?: number };
+        const status = await this.recentlyClosedPlatformTasks.getStatus(taskId, {
+          activePid: this.platformTasks.get(taskId)?.pid,
+          fallbackPid: pid,
+          waitMs,
+        });
+        const state = { status, taskId };
+        return finish({ content: JSON.stringify(state), state, success: true });
+      }
+
       default: {
         throw new Error(
           `Tool "${apiName}" is not available on this device. It may not be supported in the current desktop version. Please skip this tool and try alternative approaches.`,
@@ -1639,6 +1653,7 @@ export default class GatewayConnectionCtr extends ControllerModule {
       this.platformTasks.set(taskId, { agentId, agentType, operationId, pid, topicId });
 
       child.on('close', (code, signal) => {
+        this.recentlyClosedPlatformTasks.remember(taskId, pid);
         this.platformTasks.delete(taskId);
         if (code !== 0 || signal !== null) {
           const text = signal
@@ -1695,6 +1710,7 @@ export default class GatewayConnectionCtr extends ControllerModule {
       });
 
       child.on('close', (code, signal) => {
+        this.recentlyClosedPlatformTasks.remember(taskId, pid);
         this.platformTasks.delete(taskId);
 
         if (code !== 0 || signal !== null) {
@@ -1737,10 +1753,11 @@ export default class GatewayConnectionCtr extends ControllerModule {
       return JSON.stringify({ message: `No task found with taskId: ${taskId}`, success: false });
     }
 
-    // Both openclaw and hermes: kill by PID; the close handler sends the done signal.
+    // Signal the detached task and its descendants. The close handler sends the done event.
     try {
-      process.kill(entry.pid, signal);
-    } catch {
+      signalDetachedPlatformTask(entry.pid, signal);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
       this.platformTasks.delete(taskId);
       await this.sendNotify({
         agentId: entry.agentId,

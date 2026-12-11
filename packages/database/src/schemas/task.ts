@@ -74,6 +74,10 @@ export const tasks = pgTable(
     heartbeatTimeout: integer('heartbeat_timeout'), // seconds, null = disabled (default off)
     lastHeartbeatAt: timestamptz('last_heartbeat_at'),
 
+    // Exclusive lease while a runner starts an operation and registers its topic.
+    runStartLeaseId: text('run_start_lease_id'),
+    runStartLeaseExpiresAt: timestamptz('run_start_lease_expires_at'),
+
     // Schedule (optional)
     schedulePattern: text('schedule_pattern'),
     scheduleTimezone: text('schedule_timezone').default('UTC'),

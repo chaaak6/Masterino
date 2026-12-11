@@ -1,6 +1,7 @@
 import { AgentManagementIdentifier } from '@lobechat/builtin-tool-agent-management';
 import type * as LobechatConstModule from '@lobechat/const';
 import { act } from '@testing-library/react';
+import { TRPCClientError } from '@trpc/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { message as antdMessage } from '@/components/AntdStaticMethods';
@@ -853,6 +854,115 @@ describe('Generation Actions', () => {
       }
     });
 
+    it('selects the regenerated reply on a server with only the legacy history API', async () => {
+      const question = {
+        content: 'EDIT-B-169',
+        createdAt: 1,
+        id: 'edited-user',
+        role: 'user' as const,
+        updatedAt: 2,
+      };
+      const reply = {
+        content: 'EDIT-A-169',
+        createdAt: 2,
+        id: 'old-reply',
+        parentId: question.id,
+        role: 'assistant' as const,
+        updatedAt: 2,
+      };
+      const history = vi
+        .spyOn(messageService, 'getAgentHistory')
+        .mockRejectedValueOnce(
+          Object.assign(new TRPCClientError('No procedure found'), { data: { code: 'NOT_FOUND' } }),
+        );
+      const legacy = vi
+        .spyOn(messageService, 'getMessages')
+        .mockResolvedValueOnce([question, reply]);
+      try {
+        const store = createStore({
+          context: { agentId: 'session-1', scope: 'main', topicId: 'topic-1' },
+        });
+        store.setState({ dbMessages: [question, reply], displayMessages: [question, reply] });
+        mockExecuteClientAgent.mockResolvedValueOnce({ status: 'done' });
+        await store.getState().regenerateUserMessage(question.id);
+
+        expect(mockSwitchMessageBranch).toHaveBeenCalledExactlyOnceWith(question.id, 1, {
+          operationId: 'test-op-id',
+        });
+        expect(mockExecuteClientAgent).toHaveBeenCalledWith(
+          expect.objectContaining({
+            messages: [expect.objectContaining({ content: 'EDIT-B-169' })],
+          }),
+        );
+      } finally {
+        history.mockRestore();
+        legacy.mockRestore();
+      }
+    });
+
+    it('regenerates from the saved question and selects only the persisted reply', async () => {
+      const { useChatStore } = await import('@/store/chat');
+      const internal_dispatchMessage = vi.fn();
+      vi.mocked(useChatStore.getState).mockReturnValueOnce({
+        ...useChatStore.getState(),
+        internal_dispatchMessage,
+      });
+      const question = {
+        content: 'Original question',
+        createdAt: 2,
+        id: 'msg-1',
+        role: 'user' as const,
+        updatedAt: 2,
+      };
+      const prior = {
+        content: 'Earlier turn outside the display page',
+        createdAt: 1,
+        id: 'prior',
+        role: 'assistant' as const,
+        updatedAt: 1,
+      };
+      const update = vi
+        .spyOn(messageService, 'updateMessageMetadata')
+        .mockResolvedValue({ success: true });
+      const history = vi
+        .spyOn(messageService, 'getAgentHistory')
+        .mockResolvedValue([prior, question]);
+      try {
+        const store = createStore({
+          context: { agentId: 'session-1', scope: 'main', topicId: 'topic-1' },
+        });
+        store.setState({
+          dbMessages: [
+            question,
+            {
+              ...question,
+              branch: { activeBranchIndex: 0, count: 2, parentMessageId: question.id },
+              id: 'chosen',
+              parentId: question.id,
+              role: 'assistant',
+            },
+          ],
+          displayMessages: [question],
+        });
+        await store.getState().regenerateUserMessage(question.id);
+        expect(update).not.toHaveBeenCalled();
+        expect(internal_dispatchMessage).not.toHaveBeenCalled();
+        expect(history).toHaveBeenCalledWith({ historyHeadId: question.id, topicId: 'topic-1' });
+        expect(mockExecuteClientAgent).toHaveBeenCalledWith(
+          expect.objectContaining({
+            selectReply: true,
+            messages: expect.arrayContaining([
+              expect.objectContaining({ id: 'prior' }),
+              expect.objectContaining({ id: question.id }),
+            ]),
+          }),
+        );
+      } finally {
+        history.mockRestore();
+        update.mockRestore();
+      }
+    });
+
     it('keeps the current branch when route selection cannot verify the desktop', async () => {
       const { useChatStore } = await import('@/store/chat');
       vi.mocked(useChatStore.getState).mockReturnValue({
@@ -988,6 +1098,96 @@ describe('Generation Actions', () => {
         }),
       );
     });
+
+    it.each(['cache', 'fresh page'])(
+      'regenerates with the confirmed edit when the prompt comes from the %s',
+      async (source) => {
+        const context = { agentId: 'session-1', topicId: 'topic-1' };
+        const store = createStore({ context });
+        const prompt = {
+          content: 'Older prompt',
+          createdAt: 1,
+          editorData: {
+            root: {
+              children: [
+                {
+                  children: [
+                    {
+                      label: 'Agent A',
+                      metadata: { id: 'agent-a', type: 'agent' },
+                      type: 'mention',
+                    },
+                  ],
+                  type: 'paragraph',
+                },
+              ],
+              type: 'root',
+            },
+          },
+          id: 'msg-1',
+          role: 'user' as const,
+          updatedAt: 1,
+        };
+        const reply = {
+          ...prompt,
+          createdAt: 2,
+          id: 'old-reply',
+          parentId: prompt.id,
+          role: 'assistant' as const,
+        };
+        const fresh = vi
+          .spyOn(messageService, 'getMessages')
+          .mockResolvedValueOnce([prompt, reply]);
+        try {
+          if (source === 'cache') store.getState().replaceMessages([prompt, reply]);
+          mockExecuteClientAgent.mockResolvedValueOnce({ status: 'done' });
+
+          await store.getState().regenerateUserMessage(prompt.id, {
+            content: 'Confirmed prompt',
+            editorData: undefined,
+          });
+
+          expect(fresh).toHaveBeenCalledTimes(source === 'cache' ? 0 : 1);
+          expect(mockSwitchMessageBranch).toHaveBeenCalledWith(prompt.id, 1, {
+            operationId: 'test-op-id',
+          });
+          expect(mockExecuteClientAgent).toHaveBeenCalledWith(
+            expect.objectContaining({
+              initialContext: expect.objectContaining({
+                initialContext: expect.objectContaining({
+                  mentionedAgents: [{ id: 'agent-a', name: 'Agent A' }],
+                  selectedTools: [
+                    { identifier: AgentManagementIdentifier, name: 'Agent Management' },
+                  ],
+                }),
+              }),
+              messages: [expect.objectContaining({ content: 'Confirmed prompt', id: prompt.id })],
+              parentMessageId: prompt.id,
+            }),
+          );
+        } finally {
+          fresh.mockRestore();
+        }
+      },
+    );
+
+    it.each(['missing', 'offline'])(
+      'reports when a saved edit cannot be resent (%s)',
+      async (state) => {
+        const context = { agentId: 'session-1', topicId: 'topic-1' };
+        const store = createStore({ context });
+        const fresh = vi.spyOn(messageService, 'getMessages');
+        if (state === 'missing') fresh.mockResolvedValueOnce([]);
+        else fresh.mockRejectedValueOnce(new Error('Offline'));
+        try {
+          await store.getState().regenerateUserMessage('msg-1', { content: 'Confirmed edit' });
+          expect(antdMessage.error).toHaveBeenCalledOnce();
+          expect(mockExecuteClientAgent).not.toHaveBeenCalled();
+        } finally {
+          fresh.mockRestore();
+        }
+      },
+    );
 
     it('should restore mention-based initialContext when regenerating a user message', async () => {
       const { useChatStore } = await import('@/store/chat');

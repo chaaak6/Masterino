@@ -1,4 +1,5 @@
 // Disable the auto sort key eslint rule to make the code more logic and readable
+import { partitionContextMessages } from '@lobechat/agent-runtime';
 import type { CallAgentParams, CallAgentState } from '@lobechat/builtin-tool-agent-management';
 import {
   AgentManagementApiName,
@@ -12,6 +13,7 @@ import {
   formatSelectedSkillsContext,
   formatSelectedToolsContext,
 } from '@lobechat/context-engine';
+import { parse } from '@lobechat/conversation-flow';
 import { isDeviceLocalMcpIdentifier } from '@lobechat/electron-client-ipc';
 import { chainCompressContext } from '@lobechat/prompts';
 import type {
@@ -25,6 +27,7 @@ import type {
   SendMessageServerResponse,
   UIChatMessage,
 } from '@lobechat/types';
+import { ChatErrorType } from '@lobechat/types';
 import { nanoid } from '@lobechat/utils';
 import { TRPCClientError } from '@trpc/client';
 import { t } from 'i18next';
@@ -74,7 +77,13 @@ import { markdownToTxt } from '@/utils/markdownToTxt';
 
 import { dbMessageSelectors, displayMessageSelectors, topicSelectors } from '../../../selectors';
 import { messageMapKey } from '../../../utils/messageMapKey';
+import { selectConversationBranch } from '../../../utils/selectConversationBranch';
 import { topicMapKey } from '../../../utils/topicMapKey';
+import {
+  getMainHistoryHeadId,
+  getPersistedMessageTailId,
+} from '../../message/selectors/displayMessage';
+import { recordMessageArchive } from '../../message/utils/pendingMessageWrites';
 import { AI_RUNTIME_OPERATION_TYPES, type QueuedFile } from '../../operation/types';
 import type { CommandSendOverrides, SingleAgentMentionDirectRoute } from './commandBus';
 import {
@@ -143,6 +152,31 @@ const isAbortError = (error: unknown, abortController?: AbortController) =>
     (error.name === 'AbortError' ||
       error.message.includes('aborted') ||
       error.message.includes('cancelled')));
+
+const isTransientHistoryReadError = (error: unknown) => {
+  if (error instanceof TRPCClientError) {
+    const response = error.meta?.response;
+    const status =
+      (response instanceof Response ? response.status : undefined) ?? error.data?.httpStatus;
+    if (typeof status === 'number') return status === 502 || status === 503 || status === 504;
+    return error.cause instanceof TypeError;
+  }
+  return error instanceof TypeError;
+};
+
+const skippedToolResult = {
+  content: 'User bypassed this interaction by sending a message directly.',
+  intervention: { status: 'aborted' } as const,
+};
+
+const readSavedTurnHistory = async (input: { historyHeadId: string; topicId: string }) => {
+  try {
+    return await messageService.getAgentHistoryWithFallback(input);
+  } catch (error) {
+    if (!isTransientHistoryReadError(error)) throw error;
+    return messageService.getAgentHistoryWithFallback(input);
+  }
+};
 
 const createAbortError = () =>
   Object.assign(new Error('Compression cancelled'), { name: 'AbortError' });
@@ -432,6 +466,7 @@ export class ConversationLifecycleActionImpl {
           ...(forceRuntime ? { forceRuntime } : {}),
           interruptMode: 'soft',
           metadata: userMessageMetadata,
+          ...(inputParentId && !forceNewTopicFromExisting ? { parentId: inputParentId } : {}),
           createdAt: Date.now(),
         },
         runningAgentOp.id,
@@ -615,10 +650,15 @@ export class ConversationLifecycleActionImpl {
     });
 
     // Use provided parentId or calculate from messages
-    let parentId: string | undefined = forceNewTopicFromExisting ? undefined : inputParentId;
-    if (!parentId && lastMessage) {
-      parentId = displayMessageSelectors.findLastMessageId(lastMessage.id)(this.#get());
-    }
+    const explicitParentId = forceNewTopicFromExisting ? undefined : inputParentId;
+    const isMainHistory =
+      !!context.topicId && context.scope === 'main' && !context.groupId && !context.threadId;
+    const parentId =
+      explicitParentId ??
+      (isMainHistory
+        ? getMainHistoryHeadId(messages, this.#get().dbMessagesMap[contextKey] ?? [])
+        : undefined) ??
+      getPersistedMessageTailId(lastMessage);
 
     // Create operation for send message first, so we can use operationId for optimistic updates
     const tempId = 'tmp_' + nanoid();
@@ -955,13 +995,13 @@ export class ConversationLifecycleActionImpl {
         const result = await this.#get().executeGatewayAgent({
           context: operationContext,
           fileIds: fileIdList,
+          ...(context.topicId && parentId && !context.groupId && !context.threadId
+            ? { historyHeadId: parentId }
+            : {}),
           message,
           metadata: requestMetadata,
           parentOperationId: operationId,
-          // Pass temp message IDs so the UI doesn't show a blank loading
-          // state while waiting for the first step_start event to replace
-          // messages with the server's real IDs.
-          tempMessageIds: [tempAssistantId],
+          optimisticMessageIds: { assistant: tempAssistantId, user: tempId },
         });
 
         return {
@@ -1033,6 +1073,12 @@ export class ConversationLifecycleActionImpl {
             parentId,
           },
           preloadMessages: undefined,
+          ...(topicId &&
+            context.scope === 'main' &&
+            !context.groupId &&
+            !context.threadId && {
+              returnMessagePair: true,
+            }),
           // if there is topicId, then add topicId to message
           topicId: topicId ?? undefined,
           topicFilter: this.#getTopicFilter(
@@ -1160,12 +1206,21 @@ export class ConversationLifecycleActionImpl {
         ...data,
         messages: responseMeta.__isPartialMessages
           ? mergePartialPersistedMessages(
-              this.#get().messagesMap[finalMessageKey] || [],
+              this.#get().dbMessagesMap[finalMessageKey] || [],
               persistedMessages,
               [tempId, tempAssistantId],
             )
           : persistedMessages,
       };
+
+      if (explicitParentId) {
+        const cachedMessages = this.#get().dbMessagesMap[finalMessageKey] ?? [];
+        data.messages = mergePartialPersistedMessages(
+          cachedMessages.filter(({ id }) => !id.startsWith('tmp_')),
+          data.messages,
+          [tempId, tempAssistantId],
+        );
+      }
 
       this.#get().replaceMessages(data.messages, {
         context: finalContext,
@@ -1280,15 +1335,19 @@ export class ConversationLifecycleActionImpl {
       threadId: data.createdThreadId ?? operationContext.threadId,
     };
 
-    // ── Auto-dismiss pending tool interventions ──
-    // Uses direct dispatch (updateMessage) instead of optimisticUpdatePlugin because
-    // agent runtime checks pluginIntervention.status, not plugin.intervention.status.
-    {
-      const msgs = displayMessageSelectors.getDisplayMessagesByKey(messageMapKey(execContext))(
-        this.#get(),
-      );
+    const displayKey = messageMapKey(execContext);
+    const displayed = displayMessageSelectors.getDisplayMessagesByKey(displayKey)(this.#get());
+    const historyTopicId =
+      !directMentionRoute &&
+      !execContext.groupId &&
+      !execContext.threadId &&
+      (data.__isPartialMessages || displayed.some(({ role }) => role === 'compressedGroup'))
+        ? execContext.topicId
+        : undefined;
 
-      const pendingToolMsgIds = msgs.flatMap((m) => {
+    // Preserve the existing intervention behavior for the runtimes using local history.
+    if (!historyTopicId) {
+      const pendingToolMsgIds = displayed.flatMap((m) => {
         const ids: string[] = [];
         if (m.role === 'tool' && m.pluginIntervention?.status === 'pending') ids.push(m.id);
 
@@ -1307,8 +1366,8 @@ export class ConversationLifecycleActionImpl {
           id: msgId,
           type: 'updateMessage',
           value: {
-            pluginIntervention: { status: 'aborted' },
-            content: 'User bypassed this interaction by sending a message directly.',
+            pluginIntervention: skippedToolResult.intervention,
+            content: skippedToolResult.content,
           },
         });
         void messageService.updateMessagePlugin(
@@ -1324,6 +1383,13 @@ export class ConversationLifecycleActionImpl {
       }
     }
 
+    const sentTurn = {
+      assistantMessageId: data.assistantMessageId,
+      createdThreadId: data.createdThreadId,
+      createdTopicId: data.isCreateNewTopic ? data.topicId : undefined,
+      userMessageId: data.userMessageId,
+    };
+
     // ── AI execution (client mode) ──
     {
       try {
@@ -1337,9 +1403,146 @@ export class ConversationLifecycleActionImpl {
             parentOperationId: operationId,
           });
         } else {
-          const displayMessages = displayMessageSelectors.getDisplayMessagesByKey(
-            messageMapKey(execContext),
-          )(this.#get());
+          let runMessages: UIChatMessage[];
+          if (explicitParentId) {
+            const { assistantMessageId, userMessageId } = data;
+            const getBranch = (messages: UIChatMessage[]) => {
+              const branch = selectConversationBranch(messages, assistantMessageId);
+              const user = branch.messages.find(({ id }) => id === userMessageId);
+              const assistant = branch.messages.at(-1);
+              return !branch.missingParentId &&
+                user?.parentId === explicitParentId &&
+                assistant?.id === assistantMessageId &&
+                assistant.parentId === userMessageId
+                ? branch.messages
+                : undefined;
+            };
+            let branch = getBranch(data.messages);
+            let fetched = false;
+            const pageSize = 1000;
+            try {
+              for (let current = 0; !branch; current++) {
+                const page = await messageService.getMessages(
+                  {
+                    agentId: execContext.agentId,
+                    current,
+                    groupId: execContext.groupId ?? undefined,
+                    pageSize,
+                    threadId: execContext.threadId,
+                    topicId: execContext.topicId,
+                  },
+                  { signal: abortController.signal },
+                );
+                fetched = true;
+                data.messages = attachSendTimeMetadataToUserMessage(
+                  mergePartialPersistedMessages(data.messages, page, []).sort(
+                    (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+                  ),
+                  data.userMessageId,
+                  userMessageMetadata,
+                );
+                branch = getBranch(data.messages);
+                if (page.length < pageSize) break;
+              }
+            } catch (error) {
+              if (isAbortError(error, abortController)) return;
+              console.error('[sendMessage] Failed to load inserted branch', error);
+            }
+            if (fetched) this.#get().replaceMessages(data.messages, { context: execContext });
+            if (!branch) {
+              const message = t('inputQueue.loadBranchError', { ns: 'chat' });
+              antdMessage.error(message);
+              await this.#get().optimisticUpdateMessageError(
+                data.assistantMessageId,
+                { message, type: ChatErrorType.UnknownChatFetchError },
+                { operationId },
+              );
+              return {
+                assistantMessageId: data.assistantMessageId,
+                userMessageId: data.userMessageId,
+              };
+            }
+            if (data.messages.some(({ id }) => id === explicitParentId)) {
+              const siblings = data.messages.filter(
+                (entry) => entry.parentId === explicitParentId && entry.role !== 'tool',
+              );
+              const branchIndex = siblings.findIndex(({ id }) => id === userMessageId);
+              if (siblings.length > 1 && branchIndex >= 0) {
+                await this.#get()
+                  .switchMessageBranch(explicitParentId, branchIndex, {
+                    operationId,
+                    preserveLoadedMessages: fetched,
+                  })
+                  .catch((error) =>
+                    console.error('[sendMessage] Failed to select inserted branch', error),
+                  );
+              }
+            }
+            runMessages = branch;
+          } else if (historyTopicId) {
+            let history: UIChatMessage[];
+            try {
+              history = await readSavedTurnHistory({
+                historyHeadId: data.userMessageId,
+                topicId: historyTopicId,
+              });
+              const bypassed = await Promise.all(
+                history
+                  .filter(
+                    (row) => row.role === 'tool' && row.pluginIntervention?.status === 'pending',
+                  )
+                  .map(async (row) => {
+                    const result = await messageService.updateToolMessage(
+                      row.id,
+                      skippedToolResult,
+                      execContext,
+                      { returnUpdatedMessage: true },
+                    );
+                    if (!result.success || !result.message) {
+                      throw new Error('Tool bypass was not committed');
+                    }
+                    return result.message;
+                  }),
+              );
+              if (bypassed.length) {
+                const committed = new Map(bypassed.map((row) => [row.id, row]));
+                history = history.map((row) => committed.get(row.id) ?? row);
+
+                const current = this.#get().dbMessagesMap[displayKey] ?? [];
+                this.#get().replaceMessages(
+                  current.map((row) => committed.get(row.id) ?? row),
+                  { context: execContext },
+                );
+              }
+            } catch (cause) {
+              const error = {
+                body: { code: 'AGENT_HISTORY_UNAVAILABLE' },
+                message: t('response.UnknownChatFetchError', { ns: 'error' }),
+                type: 'AgentRuntimeError' as const,
+              };
+              const key = messageMapKey(execContext);
+              const current = this.#get().dbMessagesMap[key] ?? [];
+              this.#get().replaceMessages(
+                current.map((row) =>
+                  row.id === sentTurn.assistantMessageId ? { ...row, error } : row,
+                ),
+                { context: execContext },
+              );
+              console.error('Could not load the saved turn history', cause);
+              await messageService
+                .updateMessage(sentTurn.assistantMessageId, { error }, execContext, {
+                  returnUpdatedMessage: true,
+                })
+                .catch(console.error);
+              return sentTurn;
+            }
+            const assistant = displayed.find(({ id }) => id === data.assistantMessageId);
+            runMessages = parse(assistant ? [...history, assistant] : history).flatList;
+          } else {
+            runMessages = displayMessageSelectors.getDisplayMessagesByKey(
+              messageMapKey(execContext),
+            )(this.#get());
+          }
 
           // When agents are @mentioned, inject a slim callAgent-only manifest
           // so the AI can delegate directly without activating the full agent-management tool
@@ -1374,10 +1577,11 @@ export class ConversationLifecycleActionImpl {
             executionContext: frozenExecutionContext,
             initialContext: mergedAgentRuntimeInitialContext,
             metadata: requestMetadata,
-            messages: displayMessages,
+            messages: runMessages,
             parentMessageId: data.assistantMessageId,
             parentMessageType: 'assistant',
             parentOperationId: operationId,
+            preserveRunBranch: Boolean(explicitParentId),
             inPortalThread: !!data.createdThreadId,
             skipCreateFirstMessage: true,
             skillContext: frozenSkillContext,
@@ -1401,13 +1605,7 @@ export class ConversationLifecycleActionImpl {
       }
     }
 
-    // Return result for callers who need message IDs
-    return {
-      assistantMessageId: data.assistantMessageId,
-      createdThreadId: data.createdThreadId,
-      createdTopicId: data.isCreateNewTopic ? data.topicId : undefined,
-      userMessageId: data.userMessageId,
-    };
+    return sentTurn;
   };
 
   async #executeDirectMentionRoute({
@@ -1589,11 +1787,14 @@ export class ConversationLifecycleActionImpl {
     const { agentId, topicId } = context;
     if (!topicId) return;
 
+    const usesPagedHistory =
+      !context.groupId && !context.threadId && (!context.scope || context.scope === 'main');
     const contextKey = messageMapKey(context as any);
     const dbMessages = dbMessageSelectors.getDbMessagesByKey(contextKey)(this.#get()) || [];
-    const messageIds = getCompressionCandidateMessageIds(dbMessages);
-
-    if (messageIds.length === 0) {
+    let messageIds = getCompressionCandidateMessageIds(dbMessages);
+    const displayed = displayMessageSelectors.getDisplayMessagesByKey(contextKey)(this.#get());
+    const historyHeadId = getMainHistoryHeadId(displayed, dbMessages);
+    if (messageIds.length === 0 || (usesPagedHistory && !historyHeadId)) {
       antdMessage.info(
         t('contextBudget.title.NO_CANDIDATES', {
           defaultValue: 'Nothing left to compress',
@@ -1629,18 +1830,38 @@ export class ConversationLifecycleActionImpl {
     let persistedCompressionGroupId: string | undefined;
 
     try {
+      if (usesPagedHistory && historyHeadId) {
+        const history = await messageService.getAgentHistoryWithFallback({
+          historyHeadId,
+          topicId,
+        });
+        const candidates = partitionContextMessages(history).candidateMessages;
+        if (!candidates.some(({ role }) => role !== 'compressedGroup')) {
+          this.#get().internal_dispatchMessage(
+            { type: 'deleteMessages', ids: [tempId] },
+            { operationId },
+          );
+          this.#get().completeOperation(operationId);
+          antdMessage.info(
+            t('contextBudget.title.NO_CANDIDATES', {
+              defaultValue: 'Nothing left to compress',
+              ns: 'error',
+            }),
+          );
+          return;
+        }
+        messageIds = candidates.map(({ id }) => id);
+      }
+      if (abortController.signal.aborted) throw createAbortError();
+
       // 1. Create compression group on server
       const result = await messageService.createCompressionGroup({
         agentId,
         messageIds,
         topicId,
       });
-      const { messageGroupId, messages: serverMessages, messagesToSummarize } = result;
+      const { messageGroupId, messagesToSummarize } = result;
       persistedCompressionGroupId = messageGroupId;
-
-      // Replace local pending group with server compression group
-      this.#get().replaceMessages(serverMessages, { context: context as any });
-      this.#get().associateMessageWithOperation(messageGroupId, operationId);
 
       // 2. Generate summary via LLM
       const agentConfig = agentSelectors.getAgentConfigById(agentId)(getAgentStoreState());
@@ -1654,10 +1875,12 @@ export class ConversationLifecycleActionImpl {
         onMessageHandle: (chunk) => {
           if (chunk.type === 'text') {
             summaryContent += chunk.text || '';
-            this.#get().internal_dispatchMessage(
-              { id: messageGroupId, type: 'updateMessage', value: { content: summaryContent } },
-              { operationId },
-            );
+            if (!usesPagedHistory) {
+              this.#get().internal_dispatchMessage(
+                { id: tempId, type: 'updateMessage', value: { content: summaryContent } },
+                { operationId },
+              );
+            }
           }
         },
         params: { ...compressionPayload, model, provider },
@@ -1669,11 +1892,26 @@ export class ConversationLifecycleActionImpl {
       const finalResult = await messageService.finalizeCompression({
         agentId,
         content: summaryContent,
+        ...(usesPagedHistory && { includeTimelineSnapshot: false }),
         messageGroupId,
         topicId,
       });
 
-      if (finalResult.messages) {
+      if (!usesPagedHistory) recordMessageArchive(contextKey, messageIds);
+      if (usesPagedHistory) {
+        const currentRows = this.#get().dbMessagesMap[contextKey] ?? [];
+        this.#get().replaceMessages(
+          currentRows.flatMap((row) => {
+            if (row.id === tempId) return [];
+            return [
+              row.id === finalResult.boundaryMessageId
+                ? { ...row, compressionBoundary: true }
+                : row,
+            ];
+          }),
+          { context: context as any },
+        );
+      } else if (finalResult.messages) {
         this.#get().replaceMessages(finalResult.messages, { context: context as any });
       }
 
@@ -1686,7 +1924,7 @@ export class ConversationLifecycleActionImpl {
             messageGroupId: persistedCompressionGroupId,
             topicId,
           });
-          this.#get().replaceMessages(messages, { context: context as any });
+          if (!usesPagedHistory) this.#get().replaceMessages(messages, { context: context as any });
         }
         this.#get().internal_dispatchMessage(
           { type: 'deleteMessages', ids: [tempId] },
@@ -1703,7 +1941,7 @@ export class ConversationLifecycleActionImpl {
             messageGroupId: persistedCompressionGroupId,
             topicId,
           });
-          this.#get().replaceMessages(messages, { context: context as any });
+          if (!usesPagedHistory) this.#get().replaceMessages(messages, { context: context as any });
         } catch (persistenceError) {
           console.error('[/compact] Failed to retain compression audit record:', persistenceError);
         }

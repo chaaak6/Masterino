@@ -1,7 +1,17 @@
 // @vitest-environment node
 import { type LobeChatDatabase } from '@lobechat/database';
 import { getTestDB } from '@lobechat/database/test-utils';
+import { eq } from 'drizzle-orm';
+import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { TaskModel } from '@/database/models/task';
+import { TaskTopicModel } from '@/database/models/taskTopic';
+import { TopicModel } from '@/database/models/topic';
+import { tasks, topics } from '@/database/schemas';
+import { runHeartbeatTick } from '@/server/services/taskRunner/heartbeatTick';
+import { runScheduleTick } from '@/server/services/taskRunner/scheduleTick';
+import { watchdog } from '@/server/workflows-hono/task/handlers/watchdog';
 
 import { taskRouter } from '../../task';
 import {
@@ -24,11 +34,13 @@ const mockExecAgent = vi.fn().mockResolvedValue({
   success: true,
   topicId: 'tpc_test',
 });
+const mockOperationActive = vi.fn().mockResolvedValue(true);
 const mockInterruptTask = vi.fn().mockResolvedValue({ success: true });
 vi.mock('@/server/services/aiAgent', () => ({
   AiAgentService: vi.fn().mockImplementation(() => ({
     execAgent: mockExecAgent,
     interruptTask: mockInterruptTask,
+    isTaskOperationActive: mockOperationActive,
   })),
 }));
 
@@ -61,13 +73,15 @@ describe('Task Router Integration', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    mockOperationActive.mockReset().mockResolvedValue(true);
+    mockInterruptTask.mockReset().mockResolvedValue({ success: true });
     serverDB = await getTestDB();
     testDB = serverDB;
     userId = await createTestUser(serverDB);
     testAgentId = await createTestAgent(serverDB, userId, 'agt_test');
     testTopicId = await createTestTopic(serverDB, userId, 'tpc_test');
     // Update mock to return the real topic ID
-    mockExecAgent.mockResolvedValue({
+    mockExecAgent.mockReset().mockResolvedValue({
       operationId: 'op_test',
       success: true,
       topicId: testTopicId,
@@ -238,14 +252,10 @@ describe('Task Router Integration', () => {
 
   describe('status transitions', () => {
     it('should transition backlog → running → paused → completed', async () => {
-      const task = await caller.create({ instruction: 'Test' });
+      const task = await caller.create({ assigneeAgentId: testAgentId, instruction: 'Test' });
 
-      // backlog → running
-      const running = await caller.updateStatus({
-        id: task.data.id,
-        status: 'running',
-      });
-      expect(running.data.status).toBe('running');
+      await caller.run({ id: task.data.id });
+      expect((await caller.find({ id: task.data.id })).data.status).toBe('running');
 
       // running → paused
       const paused = await caller.updateStatus({
@@ -349,6 +359,620 @@ describe('Task Router Integration', () => {
   });
 
   describe('run idempotency', () => {
+    const holdNextLaunch = (operationId = 'op_test') => {
+      const { promise: started, resolve: signalLaunch } = Promise.withResolvers<void>();
+      const { promise: finished, resolve: release } = Promise.withResolvers<void>();
+      mockExecAgent.mockImplementationOnce(async () => {
+        signalLaunch();
+        await finished;
+        return { operationId, success: true, topicId: testTopicId };
+      });
+      return { release, started };
+    };
+
+    it('rejects a second start before the first run has registered its topic', async () => {
+      const task = await caller.create({
+        assigneeAgentId: testAgentId,
+        instruction: 'Test',
+      });
+      const launch = holdNextLaunch();
+
+      const firstRun = caller.run({ id: task.data.id });
+      try {
+        await Promise.race([launch.started, firstRun]);
+        await expect(caller.run({ id: task.data.identifier })).rejects.toMatchObject({
+          code: 'CONFLICT',
+        });
+        expect(mockExecAgent).toHaveBeenCalledTimes(1);
+        expect((await caller.find({ id: task.data.id })).data.status).toBe('running');
+      } finally {
+        launch.release();
+        await firstRun;
+      }
+
+      const topics = await caller.getTopics({ id: task.data.id });
+      expect(topics.data).toHaveLength(1);
+    });
+
+    it('records the run before external dispatch can fail or finish', async () => {
+      const task = await caller.create({ assigneeAgentId: testAgentId, instruction: 'Test' });
+      mockInterruptTask.mockResolvedValueOnce({ operationInactive: false, success: false });
+      let linkedBeforeDispatch: unknown;
+      mockExecAgent.mockImplementationOnce(async ({ beforeHeterogeneousDispatch }) => {
+        await beforeHeterogeneousDispatch({ operationId: 'op_external', topicId: testTopicId });
+        [linkedBeforeDispatch] = (await caller.getTopics({ id: task.data.id })).data;
+        throw new Error('Device acknowledgement lost');
+      });
+
+      await expect(caller.run({ id: task.data.id })).rejects.toMatchObject({
+        code: 'INTERNAL_SERVER_ERROR',
+      });
+      expect(linkedBeforeDispatch).toMatchObject({ operationId: 'op_external', status: 'running' });
+      await expect(caller.run({ id: task.data.id })).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(mockExecAgent).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      { mode: 'schedule' as const, tick: runScheduleTick },
+      { mode: 'heartbeat' as const, tick: runHeartbeatTick },
+    ])('skips a $mode tick while a manual run is starting', async ({ mode, tick }) => {
+      const task = await caller.create({
+        assigneeAgentId: testAgentId,
+        instruction: 'Return the scheduled report',
+      });
+      await caller.update({
+        automationMode: mode,
+        heartbeatInterval: 600,
+        id: task.data.id,
+        schedulePattern: '0 8 * * *',
+        scheduleTimezone: 'Asia/Shanghai',
+      });
+      const launch = holdNextLaunch();
+      const manualRun = caller.run({ id: task.data.id });
+
+      try {
+        await Promise.race([launch.started, manualRun]);
+        await expect(tick(task.data.id, userId)).resolves.toEqual({
+          ran: false,
+          reason: 'in-flight',
+        });
+        expect(mockExecAgent).toHaveBeenCalledTimes(1);
+        expect((await caller.find({ id: task.data.id })).data.status).toBe('running');
+      } finally {
+        launch.release();
+        await manualRun;
+      }
+
+      expect((await caller.getTopics({ id: task.data.id })).data).toHaveLength(1);
+    });
+
+    it('allows another task to start while the first task is waiting for its runner', async () => {
+      const firstTask = await caller.create({
+        assigneeAgentId: testAgentId,
+        instruction: 'First independent task',
+      });
+      const otherTask = await caller.create({
+        assigneeAgentId: testAgentId,
+        instruction: 'Second independent task',
+      });
+      const otherTopic = await createTestTopic(serverDB, userId, 'tpc_other');
+      const launch = holdNextLaunch();
+      mockExecAgent.mockResolvedValueOnce({
+        operationId: 'op_other',
+        success: true,
+        topicId: otherTopic,
+      });
+      const firstRun = caller.run({ id: firstTask.data.id });
+
+      try {
+        await Promise.race([launch.started, firstRun]);
+        await expect(caller.run({ id: otherTask.data.id })).resolves.toMatchObject({
+          operationId: 'op_other',
+          success: true,
+        });
+      } finally {
+        launch.release();
+        await firstRun;
+      }
+
+      expect((await caller.getTopics({ id: firstTask.data.id })).data).toHaveLength(1);
+      expect((await caller.getTopics({ id: otherTask.data.id })).data).toHaveLength(1);
+    });
+
+    it('allows a paused run to continue once and keeps a single topic for it', async () => {
+      const task = await caller.create({
+        assigneeAgentId: testAgentId,
+        instruction: 'Task to pause and continue',
+      });
+      await caller.run({ id: task.data.id });
+      await caller.updateStatus({ id: task.data.id, status: 'paused' });
+
+      const launch = holdNextLaunch('op_resumed');
+      const continuation = { continueTopicId: testTopicId, id: task.data.id };
+      const firstResume = caller.run(continuation);
+      try {
+        await Promise.race([launch.started, firstResume]);
+        await expect(caller.run(continuation)).rejects.toMatchObject({ code: 'CONFLICT' });
+      } finally {
+        launch.release();
+        await firstResume;
+      }
+
+      expect(mockExecAgent).toHaveBeenCalledTimes(2);
+      const { data: topics } = await caller.getTopics({ id: task.data.id });
+      expect(topics).toHaveLength(1);
+      expect(topics[0]).toMatchObject({ operationId: 'op_resumed', status: 'running' });
+    });
+
+    it('preserves a backlog task whose startup lease is already held', async () => {
+      const prerequisite = await caller.create({ instruction: 'Complete the prerequisite' });
+      const task = await caller.create({
+        assigneeAgentId: testAgentId,
+        instruction: 'Run after the prerequisite',
+      });
+      await caller.addDependency({ dependsOnId: prerequisite.data.id, taskId: task.data.id });
+
+      const model = new TaskModel(serverDB, userId);
+      expect(await model.claimRunStart(task.data.id, 'manual-start')).not.toBeNull();
+      await caller.updateStatus({ id: prerequisite.data.id, status: 'completed' });
+
+      expect(mockExecAgent).not.toHaveBeenCalled();
+      expect((await caller.find({ id: task.data.id })).data).toMatchObject({
+        error: null,
+        status: 'backlog',
+      });
+      await model.releaseRunStart(task.data.id, 'manual-start');
+      await expect(caller.run({ id: task.data.id })).resolves.toMatchObject({ success: true });
+      expect((await caller.find({ id: task.data.id })).data.error).toBeNull();
+    });
+
+    it('does not resurrect a dependent canceled after claim and before execution', async () => {
+      const prerequisite = await caller.create({ instruction: 'Complete the prerequisite' });
+      const task = await caller.create({
+        assigneeAgentId: testAgentId,
+        instruction: 'Cancel after claim',
+      });
+      await caller.addDependency({ dependsOnId: prerequisite.data.id, taskId: task.data.id });
+      const begin = TaskModel.prototype.beginRunStart;
+      const guard = vi
+        .spyOn(TaskModel.prototype, 'beginRunStart')
+        .mockImplementationOnce(async function (this: TaskModel, ...args) {
+          await caller.updateStatus({ id: task.data.id, status: 'canceled' });
+          return begin.call(this, ...args);
+        });
+      try {
+        await caller.updateStatus({ id: prerequisite.data.id, status: 'completed' });
+        expect(mockExecAgent).not.toHaveBeenCalled();
+        expect((await caller.find({ id: task.data.id })).data).toMatchObject({
+          error: null,
+          status: 'canceled',
+        });
+      } finally {
+        guard.mockRestore();
+      }
+    });
+
+    it('stops a launch whose executor responds after the user pauses it', async () => {
+      const task = await caller.create({
+        assigneeAgentId: testAgentId,
+        instruction: 'Pause startup',
+      });
+      const launch = holdNextLaunch();
+      const running = caller.run({ id: task.data.id });
+      try {
+        await Promise.race([launch.started, running]);
+        await caller.updateStatus({ id: task.data.id, status: 'paused' });
+      } finally {
+        launch.release();
+      }
+      await expect(running).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(mockInterruptTask).toHaveBeenCalledOnce();
+      expect((await caller.getTopics({ id: task.data.id })).data).toHaveLength(0);
+      expect((await caller.find({ id: task.data.id })).data).toMatchObject({
+        error: null,
+        status: 'paused',
+      });
+    });
+
+    const createCheckpointDependency = async () => {
+      const parent = await caller.create({ instruction: 'Complete the prerequisite' });
+      const task = await caller.create({
+        assigneeAgentId: testAgentId,
+        instruction: 'Wait at checkpoint',
+        parentTaskId: parent.data.id,
+      });
+      await caller.addDependency({ dependsOnId: parent.data.id, taskId: task.data.id });
+      await caller.updateCheckpoint({
+        checkpoint: { tasks: { beforeIds: [task.data.identifier] } },
+        id: parent.data.id,
+      });
+      return { parent, task };
+    };
+
+    it('shows the checkpoint pause reason then clears it on manual resume', async () => {
+      const { parent, task } = await createCheckpointDependency();
+      await caller.updateStatus({ id: parent.data.id, status: 'completed' });
+      expect(mockExecAgent).not.toHaveBeenCalled();
+      expect((await caller.detail({ id: task.data.id })).data).toMatchObject({
+        error: null,
+        pauseReason: 'dependency-checkpoint',
+        status: 'paused',
+      });
+      await caller.run({ id: task.data.id });
+      expect((await caller.detail({ id: task.data.id })).data.pauseReason).toBeUndefined();
+    });
+
+    it('does not revoke a live startup lease at a dependency checkpoint', async () => {
+      const { parent, task } = await createCheckpointDependency();
+      const launch = holdNextLaunch();
+      const running = caller.run({ id: task.data.id });
+      try {
+        await Promise.race([launch.started, running]);
+        await caller.updateStatus({ id: parent.data.id, status: 'completed' });
+      } finally {
+        launch.release();
+      }
+      await expect(running).resolves.toMatchObject({ success: true });
+      expect(mockInterruptTask).not.toHaveBeenCalled();
+      expect((await caller.getTopics({ id: task.data.id })).data).toHaveLength(1);
+    });
+
+    it.each(['backlog', 'running'] as const)(
+      'recovers an abandoned %s startup at a dependency checkpoint',
+      async (status) => {
+        const { parent, task } = await createCheckpointDependency();
+        await serverDB
+          .update(tasks)
+          .set({ runStartLeaseExpiresAt: new Date(0), runStartLeaseId: 'abandoned', status })
+          .where(eq(tasks.id, task.data.id));
+        await caller.updateStatus({ id: parent.data.id, status: 'completed' });
+        expect(mockExecAgent).not.toHaveBeenCalled();
+        expect((await caller.detail({ id: task.data.id })).data).toMatchObject({
+          error: null,
+          pauseReason: 'dependency-checkpoint',
+          status: 'paused',
+        });
+        await expect(caller.run({ id: task.data.id })).resolves.toMatchObject({ success: true });
+        expect((await caller.getTopics({ id: task.data.id })).data).toHaveLength(1);
+      },
+    );
+
+    it('fences an expired checkpoint owner that later returns an operation', async () => {
+      const { parent, task } = await createCheckpointDependency();
+      const launch = holdNextLaunch();
+      const running = caller.run({ id: task.data.id });
+      try {
+        await Promise.race([launch.started, running]);
+        await serverDB
+          .update(tasks)
+          .set({ runStartLeaseExpiresAt: new Date(0) })
+          .where(eq(tasks.id, task.data.id));
+        await caller.updateStatus({ id: parent.data.id, status: 'completed' });
+      } finally {
+        launch.release();
+      }
+      await expect(running).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(mockInterruptTask).toHaveBeenCalledOnce();
+      expect((await caller.getTopics({ id: task.data.id })).data).toHaveLength(0);
+      expect((await caller.detail({ id: task.data.id })).data.pauseReason).toBe(
+        'dependency-checkpoint',
+      );
+    });
+
+    it('records a preparation error when a checkpoint resume fails', async () => {
+      const { parent, task } = await createCheckpointDependency();
+      await caller.updateStatus({ id: parent.data.id, status: 'completed' });
+      const prepare = vi
+        .spyOn(TaskModel.prototype, 'beginRunStart')
+        .mockRejectedValueOnce(new Error('Could not prepare task'));
+      try {
+        await expect(caller.run({ id: task.data.id })).rejects.toThrow();
+      } finally {
+        prepare.mockRestore();
+      }
+      expect((await caller.detail({ id: task.data.id })).data).toMatchObject({
+        error: 'Could not prepare task',
+        status: 'paused',
+      });
+      expect((await caller.detail({ id: task.data.id })).data.pauseReason).toBeUndefined();
+    });
+
+    it('arms a schedule without replacing an in-flight manual run', async () => {
+      const task = await caller.create({
+        assigneeAgentId: testAgentId,
+        instruction: 'Arm schedule',
+      });
+      const launch = holdNextLaunch();
+      const running = caller.run({ id: task.data.id });
+      try {
+        await Promise.race([launch.started, running]);
+        await caller.update({
+          automationMode: 'schedule',
+          id: task.data.id,
+          schedulePattern: '0 8 * * *',
+        });
+        const scheduled = await caller.updateStatus({ id: task.data.id, status: 'scheduled' });
+        expect(scheduled.data).toMatchObject({ automationMode: 'schedule', status: 'running' });
+        await expect(
+          caller.updateStatus({ id: task.data.id, status: 'backlog' }),
+        ).rejects.toMatchObject({ code: 'CONFLICT' });
+      } finally {
+        launch.release();
+      }
+      await expect(running).resolves.toMatchObject({ success: true });
+      expect(mockInterruptTask).not.toHaveBeenCalled();
+      expect((await caller.getTopics({ id: task.data.id })).data).toHaveLength(1);
+    });
+
+    it('interrupts an operation when topic registration rolls back', async () => {
+      const task = await caller.create({
+        assigneeAgentId: testAgentId,
+        instruction: 'Register topic',
+      });
+      const add = vi
+        .spyOn(TaskTopicModel.prototype, 'add')
+        .mockRejectedValueOnce(new Error('Topic write failed'));
+      try {
+        await expect(caller.run({ id: task.data.id })).rejects.toThrow();
+      } finally {
+        add.mockRestore();
+      }
+      expect(mockInterruptTask).toHaveBeenCalledWith({
+        operationId: 'op_test',
+        requireRemoteAcknowledgement: true,
+        topicId: testTopicId,
+      });
+      expect((await caller.find({ id: task.data.id })).data).toMatchObject({
+        currentTopicId: null,
+        error: 'Topic write failed',
+        status: 'paused',
+        totalTopics: 0,
+      });
+      await expect(caller.run({ id: task.data.id })).resolves.toMatchObject({ success: true });
+    });
+
+    it.each(['rejected', 'unconfirmed'] as const)(
+      'keeps running when interruption is %s and allows a second stop',
+      async (outcome) => {
+        const task = await caller.create({
+          assigneeAgentId: testAgentId,
+          instruction: 'Stop task',
+        });
+        await caller.run({ id: task.data.id });
+        if (outcome === 'rejected')
+          mockInterruptTask.mockRejectedValueOnce(new Error('Abort unavailable'));
+        else mockInterruptTask.mockResolvedValueOnce({ success: false });
+        await expect(
+          caller.updateStatus({ id: task.data.id, status: 'paused' }),
+        ).rejects.toMatchObject({ code: 'CONFLICT' });
+        expect((await caller.find({ id: task.data.id })).data.status).toBe('running');
+        expect((await caller.getTopics({ id: task.data.id })).data[0]?.status).toBe('running');
+        await expect(
+          caller.updateStatus({ id: task.data.id, status: 'paused' }),
+        ).resolves.toMatchObject({ data: { status: 'paused' } });
+        expect((await caller.getTopics({ id: task.data.id })).data[0]?.status).toBe('canceled');
+      },
+    );
+
+    it('requires explicit manual tracking to mark a task running without an operation', async () => {
+      const task = await caller.create({ instruction: 'Track external work' });
+      const update = { id: task.data.id, status: 'running' as const };
+      const results = await Promise.allSettled([
+        caller.updateStatus(update),
+        caller.updateStatus(update),
+      ]);
+      expect(results).toEqual(
+        Array(2).fill(
+          expect.objectContaining({
+            status: 'rejected',
+            reason: expect.objectContaining({ code: 'BAD_REQUEST' }),
+          }),
+        ),
+      );
+      expect((await caller.find({ id: task.data.id })).data.status).toBe('backlog');
+      await expect(caller.updateStatus({ ...update, trackManually: true })).resolves.toMatchObject({
+        data: { status: 'running' },
+      });
+      expect(mockExecAgent).not.toHaveBeenCalled();
+    });
+
+    it('revokes a timed-out startup lease so the task can be retried', async () => {
+      const task = await caller.create({
+        assigneeAgentId: testAgentId,
+        instruction: 'Time out startup',
+      });
+      await caller.update({ heartbeatTimeout: 1, id: task.data.id });
+      const launch = holdNextLaunch();
+      const hanging = caller.run({ id: task.data.id });
+      try {
+        await Promise.race([launch.started, hanging]);
+        await new TaskModel(serverDB, userId).update(task.data.id, {
+          lastHeartbeatAt: new Date(0),
+        });
+        expect((await caller.detail({ id: task.data.id })).data).toMatchObject({
+          error: 'Heartbeat timeout',
+          status: 'paused',
+        });
+        await expect(caller.run({ id: task.data.id })).resolves.toMatchObject({ success: true });
+      } finally {
+        launch.release();
+      }
+      await expect(hanging).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect((await caller.getTopics({ id: task.data.id })).data).toHaveLength(1);
+    });
+
+    it('does not pause a task whose running topic is already registered', async () => {
+      const prerequisite = await caller.create({ instruction: 'Complete the prerequisite' });
+      const task = await caller.create({
+        assigneeAgentId: testAgentId,
+        instruction: 'Start early',
+      });
+      await caller.addDependency({ dependsOnId: prerequisite.data.id, taskId: task.data.id });
+      await caller.run({ id: task.data.id });
+      // Models can transition to backlog independently of their existing topic.
+      await new TaskModel(serverDB, userId).updateStatus(task.data.id, 'backlog');
+
+      await caller.updateStatus({ id: prerequisite.data.id, status: 'completed' });
+
+      expect(mockExecAgent).toHaveBeenCalledTimes(1);
+      expect((await caller.find({ id: task.data.id })).data).toMatchObject({
+        error: null,
+        status: 'backlog',
+      });
+    });
+
+    it('retries a dependency startup abandoned in running and surfaces a second failure', async () => {
+      const prerequisite = await caller.create({ instruction: 'Complete the prerequisite' });
+      const task = await caller.create({
+        assigneeAgentId: testAgentId,
+        instruction: 'Recover an abandoned dependent',
+      });
+      await caller.addDependency({ dependsOnId: prerequisite.data.id, taskId: task.data.id });
+      await serverDB
+        .update(tasks)
+        .set({
+          runStartLeaseExpiresAt: new Date(0),
+          runStartLeaseId: 'abandoned-running',
+          status: 'running',
+        })
+        .where(eq(tasks.id, task.data.id));
+      mockExecAgent.mockRejectedValueOnce(new Error('Recovered executor failed'));
+
+      await caller.updateStatus({ id: prerequisite.data.id, status: 'completed' });
+
+      expect(mockExecAgent).toHaveBeenCalledOnce();
+      expect((await caller.find({ id: task.data.id })).data).toMatchObject({
+        error: 'Recovered executor failed',
+        status: 'paused',
+      });
+      expect((await caller.getTopics({ id: task.data.id })).data).toHaveLength(0);
+      await expect(caller.run({ id: task.data.id })).resolves.toMatchObject({ success: true });
+      expect((await caller.find({ id: task.data.id })).data.error).toBeNull();
+    });
+
+    it.each(['live lease', 'running topic'] as const)(
+      'preserves a running dependent protected by a %s',
+      async (protection) => {
+        const prerequisite = await caller.create({ instruction: 'Complete the prerequisite' });
+        const task = await caller.create({
+          assigneeAgentId: testAgentId,
+          instruction: 'Already starting',
+        });
+        await caller.addDependency({ dependsOnId: prerequisite.data.id, taskId: task.data.id });
+
+        if (protection === 'running topic') await caller.run({ id: task.data.id });
+        await serverDB
+          .update(tasks)
+          .set({
+            runStartLeaseExpiresAt:
+              protection === 'live lease' ? new Date(Date.now() + 60_000) : new Date(0),
+            runStartLeaseId: 'existing-run',
+            status: 'running',
+          })
+          .where(eq(tasks.id, task.data.id));
+        mockExecAgent.mockClear();
+
+        await caller.updateStatus({ id: prerequisite.data.id, status: 'completed' });
+
+        expect(mockExecAgent).not.toHaveBeenCalled();
+        expect((await caller.find({ id: task.data.id })).data).toMatchObject({
+          error: null,
+          status: 'running',
+        });
+      },
+    );
+
+    it('rechecks dependency eligibility if a user cancels the task after selection', async () => {
+      const prerequisite = await caller.create({ instruction: 'Complete the prerequisite' });
+      const task = await caller.create({
+        assigneeAgentId: testAgentId,
+        instruction: 'Cancel before launch',
+      });
+      await caller.addDependency({ dependsOnId: prerequisite.data.id, taskId: task.data.id });
+      const getUnlockedTasks = TaskModel.prototype.getUnlockedTasks;
+      const selection = vi
+        .spyOn(TaskModel.prototype, 'getUnlockedTasks')
+        .mockImplementationOnce(async function (this: TaskModel, id) {
+          const candidates = await getUnlockedTasks.call(this, id);
+          await this.updateStatus(task.data.id, 'canceled');
+          return candidates;
+        });
+
+      try {
+        await caller.updateStatus({ id: prerequisite.data.id, status: 'completed' });
+        expect(mockExecAgent).not.toHaveBeenCalled();
+        expect((await caller.find({ id: task.data.id })).data.status).toBe('canceled');
+      } finally {
+        selection.mockRestore();
+      }
+    });
+
+    it('keeps the completed launch when only its own lease has expired', async () => {
+      const task = await caller.create({ assigneeAgentId: testAgentId, instruction: 'Slow start' });
+      const launch = holdNextLaunch();
+      const running = caller.run({ id: task.data.id });
+
+      try {
+        await Promise.race([launch.started, running]);
+        await serverDB
+          .update(tasks)
+          .set({ runStartLeaseExpiresAt: new Date(0) })
+          .where(eq(tasks.id, task.data.id));
+      } finally {
+        launch.release();
+      }
+
+      await expect(running).resolves.toMatchObject({ success: true });
+      expect(mockInterruptTask).not.toHaveBeenCalled();
+      expect((await caller.getTopics({ id: task.data.id })).data).toHaveLength(1);
+    });
+
+    it('interrupts the previous launch when another owner has claimed the expired lease', async () => {
+      const task = await caller.create({ assigneeAgentId: testAgentId, instruction: 'Slow start' });
+      const model = new TaskModel(serverDB, userId);
+      const launch = holdNextLaunch();
+      const running = caller.run({ id: task.data.id });
+
+      try {
+        await Promise.race([launch.started, running]);
+        await serverDB
+          .update(tasks)
+          .set({ runStartLeaseExpiresAt: new Date(0) })
+          .where(eq(tasks.id, task.data.id));
+        expect(await model.claimRunStart(task.data.id, 'replacement-lease')).not.toBeNull();
+      } finally {
+        launch.release();
+      }
+
+      await expect(running).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(mockInterruptTask).toHaveBeenCalledOnce();
+      expect((await model.findById(task.data.id))?.status).toBe('running');
+      expect(await model.renewRunStart(task.data.id, 'replacement-lease')).toBe(true);
+    });
+
+    it('releases a lease when the database commits the claim but the caller loses its response', async () => {
+      const task = await caller.create({
+        assigneeAgentId: testAgentId,
+        instruction: 'Retry a lost claim',
+      });
+      const claim = TaskModel.prototype.claimRunStart;
+      vi.spyOn(TaskModel.prototype, 'claimRunStart').mockImplementationOnce(async function (
+        this: TaskModel,
+        id,
+        leaseId,
+      ) {
+        await claim.call(this, id, leaseId);
+        throw new Error('Claim response lost');
+      });
+
+      await expect(caller.run({ id: task.data.id })).rejects.toMatchObject({
+        code: 'INTERNAL_SERVER_ERROR',
+      });
+      expect(mockExecAgent).not.toHaveBeenCalled();
+      await expect(caller.run({ id: task.data.id })).resolves.toMatchObject({ success: true });
+      expect(mockExecAgent).toHaveBeenCalledOnce();
+    });
+
     it('should reject run when a topic is already running', async () => {
       const task = await caller.create({
         assigneeAgentId: testAgentId,
@@ -376,6 +1000,159 @@ describe('Task Router Integration', () => {
     });
   });
 
+  describe('startup recovery and stop isolation', () => {
+    it('starts the device quiet period when the current operation records its process', async () => {
+      const topicModel = new TopicModel(serverDB, userId);
+      const topicId = await createTestTopic(serverDB, userId);
+      const oldUpdate = new Date(Date.now() - 10 * 60_000);
+      await topicModel.updateMetadata(topicId, {
+        runningOperation: { assistantMessageId: 'asst-device', operationId: 'operation-current' },
+      });
+      await serverDB.update(topics).set({ updatedAt: oldUpdate }).where(eq(topics.id, topicId));
+
+      await topicModel.setRunningOperationDeviceProcess(topicId, 'operation-stale', 123);
+      expect(await topicModel.findById(topicId)).toMatchObject({ updatedAt: oldUpdate });
+
+      await topicModel.setRunningOperationDeviceProcess(topicId, 'operation-current', 456);
+      const topic = await topicModel.findById(topicId);
+      expect(topic?.metadata?.runningOperation).toMatchObject({ deviceProcessId: 456 });
+      expect(topic?.updatedAt.getTime()).toBeGreaterThan(oldUpdate.getTime());
+    });
+
+    const createAssigned = (instruction: string) =>
+      caller.create({ assigneeAgentId: testAgentId, instruction });
+
+    it.each(['completed', 'scheduled'] as const)(
+      'does not replace a newer %s state after an executor failure',
+      async (status) => {
+        const task = await createAssigned('Keep newer state');
+        mockExecAgent.mockImplementationOnce(async () => {
+          await new TaskModel(serverDB, userId).updateStatus(task.data.id, status);
+          throw new Error('Old operation failed');
+        });
+        await expect(caller.run({ id: task.data.id })).rejects.toThrow();
+        expect((await caller.find({ id: task.data.id })).data).toMatchObject({
+          error: null,
+          status,
+        });
+      },
+    );
+
+    it('keeps a healthy task unchanged when the requested continuation does not belong to it', async () => {
+      const task = await createAssigned('Reject stale continuations');
+      await expect(
+        caller.run({ continueTopicId: testTopicId, id: task.data.id }),
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      expect((await caller.find({ id: task.data.id })).data).toMatchObject({
+        error: null,
+        status: 'backlog',
+      });
+      expect(mockExecAgent).not.toHaveBeenCalled();
+    });
+
+    it('ignores an old completion arriving after a new operation registers', async () => {
+      const task = await createAssigned('Late completion belongs only to the original run');
+      await caller.run({ id: task.data.id });
+      await caller.updateStatus({ id: task.data.id, status: 'paused' });
+      const newTopic = await createTestTopic(serverDB, userId, 'tpc_new_run');
+      mockExecAgent.mockResolvedValueOnce({
+        operationId: 'op_new',
+        success: true,
+        topicId: newTopic,
+      });
+      await caller.run({ id: task.data.id });
+
+      const { TaskLifecycleService } = await vi.importActual<
+        typeof import('@/server/services/taskLifecycle')
+      >('@/server/services/taskLifecycle');
+      const lifecycle = new TaskLifecycleService(serverDB, userId);
+      await lifecycle.onTopicComplete({
+        operationId: 'op_test',
+        reason: 'done',
+        taskId: task.data.id,
+        taskIdentifier: task.data.identifier,
+        topicId: testTopicId,
+      });
+
+      const { data: topics } = await caller.getTopics({ id: task.data.id });
+      expect(topics.find((topic) => topic.id === testTopicId)?.status).toBe('canceled');
+      expect(topics.find((topic) => topic.id === newTopic)?.status).toBe('running');
+      expect((await caller.find({ id: task.data.id })).data).toMatchObject({
+        currentTopicId: newTopic,
+        status: 'running',
+      });
+    });
+
+    it('does not stamp the schedule cap while a paused task is still preparing', async () => {
+      const task = await createAssigned('Defer schedule arming');
+      const model = new TaskModel(serverDB, userId);
+      await model.update(task.data.id, { automationMode: 'schedule', status: 'paused' });
+      await model.claimRunStart(task.data.id, 'preparing');
+      expect(
+        (await caller.updateStatus({ id: task.data.id, status: 'scheduled' })).data.status,
+      ).toBe('paused');
+      expect((await caller.find({ id: task.data.id })).data.context).not.toHaveProperty(
+        'scheduler.scheduleStartedAt',
+      );
+    });
+
+    it('recovers a stopped worker with no heartbeat timeout before starting a new topic', async () => {
+      const task = await createAssigned('Recover abandoned native topic');
+      await caller.run({ id: task.data.id });
+      mockOperationActive.mockResolvedValueOnce(false);
+      const retryTopic = await createTestTopic(serverDB, userId, 'tpc_retry_after_worker_loss');
+      mockExecAgent.mockResolvedValueOnce({
+        operationId: 'op_retry',
+        success: true,
+        topicId: retryTopic,
+      });
+      await expect(caller.run({ id: task.data.id })).resolves.toMatchObject({
+        topicId: retryTopic,
+      });
+      const { data: topics } = await caller.getTopics({ id: task.data.id });
+      expect(topics.find((topic) => topic.id === testTopicId)?.status).toBe('timeout');
+      expect(topics.find((topic) => topic.id === retryTopic)?.status).toBe('running');
+    });
+
+    it('stops a topic after the runtime confirms that its operation is absent', async () => {
+      const task = await createAssigned('Stop missing runtime operation');
+      await caller.run({ id: task.data.id });
+      mockInterruptTask.mockResolvedValueOnce({ operationInactive: true, success: false });
+      await expect(
+        caller.updateStatus({ id: task.data.id, status: 'paused' }),
+      ).resolves.toMatchObject({ data: { status: 'paused' } });
+      expect((await caller.getTopics({ id: task.data.id })).data[0]?.status).toBe('canceled');
+    });
+
+    it.each(['completed', 'canceled'] as const)(
+      'records explicit %s status when an operation cannot be contacted',
+      async (status) => {
+        const task = await createAssigned('Respect terminal user action');
+        await caller.run({ id: task.data.id });
+        mockInterruptTask.mockRejectedValueOnce(new Error('Worker unreachable'));
+        await expect(caller.updateStatus({ id: task.data.id, status })).resolves.toMatchObject({
+          data: { status },
+        });
+        expect((await caller.getTopics({ id: task.data.id })).data[0]?.status).toBe('running');
+      },
+    );
+
+    it('clears the start lease and records topic timeout through the cron watchdog', async () => {
+      const task = await createAssigned('Run watchdog through its workflow handler');
+      await caller.run({ id: task.data.id });
+      const model = new TaskModel(serverDB, userId);
+      await model.update(task.data.id, { heartbeatTimeout: 10, lastHeartbeatAt: new Date(0) });
+      await model.claimRunStart(task.data.id, 'abandoned');
+      const app = new Hono().post('/watchdog', watchdog);
+      const response = await app.request('/watchdog', { method: 'POST' });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ failed: [task.data.identifier] });
+      expect(await model.renewRunStart(task.data.id, 'abandoned')).toBe(false);
+      expect((await caller.find({ id: task.data.id })).data.status).toBe('failed');
+      expect((await caller.getTopics({ id: task.data.id })).data[0]?.status).toBe('timeout');
+    });
+  });
+
   describe('run error rollback', () => {
     it('should rollback task status to paused on run failure', async () => {
       mockExecAgent.mockRejectedValueOnce(new Error('LLM failed'));
@@ -391,6 +1168,8 @@ describe('Task Router Integration', () => {
       const found = await caller.find({ id: task.data.id });
       expect(found.data.status).toBe('paused');
       expect(found.data.error).toContain('LLM failed');
+
+      await expect(caller.run({ id: task.data.id })).resolves.toMatchObject({ success: true });
     });
   });
 
@@ -423,6 +1202,21 @@ describe('Task Router Integration', () => {
       // Task should be paused
       const found = await caller.find({ id: task.data.id });
       expect(found.data.status).toBe('paused');
+    });
+
+    it('releases the startup lease when canceling an already registered topic', async () => {
+      const task = await caller.create({
+        assigneeAgentId: testAgentId,
+        instruction: 'Cancel topic',
+      });
+      await caller.run({ id: task.data.id });
+      const model = new TaskModel(serverDB, userId);
+      await model.claimRunStart(task.data.id, 'registering');
+      await caller.cancelTopic({ topicId: testTopicId });
+      expect(await model.renewRunStart(task.data.id, 'registering')).toBe(false);
+      await expect(
+        caller.run({ continueTopicId: testTopicId, id: task.data.id }),
+      ).resolves.toMatchObject({ success: true });
     });
 
     it('should reject cancel on non-running topic', async () => {
@@ -525,13 +1319,17 @@ describe('Task Router Integration', () => {
       expect(result.data.status).toBe('paused');
 
       // The running topic should have been interrupted
-      expect(mockInterruptTask).toHaveBeenCalledWith({ operationId: 'op_test' });
+      expect(mockInterruptTask).toHaveBeenCalledWith({
+        operationId: 'op_test',
+        requireRemoteAcknowledgement: true,
+        topicId: testTopicId,
+      });
 
       // Running again should succeed (no CONFLICT) because the topic was canceled
       mockExecAgent.mockResolvedValueOnce({
         operationId: 'op_test_2',
         success: true,
-        topicId: testTopicId,
+        topicId: await createTestTopic(serverDB, userId, 'tpc_retry'),
       });
 
       // Need to set back to a runnable status first
@@ -547,26 +1345,6 @@ describe('Task Router Integration', () => {
       // Task is in backlog, transition to paused — no topics to cancel
       await caller.updateStatus({ id: task.data.id, status: 'paused' });
       expect(mockInterruptTask).not.toHaveBeenCalled();
-    });
-
-    it('should skip cancellation when interrupt fails', async () => {
-      const task = await caller.create({
-        assigneeAgentId: testAgentId,
-        instruction: 'Test interrupt failure',
-      });
-
-      await caller.run({ id: task.data.id });
-
-      // Make interruptTask fail
-      mockInterruptTask.mockRejectedValueOnce(new Error('network error'));
-
-      // Transition task from running → paused
-      await caller.updateStatus({ id: task.data.id, status: 'paused' });
-
-      // The topic should still be running because interrupt failed
-      // so re-running should hit CONFLICT
-      await caller.updateStatus({ id: task.data.id, status: 'backlog' });
-      await expect(caller.run({ id: task.data.id })).rejects.toThrow(/already has a running topic/);
     });
   });
 
@@ -622,9 +1400,8 @@ describe('Task Router Integration', () => {
       // detail should auto-detect timeout and pause
       const detail = await caller.detail({ id: task.data.identifier });
       expect(detail.data.status).toBe('paused');
-      // Verify stale timeout error gets cleared via find
-      const found = await caller.find({ id: task.data.id });
-      expect(found.data.error).toBeNull();
+      expect(detail.data.error).toBe('Heartbeat timeout');
+      expect((await caller.getTopics({ id: task.data.id })).data[0]?.status).toBe('timeout');
     });
   });
 

@@ -1,3 +1,4 @@
+import type { TaskItem } from '@lobechat/types';
 import { TRPCError } from '@trpc/server';
 import debug from 'debug';
 import { and, eq } from 'drizzle-orm';
@@ -29,6 +30,14 @@ export type ScheduleTickSkipReason =
   | 'paused'
   | 'terminal';
 
+const skipReason = (task: TaskItem | undefined): ScheduleTickSkipReason | undefined => {
+  if (!task) return 'not-found';
+  if (task.automationMode !== 'schedule') return 'mode-changed';
+  if (!task.schedulePattern) return 'no-pattern';
+  if (isTerminal(task.status)) return 'terminal';
+  if (task.status === 'paused') return 'paused';
+};
+
 /**
  * Run a schedule tick — invoked by the QStash `/schedule-execute` HTTP handler
  * after the central `/schedule-dispatch` decided this task is due.
@@ -46,32 +55,20 @@ export async function runScheduleTick(
   // task row directly (creator-scoped, workspace-agnostic) to learn
   // `task.workspaceId`, then use it to instantiate downstream models so brief
   // writes / lifecycle hits land in the right workspace.
-  const [task] = await db
-    .select()
-    .from(tasks)
-    .where(and(eq(tasks.id, taskId), eq(tasks.createdByUserId, userId)))
-    .limit(1);
-  if (!task) {
-    log('skip task=%s reason=not-found', taskId);
-    return { ran: false, reason: 'not-found' };
-  }
+  const readTask = () =>
+    db
+      .select()
+      .from(tasks)
+      .where(and(eq(tasks.id, taskId), eq(tasks.createdByUserId, userId)))
+      .limit(1);
+  const skip = (reason: ScheduleTickSkipReason): ScheduleTickOutcome => {
+    log('skip task=%s reason=%s', taskId, reason);
+    return { ran: false, reason };
+  };
+  const [task] = await readTask();
+  const initialSkip = skipReason(task);
+  if (!task || initialSkip) return skip(initialSkip ?? 'not-found');
   const wsId = task.workspaceId ?? undefined;
-  if (task.automationMode !== 'schedule') {
-    log('skip task=%s reason=mode-changed (mode=%s)', taskId, task.automationMode);
-    return { ran: false, reason: 'mode-changed' };
-  }
-  if (!task.schedulePattern) {
-    log('skip task=%s reason=no-pattern', taskId);
-    return { ran: false, reason: 'no-pattern' };
-  }
-  if (isTerminal(task.status)) {
-    log('skip task=%s reason=terminal (status=%s)', taskId, task.status);
-    return { ran: false, reason: 'terminal' };
-  }
-  if (task.status === 'paused') {
-    log('skip task=%s reason=paused', taskId);
-    return { ran: false, reason: 'paused' };
-  }
 
   const briefModel = new BriefModel(db, userId, wsId);
   if (await briefModel.hasUnresolvedUrgentByTask(taskId)) {
@@ -110,7 +107,10 @@ export async function runScheduleTick(
           maxExecutions,
         );
         const taskModel = new TaskModel(db, userId, wsId);
-        await taskModel.updateStatus(taskId, 'completed', { completedAt: new Date() });
+        if (!(await taskModel.completeIdleSchedule(taskId, task.status))) {
+          const [current] = await readTask();
+          return skip(skipReason(current) ?? 'in-flight');
+        }
         return { ran: false, reason: 'max-executions-reached' };
       }
     }

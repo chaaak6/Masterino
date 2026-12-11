@@ -217,6 +217,19 @@ export default class Browser {
 
   private setupEventListeners(browserWindow: BrowserWindow): void {
     this.setupReadyToShowListener(browserWindow);
+    if (isMac && this.identifier === 'app') {
+      browserWindow.webContents.on('did-finish-load', () => {
+        if (!browserWindow.isDestroyed() && browserWindow.isVisible()) {
+          const { webContents } = browserWindow;
+          webContents.invalidate();
+          // A surface copy nudges the macOS compositor when invalidation alone
+          // leaves the translucent window blank after reloading the renderer.
+          void webContents.capturePage({ height: 1, width: 1, x: 0, y: 0 }).catch((error) => {
+            logger.debug('[app] Could not refresh compositor frame after renderer load:', error);
+          });
+        }
+      });
+    }
     this.setupCloseListener(browserWindow);
     this.setupFocusListener(browserWindow);
     this.setupFullscreenListener(browserWindow);

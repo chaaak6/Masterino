@@ -55,6 +55,7 @@ import {
   readLocalToolRecoveryTickets,
 } from '@/services/electron/localToolRecovery';
 import { messageService } from '@/services/message';
+import { recordMessageArchive } from '@/store/chat/slices/message/utils/pendingMessageWrites';
 import { type ChatStore } from '@/store/chat/store';
 import { getCompressionCandidateMessageIds } from '@/store/chat/utils/compression';
 import { getFileStoreState } from '@/store/file/store';
@@ -68,6 +69,52 @@ import { type StreamChunk } from './types/streaming';
 
 const log = debug('lobe-store:agent-executors');
 const createToolMessageId = createNanoId(12);
+
+const upsertRunMessage = (messages: UIChatMessage[], message: UIChatMessage): UIChatMessage[] =>
+  messages.some(({ id }) => id === message.id)
+    ? messages.map((current) => (current.id === message.id ? message : current))
+    : [...messages, message];
+
+const missingConfirmedToolExchange = (run: UIChatMessage[], snapshot: UIChatMessage[]) => {
+  const byId = new Map(snapshot.map((message) => [message.id, message]));
+  const runById = new Map(run.map((message) => [message.id, message]));
+  return run.some((message) => {
+    if (message.role !== 'tool' || !message.toolResultAcknowledged) return false;
+    const cached = byId.get(message.id);
+    if (
+      cached?.content !== message.content ||
+      !(cached?.toolResultAcknowledged || cached?.metadata?.toolLifecycle?.resultFingerprint)
+    ) {
+      return true;
+    }
+
+    const { parentId, tool_call_id } = message;
+    if (!parentId) return false;
+    const parent = runById.get(parentId);
+    if (parent?.role !== 'assistant') return false;
+    const cachedParent = byId.get(parentId);
+    return (
+      cachedParent?.role !== 'assistant' ||
+      (!!parent.tools?.some(({ id }) => id === tool_call_id) &&
+        !cachedParent.tools?.some(({ id }) => id === tool_call_id))
+    );
+  });
+};
+
+const applyRunCompression = (
+  messages: UIChatMessage[],
+  candidateIds: readonly string[],
+  group: UIChatMessage,
+) => {
+  const compressedIds = new Set(candidateIds);
+  const first = messages.findIndex(({ id }) => compressedIds.has(id));
+  if (first < 0) return messages;
+  return [
+    ...messages.slice(0, first),
+    group,
+    ...messages.slice(first + 1).filter(({ id }) => !compressedIds.has(id)),
+  ];
+};
 
 const combineAbortSignals = (
   ...signals: Array<AbortSignal | undefined>
@@ -196,8 +243,10 @@ export const createAgentExecutors = (context: {
   operationId: string;
   /** Registry winners captured once for the enclosing operation. */
   operationSkills?: OperationSkillSet['skills'];
+  preserveRunBranch?: boolean;
   parentId: string;
   skipCreateFirstMessage?: boolean;
+  selectReply?: boolean;
   /** ToolsEngine for expanding dynamically activated tools */
   toolsEngine?: ToolsEngine;
 }) => {
@@ -247,6 +296,51 @@ export const createAgentExecutors = (context: {
     return null;
   };
 
+  const createTaskMessage = async (value: CreateMessageParams, operationId: string) => {
+    const created = await context.get().optimisticCreateMessage(value, { operationId });
+    if (!created) return;
+    const time = value.createdAt ?? Date.now();
+    return (
+      created.messages?.find(({ id }) => id === created.id) ?? {
+        agentId: value.agentId,
+        content: value.content,
+        createdAt: time,
+        id: created.id,
+        metadata: value.metadata,
+        parentId: value.parentId,
+        role: 'task' as const,
+        topicId: value.topicId,
+        updatedAt: time,
+      }
+    );
+  };
+
+  const writeTaskMessage = async (message: UIChatMessage, content: string, operationId: string) => {
+    await context
+      .get()
+      .optimisticUpdateMessageContent(message.id, content, undefined, { operationId });
+    return { ...message, content };
+  };
+
+  const readSubAgentMessages = (run: UIChatMessage[], tasks: UIChatMessage[]) => {
+    const latest = context.get().dbMessagesMap[context.messageKey] ?? [];
+    const byId = new Map(latest.map((message) => [message.id, message]));
+    const history =
+      context.preserveRunBranch || missingConfirmedToolExchange(run, latest) || latest.length === 0
+        ? run
+        : latest;
+    // Status polling supplies the result even when the renderer page lacks its task row.
+    return tasks.reduce((messages, task) => {
+      const cached = byId.get(task.id);
+      return upsertRunMessage(messages, {
+        ...task,
+        ...cached,
+        content: task.content || cached?.content || '',
+        taskDetail: task.taskDetail ?? cached?.taskDetail,
+      });
+    }, history);
+  };
+
   const executors: Partial<Record<AgentInstruction['type'], InstructionExecutor>> = {
     /**
      * Custom call_llm executor
@@ -267,6 +361,7 @@ export const createAgentExecutors = (context: {
       );
 
       let assistantMessageId: string;
+      let assistantSeed: UIChatMessage | undefined;
 
       // Check if we should skip message creation:
       // - shouldSkipCreateMessage is true (e.g., regenerate mode)
@@ -312,6 +407,8 @@ export const createAgentExecutors = (context: {
             parentId: llmPayload.parentMessageId,
             provider: llmPayload.provider,
             role: 'assistant',
+            ...(context.selectReply &&
+              llmPayload.parentMessageId === context.parentId && { selectReply: true }),
             agentId: effectiveAgentId!,
             threadId: opContext.threadId,
             topicId: opContext.topicId ?? undefined,
@@ -323,15 +420,34 @@ export const createAgentExecutors = (context: {
           throw new Error('Failed to create assistant message');
         }
         assistantMessageId = assistantMessageItem.id;
+        const now = Date.now();
+        assistantSeed = assistantMessageItem.messages?.find(
+          ({ id }) => id === assistantMessageId,
+        ) ?? {
+          agentId: effectiveAgentId,
+          content: LOADING_FLAT,
+          createdAt: now,
+          id: assistantMessageId,
+          groupId: opContext.groupId,
+          metadata,
+          model: llmPayload.model,
+          parentId: llmPayload.parentMessageId,
+          provider: llmPayload.provider,
+          role: 'assistant',
+          threadId: opContext.threadId,
+          topicId: opContext.topicId ?? undefined,
+          updatedAt: now,
+        };
 
         if (isDesktop) {
           // Once the next assistant message exists durably, reloading must not
           // start the same continuation. Keep tickets up to that point.
-          const messages = context.get().dbMessagesMap[context.messageKey] ?? [];
-          const parent = messages.find(
-            (message) => message.id === llmPayload.parentMessageId && message.role === 'tool',
-          );
-          if (parent) {
+          const cachedMessages = context.get().dbMessagesMap[context.messageKey] ?? [];
+          const findMessage = (id: string | undefined) =>
+            llmPayload.messages.find((message) => message.id === id) ??
+            cachedMessages.find((message) => message.id === id);
+          const parent = findMessage(llmPayload.parentMessageId);
+          if (parent?.role === 'tool') {
             const tickets = readLocalToolRecoveryTickets();
             if (parent.plugin?.identifier === LocalSystemIdentifier) {
               logToolHandoff('renderer_continuation_prepared', {
@@ -346,7 +462,7 @@ export const createAgentExecutors = (context: {
               });
             }
             for (const ticket of tickets) {
-              const toolMessage = messages.find((message) => message.id === ticket.messageId);
+              const toolMessage = findMessage(ticket.messageId);
               if (
                 toolMessage?.role === 'tool' &&
                 toolMessage.parentId === parent.parentId &&
@@ -362,6 +478,12 @@ export const createAgentExecutors = (context: {
         // Associate the assistant message with the operation for UI loading states
         context.get().associateMessageWithOperation(assistantMessageId, context.operationId);
       }
+
+      assistantSeed ??=
+        state.messages.find(({ id }) => id === assistantMessageId) ??
+        context
+          .get()
+          .dbMessagesMap[context.messageKey]?.find(({ id }) => id === assistantMessageId);
 
       log(`${stagePrefix} Created assistant message, id: %s`, assistantMessageId);
 
@@ -575,6 +697,8 @@ export const createAgentExecutors = (context: {
       const messages = llmPayload.messages.filter((message) => message.id !== assistantMessageId);
 
       const contextBudgetEvents: AgentEvent[] = [];
+      let compressedRunMessages: UIChatMessage[] | undefined;
+      let finishedAssistant: Partial<UIChatMessage> | undefined;
       let contextBudgetAttemptState = state.metadata?.contextBudget?.attemptState as
         | ContextBudgetAttemptState
         | undefined;
@@ -692,6 +816,12 @@ export const createAgentExecutors = (context: {
           return { outcome: transaction.outcome, payload: budgetPayload };
         }
 
+        const group =
+          transaction.finalizedMessages.find(({ id }) => id === transaction.groupId) ??
+          transaction.providerMessages.find(({ id }) => id === transaction.groupId);
+        if (group) compressedRunMessages = applyRunCompression(state.messages, messageIds, group);
+
+        recordMessageArchive(context.messageKey, messageIds);
         context.get().replaceMessages(transaction.finalizedMessages, {
           context: operation.context,
         });
@@ -817,23 +947,25 @@ export const createAgentExecutors = (context: {
           finalUsage = result.usage;
           finalToolCalls = result.toolCalls;
 
+          const assistantUpdate = {
+            tools: result.tools,
+            reasoning: result.metadata.reasoning,
+            search: result.metadata.search,
+            imageList: result.metadata.imageList,
+            metadata: {
+              ...result.metadata.usage,
+              ...result.metadata.performance,
+              performance: result.metadata.performance,
+              usage: result.metadata.usage,
+              finishType: finishReason ?? result.metadata.finishType,
+              ...(result.metadata.isMultimodal && { isMultimodal: true }),
+            },
+          };
+          finishedAssistant = { ...assistantUpdate, content: result.content };
           await optimisticUpdateMessageContent(
             assistantMessageId,
             result.content,
-            {
-              tools: result.tools,
-              reasoning: result.metadata.reasoning,
-              search: result.metadata.search,
-              imageList: result.metadata.imageList,
-              metadata: {
-                ...result.metadata.usage,
-                ...result.metadata.performance,
-                performance: result.metadata.performance,
-                usage: result.metadata.usage,
-                finishType: finishReason ?? result.metadata.finishType,
-                ...(result.metadata.isMultimodal && { isMultimodal: true }),
-              },
-            },
+            assistantUpdate,
             { operationId: context.operationId },
           );
         },
@@ -863,8 +995,29 @@ export const createAgentExecutors = (context: {
         Object.keys(context.get().dbMessagesMap),
       );
 
-      // Get updated assistant message to extract usage/cost information
-      const assistantMessage = latestMessages.find((m) => m.id === assistantMessageId);
+      const cachedAssistant = latestMessages.find(({ id }) => id === assistantMessageId);
+      const assistantRow = cachedAssistant ?? (finishedAssistant && assistantSeed);
+      const assistantMessage =
+        assistantRow &&
+        (finishedAssistant
+          ? {
+              ...assistantRow,
+              ...finishedAssistant,
+              metadata: { ...assistantRow.metadata, ...finishedAssistant.metadata },
+            }
+          : assistantRow);
+      // Compression replaces only the candidate rows in the run that produced the request.
+      // A renderer refresh can omit a confirmed tool or even the assistant that requested it.
+      const runHistory =
+        compressedRunMessages ??
+        (context.preserveRunBranch ||
+        (!cachedAssistant && finishedAssistant) ||
+        missingConfirmedToolExchange(state.messages, latestMessages)
+          ? state.messages
+          : latestMessages);
+      const runMessages = assistantMessage
+        ? upsertRunMessage(runHistory, assistantMessage)
+        : runHistory;
 
       const toolCalls = tools || [];
 
@@ -895,7 +1048,7 @@ export const createAgentExecutors = (context: {
       // Accumulate usage and cost to state
       const newState = {
         ...state,
-        messages: latestMessages,
+        messages: runMessages,
         // The next intervention check must use the manifests offered to this model turn,
         // including tools activated after the runtime's initial manifest map was built.
         toolManifestMap: {
@@ -1020,15 +1173,17 @@ export const createAgentExecutors = (context: {
       // runtime operation is anchored to the assistant message.
       const latestMessages = context.get().dbMessagesMap[context.messageKey] || [];
       const existingToolMessage = payload.skipCreateToolMessage
-        ? latestMessages.find((m) => m.id === payload.parentMessageId)
+        ? (latestMessages.find((m) => m.id === payload.parentMessageId && m.role === 'tool') ??
+          state.messages.find((m) => m.id === payload.parentMessageId && m.role === 'tool'))
         : undefined;
+      const requestedAssistantId = existingToolMessage?.parentId ?? payload.parentMessageId;
+      const isRequestedAssistant = (m: UIChatMessage) =>
+        m.id === requestedAssistantId && m.role === 'assistant';
+      const runAssistant = state.messages.find(isRequestedAssistant);
+      const cachedAssistant = latestMessages.find(isRequestedAssistant);
       const assistantMessage =
-        latestMessages.find((m) => m.id === payload.parentMessageId && m.role === 'assistant') ??
-        (existingToolMessage?.parentId
-          ? latestMessages.find(
-              (m) => m.id === existingToolMessage.parentId && m.role === 'assistant',
-            )
-          : undefined) ??
+        runAssistant ??
+        cachedAssistant ??
         (opContext.messageId
           ? latestMessages.find((m) => m.id === opContext.messageId && m.role === 'assistant')
           : undefined) ??
@@ -1127,7 +1282,7 @@ export const createAgentExecutors = (context: {
             toolCall: chatToolPayload,
           })
           .finally(lifecycleSignal.cleanup);
-        const { executionTimeMs: executionTime, result } = receipt;
+        const { committedResult, executionTimeMs: executionTime, result } = receipt;
 
         const executionContext =
           context.get().operations[context.operationId]?.metadata.executionContext;
@@ -1154,6 +1309,7 @@ export const createAgentExecutors = (context: {
               pluginState: result.state,
             },
             updateContext,
+            { returnUpdatedMessage: true },
           );
           await context.get().optimisticUpdateMessagePlugin(
             toolMessageId,
@@ -1161,6 +1317,7 @@ export const createAgentExecutors = (context: {
               intervention: { status: 'pending' },
             },
             updateContext,
+            { returnUpdatedMessage: true },
           );
           return {
             events: [
@@ -1191,10 +1348,29 @@ export const createAgentExecutors = (context: {
 
         events.push({ id: chatToolPayload.id, result, type: 'tool_result' });
 
-        // The message adapter already projected the committed result into the renderer store.
-        const updatedMessages = context.get().dbMessagesMap[context.messageKey] || [];
-
-        const newState = { ...state, messages: updatedMessages };
+        const newState = { ...state };
+        if (committedResult) {
+          const now = Date.now();
+          const toolMessage: UIChatMessage = {
+            createdAt: now,
+            ...existingToolMessage,
+            ...committedResult,
+            agentId: getEffectiveAgentId(),
+            groupId: assistantMessage?.groupId ?? opContext.groupId,
+            id: toolMessageId,
+            parentId: toolMessageParentId,
+            plugin: chatToolPayload,
+            role: 'tool',
+            threadId: opContext.threadId,
+            tool_call_id: chatToolPayload.id,
+            toolResultAcknowledged: true,
+            topicId: opContext.topicId ?? undefined,
+            updatedAt: now,
+          };
+          // Carry the acknowledged result into the run even if a refresh removed its local row.
+          const runMessages = !runAssistant && cachedAssistant ? latestMessages : state.messages;
+          newState.messages = upsertRunMessage(runMessages, toolMessage);
+        }
         if (
           result.success &&
           chatToolPayload.identifier === 'lobe-skills' &&
@@ -1637,7 +1813,7 @@ export const createAgentExecutors = (context: {
         // 1. Create task message as placeholder
         // IMPORTANT: Use operation context's agentId (current agent) for message creation
         // This ensures the task message appears in the current conversation
-        const taskMessageResult = await context.get().optimisticCreateMessage(
+        const createdTask = await createTaskMessage(
           {
             agentId, // Use current agent's ID (not targetAgentId)
             content: '',
@@ -1651,10 +1827,10 @@ export const createAgentExecutors = (context: {
             role: 'task',
             topicId,
           },
-          { operationId: state.operationId },
+          state.operationId,
         );
 
-        if (!taskMessageResult) {
+        if (!createdTask) {
           log('[%s] Failed to create task message', taskLogId);
           return {
             events,
@@ -1680,7 +1856,11 @@ export const createAgentExecutors = (context: {
           };
         }
 
-        const taskMessageId = taskMessageResult.id;
+        let taskMessage = createdTask;
+        const taskMessageId = taskMessage.id;
+        const updateTaskContent = async (content: string) => {
+          taskMessage = await writeTaskMessage(taskMessage, content, state.operationId);
+        };
         log('[%s] Created task message: %s', taskLogId, taskMessageId);
 
         // 2. Create and execute task on server
@@ -1697,17 +1877,11 @@ export const createAgentExecutors = (context: {
 
         if (!createResult.success) {
           log('[%s] Failed to create task: %s', taskLogId, createResult.error);
-          await context
-            .get()
-            .optimisticUpdateMessageContent(
-              taskMessageId,
-              `Task creation failed: ${createResult.error}`,
-              undefined,
-              { operationId: state.operationId },
-            );
+          await updateTaskContent(`Task creation failed: ${createResult.error}`);
+          const updatedMessages = readSubAgentMessages(state.messages, [taskMessage]);
           return {
             events,
-            newState: state,
+            newState: { ...state, messages: updatedMessages },
             nextContext: {
               payload: {
                 parentMessageId,
@@ -1720,7 +1894,7 @@ export const createAgentExecutors = (context: {
               } as SubAgentResultPayload,
               phase: 'sub_agent_result',
               session: {
-                messageCount: state.messages.length,
+                messageCount: updatedMessages.length,
                 sessionId: state.operationId,
                 status: 'running',
                 stepCount: state.stepCount + 1,
@@ -1751,16 +1925,9 @@ export const createAgentExecutors = (context: {
             }
 
             // Update task message to cancelled state
-            await context
-              .get()
-              .optimisticUpdateMessageContent(
-                taskMessageId,
-                'Task was cancelled by user.',
-                undefined,
-                { operationId: state.operationId },
-              );
+            await updateTaskContent('Task was cancelled by user.');
 
-            const updatedMessages = context.get().dbMessagesMap[context.messageKey] || [];
+            const updatedMessages = readSubAgentMessages(state.messages, [taskMessage]);
             return {
               events,
               newState: { ...state, messages: updatedMessages },
@@ -1791,6 +1958,7 @@ export const createAgentExecutors = (context: {
 
           // Update taskDetail in message if available
           if (status.taskDetail) {
+            taskMessage = { ...taskMessage, taskDetail: status.taskDetail };
             context.get().internal_dispatchMessage(
               {
                 id: taskMessageId,
@@ -1805,13 +1973,9 @@ export const createAgentExecutors = (context: {
           if (status.status === 'completed') {
             log('[%s] Task completed successfully', taskLogId);
             if (status.result) {
-              await context
-                .get()
-                .optimisticUpdateMessageContent(taskMessageId, status.result, undefined, {
-                  operationId: state.operationId,
-                });
+              await updateTaskContent(status.result);
             }
-            const updatedMessages = context.get().dbMessagesMap[context.messageKey] || [];
+            const updatedMessages = readSubAgentMessages(state.messages, [taskMessage]);
             return {
               events,
               newState: { ...state, messages: updatedMessages },
@@ -1840,15 +2004,8 @@ export const createAgentExecutors = (context: {
             // Extract error message (error is always a string in TaskStatusResult)
             const errorMessage = status.error || 'Unknown error';
             log('[%s] Task failed: %s', taskLogId, errorMessage);
-            await context
-              .get()
-              .optimisticUpdateMessageContent(
-                taskMessageId,
-                `Task failed: ${errorMessage}`,
-                undefined,
-                { operationId: state.operationId },
-              );
-            const updatedMessages = context.get().dbMessagesMap[context.messageKey] || [];
+            await updateTaskContent(`Task failed: ${errorMessage}`);
+            const updatedMessages = readSubAgentMessages(state.messages, [taskMessage]);
             return {
               events,
               newState: { ...state, messages: updatedMessages },
@@ -1877,12 +2034,8 @@ export const createAgentExecutors = (context: {
             log('[%s] Task was cancelled', taskLogId);
             // Note: Don't fail the operation here - it was cancelled intentionally
             // The cancel handler already updated the message
-            await context
-              .get()
-              .optimisticUpdateMessageContent(taskMessageId, 'Task was cancelled', undefined, {
-                operationId: state.operationId,
-              });
-            const updatedMessages = context.get().dbMessagesMap[context.messageKey] || [];
+            await updateTaskContent('Task was cancelled');
+            const updatedMessages = readSubAgentMessages(state.messages, [taskMessage]);
             return {
               events,
               newState: { ...state, messages: updatedMessages },
@@ -1922,16 +2075,9 @@ export const createAgentExecutors = (context: {
           log('[%s] Failed to interrupt timed out task: %O', taskLogId, err);
         }
 
-        await context
-          .get()
-          .optimisticUpdateMessageContent(
-            taskMessageId,
-            `Task timeout after ${maxWait}ms`,
-            undefined,
-            { operationId: state.operationId },
-          );
+        await updateTaskContent(`Task timeout after ${maxWait}ms`);
 
-        const updatedMessages = context.get().dbMessagesMap[context.messageKey] || [];
+        const updatedMessages = readSubAgentMessages(state.messages, [taskMessage]);
         return {
           events,
           newState: { ...state, messages: updatedMessages },
@@ -2030,7 +2176,8 @@ export const createAgentExecutors = (context: {
         };
       }
 
-      // Execute all tasks in parallel
+      // Keep the task rows in dispatch order, regardless of when each finishes.
+      const taskMessages: UIChatMessage[] = [];
       const results = await pMap(
         tasks,
         async (task, taskIndex) => {
@@ -2039,7 +2186,7 @@ export const createAgentExecutors = (context: {
 
           try {
             // 1. Create task message as placeholder
-            const taskMessageResult = await context.get().optimisticCreateMessage(
+            const createdTask = await createTaskMessage(
               {
                 agentId,
                 content: '',
@@ -2049,10 +2196,10 @@ export const createAgentExecutors = (context: {
                 role: 'task',
                 topicId,
               },
-              { operationId: state.operationId },
+              state.operationId,
             );
 
-            if (!taskMessageResult) {
+            if (!createdTask) {
               log('[%s] Failed to create task message', taskLogId);
               return {
                 error: 'Failed to create task message',
@@ -2062,7 +2209,15 @@ export const createAgentExecutors = (context: {
               };
             }
 
-            const taskMessageId = taskMessageResult.id;
+            taskMessages[taskIndex] = createdTask;
+            const taskMessageId = createdTask.id;
+            const updateTaskContent = async (content: string) => {
+              taskMessages[taskIndex] = await writeTaskMessage(
+                taskMessages[taskIndex],
+                content,
+                state.operationId,
+              );
+            };
             log('[%s] Created task message: %s', taskLogId, taskMessageId);
 
             // 2. Create and execute task on server
@@ -2078,14 +2233,7 @@ export const createAgentExecutors = (context: {
             if (!createResult.success) {
               log('[%s] Failed to create task: %s', taskLogId, createResult.error);
               // Update task message with error
-              await context
-                .get()
-                .optimisticUpdateMessageContent(
-                  taskMessageId,
-                  `Task creation failed: ${createResult.error}`,
-                  undefined,
-                  { operationId: state.operationId },
-                );
+              await updateTaskContent(`Task creation failed: ${createResult.error}`);
               return {
                 error: createResult.error,
                 success: false,
@@ -2116,14 +2264,7 @@ export const createAgentExecutors = (context: {
                 }
 
                 // Update task message to cancelled state
-                await context
-                  .get()
-                  .optimisticUpdateMessageContent(
-                    taskMessageId,
-                    'Task was cancelled by user.',
-                    undefined,
-                    { operationId: state.operationId },
-                  );
+                await updateTaskContent('Task was cancelled by user.');
 
                 return {
                   error: 'Operation cancelled',
@@ -2139,6 +2280,10 @@ export const createAgentExecutors = (context: {
 
               // Update taskDetail in message if available
               if (status.taskDetail) {
+                taskMessages[taskIndex] = {
+                  ...taskMessages[taskIndex],
+                  taskDetail: status.taskDetail,
+                };
                 context.get().internal_dispatchMessage(
                   {
                     id: taskMessageId,
@@ -2154,11 +2299,7 @@ export const createAgentExecutors = (context: {
                 log('[%s] Task completed successfully', taskLogId);
                 // 5. Update task message with result
                 if (status.result) {
-                  await context
-                    .get()
-                    .optimisticUpdateMessageContent(taskMessageId, status.result, undefined, {
-                      operationId: state.operationId,
-                    });
+                  await updateTaskContent(status.result);
                 }
                 return {
                   result: status.result,
@@ -2172,14 +2313,7 @@ export const createAgentExecutors = (context: {
                 const errorMessage = status.error || 'Unknown error';
                 log('[%s] Task failed: %s', taskLogId, errorMessage);
                 // Update task message with error
-                await context
-                  .get()
-                  .optimisticUpdateMessageContent(
-                    taskMessageId,
-                    `Task failed: ${errorMessage}`,
-                    undefined,
-                    { operationId: state.operationId },
-                  );
+                await updateTaskContent(`Task failed: ${errorMessage}`);
                 return {
                   error: status.error,
                   success: false,
@@ -2192,11 +2326,7 @@ export const createAgentExecutors = (context: {
                 log('[%s] Task was cancelled', taskLogId);
                 // Note: Don't fail the operation here - it was cancelled intentionally
                 // The cancel handler already updated the message
-                await context
-                  .get()
-                  .optimisticUpdateMessageContent(taskMessageId, 'Task was cancelled', undefined, {
-                    operationId: state.operationId,
-                  });
+                await updateTaskContent('Task was cancelled');
                 return {
                   error: 'Task was cancelled',
                   success: false,
@@ -2221,14 +2351,7 @@ export const createAgentExecutors = (context: {
             }
 
             // Update task message with timeout error
-            await context
-              .get()
-              .optimisticUpdateMessageContent(
-                taskMessageId,
-                `Task timeout after ${maxWait}ms`,
-                undefined,
-                { operationId: state.operationId },
-              );
+            await updateTaskContent(`Task timeout after ${maxWait}ms`);
 
             return {
               error: `Task timeout after ${maxWait}ms`,
@@ -2251,8 +2374,7 @@ export const createAgentExecutors = (context: {
 
       log('[%s][exec_sub_agents] All tasks completed, results: %O', sessionLogId, results);
 
-      // Get latest messages from store
-      const updatedMessages = context.get().dbMessagesMap[context.messageKey] || [];
+      const updatedMessages = readSubAgentMessages(state.messages, taskMessages);
       const newState = { ...state, messages: updatedMessages };
 
       // Return sub_agents_batch_result phase
@@ -2373,7 +2495,9 @@ export const createAgentExecutors = (context: {
       }
 
       // Find the latest assistant message to attach the compression operation
-      const latestAssistantMessage = dbMessages.findLast((m) => m.role === 'assistant');
+      const latestAssistantMessage = (context.preserveRunBranch ? messages : dbMessages).findLast(
+        (m) => m.role === 'assistant',
+      );
       const assistantMessageId = latestAssistantMessage?.id;
 
       log(
@@ -2460,13 +2584,21 @@ export const createAgentExecutors = (context: {
         }
         context.get().completeOperation(summaryOperation.operationId);
 
-        const compressedMessages = transaction.finalizedMessages;
+        const group = transaction.finalizedMessages.find(({ id }) => id === transaction.groupId);
+        const compressedMessages =
+          context.preserveRunBranch ||
+          missingConfirmedToolExchange(messages, transaction.finalizedMessages)
+            ? group
+              ? applyRunCompression(messages, messageIds, group)
+              : transaction.providerMessages
+            : transaction.finalizedMessages;
         const groupId = transaction.groupId;
         // Use the latest assistant message ID (before compression) as parentMessageId for next call_llm
         const parentMessageId = assistantMessageId;
 
         // 6. Update UI with finalized messages (includes compressedGroup with summary)
-        context.get().replaceMessages(compressedMessages, { context: opContext });
+        recordMessageArchive(context.messageKey, messageIds);
+        context.get().replaceMessages(transaction.finalizedMessages, { context: opContext });
 
         log(
           `${stagePrefix} Compression complete. groupId=%s, parentMessageId=%s`,

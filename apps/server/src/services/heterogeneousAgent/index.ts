@@ -35,6 +35,7 @@ export interface HeterogeneousIngestParams {
 export interface HeterogeneousFinishParams {
   agentType: HeterogeneousAgentType;
   error?: { message: string; type: string };
+  final?: true;
   operationId: string;
   result: HeterogeneousFinishResult;
   /**
@@ -117,8 +118,14 @@ export class HeterogeneousAgentService {
     // Persistence failures throw so the CLI BatchIngester retries the batch;
     // events that already landed are skipped via the handler's idempotency
     // map keyed on (stepIndex, type, timestamp).
+    let persistedEvents: AgentStreamEvent[];
     try {
-      await this.persistenceHandler.ingest({ assistantMessageId, events, operationId, topicId });
+      persistedEvents = await this.persistenceHandler.ingest({
+        assistantMessageId,
+        events,
+        operationId,
+        topicId,
+      });
     } catch (err) {
       if (err instanceof StaleHeteroOperationError) {
         log(
@@ -135,9 +142,8 @@ export class HeterogeneousAgentService {
     // Sequential publish preserves stepIndex ordering — Redis XADD itself is
     // serialized but awaiting in-order avoids interleaving with concurrent
     // ingest batches sharing the same operationId.
-    for (const event of events) {
-      // Each event already carries operationId; pass through unchanged so the
-      // wire shape on the WS side is identical to gateway-driven runs.
+    for (const event of persistedEvents) {
+      // The persistence handler attaches the exact assistant row to stream_start.
       await this.streamEventManager.publishStreamEvent(operationId, {
         data: event.data,
         stepIndex: event.stepIndex,
@@ -146,8 +152,8 @@ export class HeterogeneousAgentService {
     }
   }
 
-  async heteroFinish(params: HeterogeneousFinishParams): Promise<void> {
-    const { agentType, error, operationId, result, sessionId, topicId } = params;
+  async heteroFinish(params: HeterogeneousFinishParams): Promise<string | undefined> {
+    const { agentType, error, final, operationId, result, sessionId, topicId } = params;
 
     log(
       'heteroFinish: user=%s topic=%s op=%s type=%s result=%s sessionId=%s',
@@ -195,13 +201,15 @@ export class HeterogeneousAgentService {
     // completion — mirrors RuntimeExecutors cleanup for the normal LLM path.
     // Transport-level retries of the same result are accepted: BotCallbackService
     // reads the latest DB content each time, so duplicates are idempotent.
-    if (result === 'cancelled') return;
+    if (result === 'cancelled' && !final) return;
 
     let completionWebhook: AgentHookWebhook | undefined;
     let assistantMessageId: string | undefined;
     try {
       const topic = await this.topicModel.findById(topicId);
-      completionWebhook = topic?.metadata?.runningOperation?.completionWebhook;
+      const running = topic?.metadata?.runningOperation;
+      const matchingRun = running?.operationId === operationId ? running : undefined;
+      completionWebhook = matchingRun?.completionWebhook;
       // Prefer heteroCurrentMsgId — the persistence handler updates this pointer
       // on every step boundary, so it refers to the LAST assistant message with
       // the complete final content.  Fall back to the initial placeholder id
@@ -211,7 +219,7 @@ export class HeterogeneousAgentService {
       assistantMessageId =
         currentMsgRef?.operationId === operationId
           ? currentMsgRef.msgId
-          : topic?.metadata?.runningOperation?.assistantMessageId;
+          : matchingRun?.assistantMessageId;
       await this.topicModel.completeRunningOperation(
         topicId,
         operationId,
@@ -221,18 +229,21 @@ export class HeterogeneousAgentService {
       log('heteroFinish: failed to persist terminal topic state (non-fatal): %O', err);
     }
 
+    let lastAssistantContent: string | undefined;
+    if (assistantMessageId && (result === 'success' || completionWebhook?.url)) {
+      try {
+        const message = await this.messageModel.findById(assistantMessageId);
+        if (typeof message?.content === 'string') lastAssistantContent = message.content;
+      } catch (err) {
+        log('heteroFinish: failed to read final assistant content (non-fatal): %O', err);
+      }
+    }
+
     if (completionWebhook?.url) {
       try {
-        // Read the final assistant message content so BotCallbackService.handleCompletion
-        // has lastAssistantContent to render.  Without it the handler skips delivery.
-        let lastAssistantContent: string | undefined;
-        if (assistantMessageId) {
-          const msg = await this.messageModel.findById(assistantMessageId);
-          lastAssistantContent = msg?.content as string | undefined;
-        }
-
         // Map hetero result → reason expected by handleCompletion
-        const reason = result === 'success' ? 'done' : 'error';
+        const reason =
+          result === 'success' ? 'done' : result === 'cancelled' ? 'interrupted' : 'error';
 
         await deliverWebhook(completionWebhook, {
           // Dynamic completion fields (event-like payload)
@@ -242,6 +253,7 @@ export class HeterogeneousAgentService {
           lastAssistantContent,
           operationId,
           reason,
+          topicId,
           // Static IM context stored at hook registration time — spread last so
           // platform fields (applicationId, platformThreadId, type, userPrompt)
           // are authoritative, matching HookDispatcher's { ...event, ...body } order.
@@ -252,6 +264,7 @@ export class HeterogeneousAgentService {
         log('heteroFinish: completionWebhook delivery failed (non-fatal): %O', err);
       }
     }
+    return lastAssistantContent;
   }
 
   /**

@@ -555,34 +555,9 @@ export const taskRouter = router({
 
   watchdog: taskProcedureWrite.mutation(async ({ ctx }) => {
     try {
-      const stuckTasks = await TaskModel.findStuckTasks(ctx.serverDB);
-      const failed: string[] = [];
-
-      for (const task of stuckTasks) {
-        const wsId = task.workspaceId ?? undefined;
-        const model = new TaskModel(ctx.serverDB, task.createdByUserId, wsId);
-        await model.updateStatus(task.id, 'failed', {
-          completedAt: new Date(),
-          error: 'Heartbeat timeout',
-        });
-
-        // Create error brief
-        const briefModel = new BriefModel(ctx.serverDB, task.createdByUserId, wsId);
-        await briefModel.create({
-          agentId: task.assigneeAgentId || undefined,
-          priority: 'urgent',
-          summary: `Task has been running without heartbeat update for more than ${task.heartbeatTimeout} seconds.`,
-          taskId: task.id,
-          title: `${task.identifier} heartbeat timeout`,
-          trigger: 'task',
-          type: 'error',
-        });
-
-        failed.push(task.identifier);
-      }
-
+      const { checked, failed } = await TaskService.sweepHeartbeatTimeouts(ctx.serverDB);
       return {
-        checked: stuckTasks.length,
+        checked,
         failed,
         message:
           failed.length > 0
@@ -1059,6 +1034,7 @@ export const taskRouter = router({
         error: z.string().optional(),
         id: z.string(),
         status: z.enum(TASK_STATUSES),
+        trackManually: z.boolean().optional(),
       }),
     )
     .mutation(async ({ input, ctx }) => {
@@ -1068,7 +1044,7 @@ export const taskRouter = router({
           result;
         return {
           data: task,
-          message: `Task ${input.status}`,
+          message: `Task ${task.status}`,
           success: true,
           ...(unlocked.length > 0 && { unlocked }),
           ...(paused.length > 0 && { paused }),

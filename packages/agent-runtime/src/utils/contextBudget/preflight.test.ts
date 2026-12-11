@@ -140,6 +140,54 @@ describe('context partition and preflight', () => {
     });
   });
 
+  it('keeps a recent tool-ending turn and the complete turn preceding it together', () => {
+    const evaluation = evaluateContextBudget({
+      ...baseInput,
+      catalogSnapshot: catalogSnapshot(128_000),
+      messages: [
+        message('old-question', 'user', 0, 'old question'),
+        message('old-answer', 'assistant', 40_000),
+        message('recent-question', 'user', 0, 'recent question'),
+        message('recent-answer', 'assistant', 100),
+        message('tool-question', 'user', 0, 'read the file'),
+        message('tool-call', 'assistant', 0, 'reading'),
+        message('tool-result', 'tool', 0, 'file read'),
+        message('current-question', 'user', 0, 'continue'),
+      ],
+      trigger: 'final-preflight',
+    });
+
+    expect(evaluation.partition.candidateIds).toEqual(['old-question', 'old-answer']);
+    expect(evaluation.partition.preservedIds).toEqual([
+      'recent-question',
+      'recent-answer',
+      'tool-question',
+      'tool-call',
+      'tool-result',
+      'current-question',
+    ]);
+  });
+  it.each([
+    { attachmentTokens: 30_000, kind: 'send' },
+    { attachmentTokens: 50_000, kind: 'fail' },
+  ])(
+    'checks a preserved tail of $attachmentTokens tokens against hard capacity',
+    ({ attachmentTokens, kind }) => {
+      const evaluation = evaluateContextBudget({
+        ...baseInput,
+        catalogSnapshot: catalogSnapshot(49_152),
+        messages: [message('latest', 'user', 0, 'Review my attachment')],
+        outputReserveTokens: 1024,
+        providerMedia: [{ estimatedTokens: attachmentTokens, id: 'file', messageId: 'latest' }],
+        thresholdRatio: 0.5,
+        trigger: 'threshold',
+      });
+
+      expect(evaluation.decision.kind).toBe(kind);
+      expect(evaluation.trace).toMatchObject({ windowPromptTokens: 48_128 });
+    },
+  );
+
   it('returns TAIL_TOO_LARGE for a 200k latest attachment before compression', () => {
     const evaluation = evaluateContextBudget({
       ...baseInput,

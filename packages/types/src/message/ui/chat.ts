@@ -108,6 +108,8 @@ interface UIMessageBranch {
   activeBranchIndex: number;
   /** Total number of branches */
   count: number;
+  /** The owning parent when only the selected branch was loaded. */
+  parentMessageId?: string;
 }
 
 /**
@@ -185,11 +187,15 @@ export interface UIChatMessage {
    */
   children?: AssistantContentBlock[];
   chunksList?: ChatFileChunk[];
+  /** Physical message IDs archived by the group, including rows hidden by display grouping. */
+  compressedMessageIds?: string[];
   /**
    * All messages within a compression group (role: 'compressedGroup')
    * Used for rendering expanded view with conversation-flow parsing
    */
   compressedMessages?: UIChatMessage[];
+  /** A completed compression group ends at this original timeline row. */
+  compressionBoundary?: boolean;
   content: string;
   createdAt: number;
   /** Lexical editor JSON state for rich text rendering */
@@ -208,6 +214,8 @@ export interface UIChatMessage {
   groupId?: string;
   id: string;
   imageList?: ChatImageItem[];
+  /** Last original message covered by a compression group. */
+  lastMessageId?: string;
   members?: UIChatMessage[];
   metadata?: MessageMetadata | null;
   model?: string | null;

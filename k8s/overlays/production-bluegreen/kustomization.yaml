@@ -121,6 +121,12 @@ patches:
           name: NODE_EXTRA_CA_CERTS
           value: /etc/ssl/certs/masterino-onlyboxes-ca.crt
       - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: KEEP_ALIVE_TIMEOUT
+          # Node.js uses milliseconds. Keep this above the production ingress's 900s idle timeout.
+          value: '905000'
+      - op: add
         path: /spec/template/spec/containers/0/volumeMounts
         value:
           - name: onlyboxes-ca

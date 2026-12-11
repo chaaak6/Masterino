@@ -103,11 +103,13 @@ describe('call_tool executor', () => {
       expect.any(String),
       { intervention: { status: 'pending' } },
       expect.anything(),
+      { returnUpdatedMessage: true },
     );
     expect(mockStore.optimisticUpdateToolMessage).toHaveBeenCalledWith(
       expect.any(String),
       expect.objectContaining({ content: '', pluginError: null }),
       expect.anything(),
+      { returnUpdatedMessage: true },
     );
     expect(mockStore.preservePausedExecutionContext).toHaveBeenCalledWith(
       expect.any(String),
@@ -1494,44 +1496,38 @@ describe('call_tool executor', () => {
   });
 
   describe('State Management', () => {
-    it('should update messages from dbMessagesMap', async () => {
-      // Given
+    it('appends the acknowledged result to the active run', async () => {
       const mockStore = createMockStore();
       const context = createTestContext();
-
       const assistantMessage = createAssistantMessage();
-      const updatedMessages = [
-        assistantMessage,
-        {
-          id: 'msg_tool_updated',
-          role: 'tool',
-          content: '',
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        } as any,
-      ];
       mockStore.dbMessagesMap[context.messageKey] = [assistantMessage];
+      mockStore.internal_executeDifferentTypePlugin = vi
+        .fn()
+        .mockResolvedValue({ content: 'search result', success: true });
+      const instruction = createCallToolInstruction(
+        { id: 'search-call' },
+        { parentMessageId: assistantMessage.id },
+      );
 
-      const instruction = createCallToolInstruction();
-      const state = createInitialState();
-
-      // Mock internal_invokeDifferentTypePlugin to update dbMessagesMap
-      mockStore.internal_invokeDifferentTypePlugin = vi.fn().mockImplementation(async () => {
-        mockStore.dbMessagesMap[context.messageKey] = updatedMessages;
-        return { error: null };
-      });
-
-      // When
       const result = await executeWithMockContext({
         executor: 'call_tool',
         instruction,
-        state,
+        state: createInitialState({ messages: [assistantMessage] }),
         mockStore,
         context,
       });
 
-      // Then
-      expect(result.newState.messages).toEqual(updatedMessages);
+      expect(result.newState.messages).toEqual([
+        assistantMessage,
+        expect.objectContaining({
+          content: 'search result',
+          id: vi.mocked(messageService.commitToolResult).mock.calls[0][0].id,
+          parentId: assistantMessage.id,
+          role: 'tool',
+          toolResultAcknowledged: true,
+          tool_call_id: 'search-call',
+        }),
+      ]);
     });
 
     it('should preserve other state fields', async () => {

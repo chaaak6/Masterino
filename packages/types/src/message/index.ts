@@ -9,3 +9,5 @@ export interface ModelRankItem {
 }
 
 export * from './attachments';
+
+export const MESSAGE_ID_QUERY_LIMIT = 16;

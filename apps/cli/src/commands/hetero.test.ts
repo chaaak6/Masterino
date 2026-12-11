@@ -240,6 +240,51 @@ describe('hetero exec command', () => {
     expect(exitSpy).toHaveBeenCalledWith(130);
   });
 
+  it.each([
+    { code: null, signal: 'SIGINT' },
+    { code: 0, signal: null },
+  ] as const)(
+    'sends one final cancellation after the child exits with $code / $signal',
+    async (childExit) => {
+      const child = await createFakeHandle();
+      const exit = Promise.withResolvers<typeof childExit>();
+      const registered = vi.spyOn(process, 'on');
+      mockSpawnAgent.mockResolvedValue({ ...child, exit: exit.promise });
+      const command = runCmd([
+        'hetero',
+        'exec',
+        '--type',
+        'claude-code',
+        '--prompt',
+        'hi',
+        '--topic',
+        'topic-1',
+        '--operation-id',
+        'op-cancel',
+        '--render',
+        'none',
+      ]);
+
+      try {
+        await vi.waitFor(() =>
+          expect(registered).toHaveBeenCalledWith('SIGINT', expect.any(Function)),
+        );
+        const handler = registered.mock.calls.find(([event]) => event === 'SIGINT')?.[1];
+        handler?.();
+        expect(child.kill).toHaveBeenCalledWith('SIGINT');
+        expect(mockHeteroFinishMutate).not.toHaveBeenCalled();
+      } finally {
+        exit.resolve(childExit);
+        await command;
+      }
+
+      expect(mockHeteroFinishMutate).toHaveBeenCalledTimes(1);
+      expect(mockHeteroFinishMutate).toHaveBeenCalledWith(
+        expect.objectContaining({ final: true, result: 'cancelled' }),
+      );
+    },
+  );
+
   it('combines --prompt + --image into mixed content blocks', async () => {
     mockSpawnAgent.mockReturnValue(createFakeHandle());
 
@@ -276,7 +321,7 @@ describe('hetero exec command', () => {
   it('parses a data: URL --image into a base64 source', async () => {
     mockSpawnAgent.mockReturnValue(createFakeHandle());
 
-    const dataUrl = `data:image/png;base64,${Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString('base64')}`;
+    const dataUrl = `data:image/png;base64,${Buffer.from([0x89, 0x50, 0x4E, 0x47]).toString('base64')}`;
     await runCmd([
       'hetero',
       'exec',
@@ -291,7 +336,7 @@ describe('hetero exec command', () => {
     const call = mockSpawnAgent.mock.calls[0][0];
     expect(call.prompt[1]).toEqual({
       source: {
-        data: Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString('base64'),
+        data: Buffer.from([0x89, 0x50, 0x4E, 0x47]).toString('base64'),
         mediaType: 'image/png',
         type: 'base64',
       },
@@ -635,6 +680,9 @@ describe('hetero exec command', () => {
     ]);
 
     expect(mockHeteroIngestMutate).toHaveBeenCalledTimes(3);
+    expect(
+      mockHeteroIngestMutate.mock.calls.map(([request]) => request.events[0].sourceSequence),
+    ).toEqual([1, 2, 3]);
     expect(mockHeteroIngestMutate.mock.calls[0][0].events[0].data).toMatchObject({
       chunkType: 'text',
       content: 'hello world',
