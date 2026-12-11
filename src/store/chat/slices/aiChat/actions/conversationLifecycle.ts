@@ -79,6 +79,10 @@ import { dbMessageSelectors, displayMessageSelectors, topicSelectors } from '../
 import { messageMapKey } from '../../../utils/messageMapKey';
 import { selectConversationBranch } from '../../../utils/selectConversationBranch';
 import { topicMapKey } from '../../../utils/topicMapKey';
+import {
+  getMainHistoryHeadId,
+  getPersistedMessageTailId,
+} from '../../message/selectors/displayMessage';
 import { recordMessageArchive } from '../../message/utils/pendingMessageWrites';
 import { AI_RUNTIME_OPERATION_TYPES, type QueuedFile } from '../../operation/types';
 import type { CommandSendOverrides, SingleAgentMentionDirectRoute } from './commandBus';
@@ -647,10 +651,14 @@ export class ConversationLifecycleActionImpl {
 
     // Use provided parentId or calculate from messages
     const explicitParentId = forceNewTopicFromExisting ? undefined : inputParentId;
-    let parentId = explicitParentId;
-    if (!parentId && lastMessage) {
-      parentId = displayMessageSelectors.findLastMessageId(lastMessage.id)(this.#get());
-    }
+    const isMainHistory =
+      !!context.topicId && context.scope === 'main' && !context.groupId && !context.threadId;
+    const parentId =
+      explicitParentId ??
+      (isMainHistory
+        ? getMainHistoryHeadId(messages, this.#get().dbMessagesMap[contextKey] ?? [])
+        : undefined) ??
+      getPersistedMessageTailId(lastMessage);
 
     // Create operation for send message first, so we can use operationId for optimistic updates
     const tempId = 'tmp_' + nanoid();
@@ -1784,16 +1792,8 @@ export class ConversationLifecycleActionImpl {
     const contextKey = messageMapKey(context as any);
     const dbMessages = dbMessageSelectors.getDbMessagesByKey(contextKey)(this.#get()) || [];
     let messageIds = getCompressionCandidateMessageIds(dbMessages);
-    const lastVisible = displayMessageSelectors
-      .getDisplayMessagesByKey(contextKey)(this.#get())
-      .at(-1);
-    const visibleHeadId =
-      lastVisible?.lastMessageId ??
-      (lastVisible && displayMessageSelectors.findLastMessageId(lastVisible.id)(this.#get())) ??
-      lastVisible?.id;
-    const historyHeadId = dbMessages.find(
-      ({ id }) => id === visibleHeadId && !id.startsWith('tmp_'),
-    )?.id;
+    const displayed = displayMessageSelectors.getDisplayMessagesByKey(contextKey)(this.#get());
+    const historyHeadId = getMainHistoryHeadId(displayed, dbMessages);
     if (messageIds.length === 0 || (usesPagedHistory && !historyHeadId)) {
       antdMessage.info(
         t('contextBudget.title.NO_CANDIDATES', {
