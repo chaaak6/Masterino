@@ -564,9 +564,10 @@ describe('ToolCallLifecycle', () => {
 
   it('reports exhausted result synchronization after one local execution', async () => {
     const { calls, dependencies, operations } = createHarness();
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
     dependencies.messages.commitResult = async () => {
       calls.push('commit');
-      throw Object.assign(new Error('gateway unavailable'), { code: 'ECONNRESET' });
+      throw Object.assign(new Error('gateway unavailable'), { data: { httpStatus: 502 } });
     };
     dependencies.retry = {
       attemptTimeoutMs: 10_000,
@@ -590,7 +591,7 @@ describe('ToolCallLifecycle', () => {
           apiName: 'runCommand',
           arguments: '{"command":"pwd"}',
           id: 'tool-call-1',
-          identifier: 'local-system',
+          identifier: 'lobe-local-system',
           type: 'builtin',
         },
       }),
@@ -599,6 +600,17 @@ describe('ToolCallLifecycle', () => {
       execution: 'completed',
       phase: 'sync-result',
     });
+    expect(info).toHaveBeenCalledExactlyOnceWith(
+      '[chat-tool-lifecycle]',
+      expect.objectContaining({
+        code: 'RESULT_SYNC_RETRY_EXHAUSTED',
+        event: 'renderer_tool_failed',
+        httpStatus: 502,
+        messageId: 'tool-message-1',
+        stage: 'sync-result',
+      }),
+    );
+    expect(JSON.stringify(info.mock.calls)).not.toContain('gateway unavailable');
     expect(calls).toEqual(['ensure', 'execute', 'commit', 'commit']);
     expect([...operations.values()].map(({ status }) => status)).toEqual([
       'failed',

@@ -32,6 +32,33 @@ describe('NewAPI resilience', () => {
     expect(combinedSignal?.reason).toBe(totalSignal?.reason);
   });
 
+  it('keeps the default 300-second timeout active after the stream starts', async () => {
+    vi.useFakeTimers();
+    const totalController = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation((milliseconds) => {
+      setTimeout(
+        () => totalController.abort(new DOMException('Timed out', 'TimeoutError')),
+        milliseconds,
+      );
+      return totalController.signal;
+    });
+    try {
+      const upstream = await callWithUpstreamTimeouts({
+        operation: async (signal) => signal,
+        requestSignal: new AbortController().signal,
+      });
+
+      expect(timeout).toHaveBeenCalledExactlyOnceWith(300_000);
+      await vi.advanceTimersByTimeAsync(299_999);
+      expect(upstream.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(upstream.reason).toMatchObject({ name: 'TimeoutError' });
+    } finally {
+      timeout.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it('preserves user cancellation when it happens before the total timeout', async () => {
     const requestController = new AbortController();
     const totalController = new AbortController();

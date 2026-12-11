@@ -1,6 +1,11 @@
 import type { BuiltinToolResult, ChatToolPayload, ConversationContext } from '@lobechat/types';
 import { nanoid } from 'nanoid';
 
+import { markLocalToolRecoveryCancelled } from '@/services/electron/localToolRecovery';
+
+import { logToolHandoff } from './logHandoff';
+import { getToolCallHttpStatus } from './retryPolicy';
+
 export type ToolCallOperationStatus =
   | 'pending'
   | 'running'
@@ -90,7 +95,7 @@ export interface ToolCallLifecycleDependencies {
       result: BuiltinToolResult;
       signal: AbortSignal;
       toolCall: ChatToolPayload;
-    }) => Promise<void>;
+    }) => Promise<void | 'awaiting-intervention'>;
     ensurePrepared: (input: {
       context: ToolCallCommand['context'];
       messageId: string;
@@ -385,6 +390,7 @@ export class ToolCallLifecycle {
     let ownsRunReservation = false;
     let executionTask: Promise<BuiltinToolResult> | undefined;
     let executionTaskSettled = true;
+    let executionAttemptId: string | undefined;
 
     try {
       if (activeToolMessageRuns.has(runKey)) {
@@ -441,12 +447,13 @@ export class ToolCallLifecycle {
       operations.complete(prepareOperation.id);
 
       throwIfAborted(...externalSignals, toolOperation.signal);
-      const executionAttemptId = ids?.createExecutionAttemptId() ?? `tool_execution_${nanoid()}`;
+      const attemptId = ids?.createExecutionAttemptId() ?? `tool_execution_${nanoid()}`;
+      executionAttemptId = attemptId;
       const executeOperation = startOwnedOperation(
         'executeToolCall',
         toolOperation.id,
         {
-          executionAttemptId,
+          executionAttemptId: attemptId,
           toolCallId: command.toolCall.id,
         },
         { ...command.context, messageId },
@@ -460,7 +467,7 @@ export class ToolCallLifecycle {
             executionTaskSettled = false;
             executionTask = Promise.resolve().then(() =>
               executor.execute({
-                executionAttemptId,
+                executionAttemptId: attemptId,
                 messageId,
                 operationId: executeOperation.id,
                 signal: executeOperation.signal,
@@ -504,14 +511,14 @@ export class ToolCallLifecycle {
         'syncToolResult',
         toolOperation.id,
         {
-          executionAttemptId,
+          executionAttemptId: attemptId,
           toolCallId: command.toolCall.id,
         },
         { ...command.context, messageId },
       );
       const commitResult = (signal: AbortSignal) =>
         messages.commitResult({
-          executionAttemptId,
+          executionAttemptId: attemptId,
           messageId,
           operationId: syncOperation.id,
           result,
@@ -536,12 +543,36 @@ export class ToolCallLifecycle {
         operations.fail(toolOperation.id, createToolExecutionError(result.error));
       }
 
-      return { executionAttemptId, executionTimeMs, messageId, result };
+      return { executionAttemptId: attemptId, executionTimeMs, messageId, result };
     } catch (error) {
       const cancelled =
         command.signal?.aborted ||
         (error instanceof Error && error.name === 'AbortError') ||
         ownedOperationIds.some((operationId) => operations.get(operationId)?.signal.aborted);
+      if (cancelled && executionAttemptId) {
+        markLocalToolRecoveryCancelled(command.message.messageId, executionAttemptId);
+      }
+      if (
+        !cancelled &&
+        command.toolCall.identifier === 'lobe-local-system' &&
+        error instanceof ToolCallLifecycleError
+      ) {
+        logToolHandoff(
+          'renderer_tool_failed',
+          {
+            executionAttemptId,
+            messageId: command.message.messageId,
+            operationId: command.parentOperationId,
+            toolCallId: command.toolCall.id,
+            topicId: command.context.topicId,
+          },
+          {
+            code: error.code,
+            httpStatus: getToolCallHttpStatus(error.cause),
+            stage: error.phase,
+          },
+        );
+      }
       for (const operationId of ownedOperationIds.toReversed()) {
         if (operations.get(operationId)?.status === 'running') {
           if (cancelled) {

@@ -76,10 +76,18 @@ vi.mock('../../../ChatItem/components/ErrorContent', () => ({
   default: ({
     customErrorRender,
     error,
+    onRegenerate,
   }: {
     customErrorRender?: (error: Record<string, unknown>) => ReactNode;
-    error?: Record<string, unknown>;
-  }) => <>{customErrorRender ? customErrorRender(error || {}) : error?.message}</>,
+    error?: { extra?: ReactNode; message?: ReactNode };
+    onRegenerate?: () => void;
+  }) => (
+    <>
+      {onRegenerate && <button type="button">Regenerate message</button>}
+      {customErrorRender ? customErrorRender(error || {}) : error?.message}
+      {!customErrorRender && error?.extra}
+    </>
+  ),
 }));
 
 vi.mock('../../components/ImageFileListViewer', () => ({
@@ -145,4 +153,82 @@ describe('AssistantGroup ContentBlock', () => {
 
     expect(screen.getByText('guide:claude-code:rate_limit')).toBeInTheDocument();
   });
+
+  it('shows the replay failure alongside the retained answer', () => {
+    render(
+      <ContentBlock
+        assistantId="assistant-1"
+        content="first partial answer"
+        error={{
+          body: { message: 'Model rejected the replay', streamRecoveryFailed: true },
+          message: 'Bad request',
+          type: 400,
+        }}
+        id="block-1"
+      />,
+    );
+
+    expect(screen.getByText('message content')).toBeInTheDocument();
+    expect(screen.getByText('Model rejected the replay')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Regenerate message' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { code: 'RESULT_SYNC_FAILED', content: '' },
+    { code: 'RESULT_SYNC_RETRY_EXHAUSTED', content: 'I will check the local file.' },
+  ])('shows a recoverable writeback error for $code', ({ code, content }) => {
+    render(
+      <ContentBlock
+        assistantId="assistant-1"
+        content={content}
+        id="block-1"
+        error={{
+          body: { code, toolExecution: 'completed' },
+          message: 'Unable to transform response from server',
+          type: 'AgentRuntimeError',
+        }}
+        tools={[
+          {
+            apiName: 'runCommand',
+            arguments: '{}',
+            id: 'call-1',
+            identifier: 'lobe-local-system',
+            type: 'builtin',
+          },
+        ]}
+      />,
+    );
+
+    expect(screen.getByText('toolResultSyncFailed')).toBeInTheDocument();
+    expect(screen.getByText(/Unable to transform response from server/).tagName).toBe('PRE');
+    expect(screen.getByText('tools')).toBeInTheDocument();
+    if (content) expect(screen.getByText('message content')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Regenerate message' })).not.toBeInTheDocument();
+  });
+
+  it.each(['completed', 'unknown'])(
+    'preserves the message and hides regeneration when tool execution is %s',
+    (toolExecution) => {
+      render(
+        <ContentBlock
+          assistantId="assistant-1"
+          content=""
+          error={{ body: { toolExecution }, message: 'Result sync failed', type: 500 }}
+          id="block-1"
+          tools={[
+            {
+              apiName: 'runCommand',
+              arguments: '{}',
+              id: 'call-1',
+              identifier: 'lobe-local-system',
+              type: 'builtin',
+            },
+          ]}
+        />,
+      );
+      expect(screen.getByText('Result sync failed')).toBeInTheDocument();
+      expect(screen.getByText('tools')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Regenerate message' })).not.toBeInTheDocument();
+    },
+  );
 });

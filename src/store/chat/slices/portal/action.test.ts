@@ -475,6 +475,27 @@ describe('chatDockSlice', () => {
       );
     });
 
+    it('keeps the workspace restriction when another entry reopens the same tab', () => {
+      const { result } = renderHook(() => useChatStore());
+      const file = { deviceId: 'device-1', filePath: '/repo/README.md', workingDirectory: '/repo' };
+      act(() => result.current.openLocalFile({ ...file, workspaceOnly: true }));
+      act(() => result.current.openLocalFile(file));
+
+      expect(result.current.openLocalFiles).toMatchObject([{ ...file, workspaceOnly: true }]);
+    });
+
+    it('does not keep a pending Markdown fragment on another file type', () => {
+      const { result } = renderHook(() => useChatStore());
+      act(() =>
+        result.current.openLocalFile({
+          filePath: '/repo/report.html',
+          markdownFragment: 'results',
+          workingDirectory: '/repo',
+        }),
+      );
+      expect(result.current.openLocalFiles[0].markdownNavigation).toBeUndefined();
+    });
+
     it('should add multiple files as separate tabs and keep portal as single entry', () => {
       const { result } = renderHook(() => useChatStore());
 

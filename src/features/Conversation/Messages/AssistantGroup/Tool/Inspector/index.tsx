@@ -21,11 +21,13 @@ interface InspectorProps {
    * Whether the tool arguments are currently streaming
    */
   isArgumentsStreaming?: boolean;
+  isSyncingToolResult?: boolean;
   /**
    * Whether the tool is currently executing (from operation state)
    */
   isToolCalling?: boolean;
   result?: { content: string | null; error?: any; state?: any };
+  resultPending?: boolean;
   toolCallId: string;
   toolCallStartTime?: number;
 }
@@ -38,7 +40,9 @@ const Inspectors = memo<InspectorProps>(
     result,
     intervention,
     isArgumentsStreaming,
+    isSyncingToolResult,
     isToolCalling,
+    resultPending,
     toolCallId,
     toolCallStartTime,
   }) => {
@@ -81,8 +85,9 @@ const Inspectors = memo<InspectorProps>(
         <Flexbox allowShrink horizontal align={'center'} gap={6}>
           <StatusIndicator
             intervention={intervention}
-            isToolExecuting={isToolCalling}
+            isToolExecuting={isToolCalling || isSyncingToolResult}
             result={result}
+            resultPending={resultPending}
             successVariant={statusSuccessVariant}
           />
           <SafeBoundary minHeight={22} resetKeys={[argsStr, result]}>
@@ -114,8 +119,9 @@ const Inspectors = memo<InspectorProps>(
       <Flexbox horizontal align={'center'} gap={6}>
         <StatusIndicator
           intervention={intervention}
-          isToolExecuting={isToolCalling}
+          isToolExecuting={isToolCalling || isSyncingToolResult}
           result={result}
+          resultPending={resultPending}
           successVariant={statusSuccessVariant}
         />
         <ToolTitle

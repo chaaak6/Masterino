@@ -302,6 +302,8 @@ export interface UIChatMessage {
   tasks?: UIChatMessage[];
   threadId?: string | null;
   tool_call_id?: string;
+  /** Local acknowledgement while the client waits for its next server snapshot. */
+  toolResultAcknowledged?: boolean;
   tools?: ChatToolPayload[];
   /**
    * Messages saved to topic

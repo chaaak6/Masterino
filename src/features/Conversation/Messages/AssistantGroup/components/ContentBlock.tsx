@@ -50,26 +50,27 @@ const ContentBlock = memo<ContentBlockProps>(
       continueGeneration(assistantId);
     }, [assistantId, continueGeneration, deleteMessage, id]);
 
-    if (error && (content === LOADING_FLAT || !content)) {
-      return (
+    const recoveryFailed = error?.body?.streamRecoveryFailed === true;
+    const keepToolMessage =
+      error?.body?.toolExecution === 'completed' || error?.body?.toolExecution === 'unknown';
+    const regenerate = keepToolMessage || recoveryFailed ? undefined : handleRegenerate;
+    const errorCard =
+      error && (!hasContent || keepToolMessage || recoveryFailed) ? (
         <ErrorContent
           id={id}
           customErrorRender={(alertError) => (
-            <ErrorMessageExtra
-              data={{ error, id }}
-              error={alertError}
-              onRegenerate={handleRegenerate}
-            />
+            <ErrorMessageExtra data={{ error, id }} error={alertError} onRegenerate={regenerate} />
           )}
           error={
-            errorContent && error && (content === LOADING_FLAT || !content)
-              ? errorContent
-              : undefined
+            errorContent &&
+            (keepToolMessage || recoveryFailed
+              ? { ...errorContent, closable: false }
+              : errorContent)
           }
-          onRegenerate={handleRegenerate}
+          onRegenerate={regenerate}
         />
-      );
-    }
+      ) : null;
+    if (errorCard && !hasContent && !(keepToolMessage && hasTools)) return errorCard;
 
     return (
       <Flexbox gap={8} id={domId ?? id}>
@@ -101,6 +102,7 @@ const ContentBlock = memo<ContentBlockProps>(
             <Tools disableEditing={disableEditing} messageId={id} />
           </SafeBoundary>
         )}
+        {errorCard}
       </Flexbox>
     );
   },

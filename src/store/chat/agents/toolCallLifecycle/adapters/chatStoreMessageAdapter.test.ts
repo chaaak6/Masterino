@@ -61,7 +61,7 @@ describe('createChatStoreToolCallMessageAdapter', () => {
     expect(optimisticUpdateToolMessage).toHaveBeenCalledWith(
       'tool-1',
       { content: '', pluginError: null, pluginState: state },
-      { operationId: 'commit-1' },
+      { operationId: 'commit-1', requireAcknowledgement: true },
       { returnUpdatedMessage: true },
     );
   });
@@ -289,10 +289,25 @@ describe('createChatStoreToolCallMessageAdapter', () => {
     };
 
     await expect(adapter.commitResult(input)).rejects.toThrow('temporary failure');
+    expect(internal_dispatchMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        value: expect.objectContaining({
+          content: 'archived result',
+          toolResultAcknowledged: false,
+        }),
+      }),
+      { operationId: input.operationId },
+    );
     await expect(adapter.commitResult(input)).resolves.toBeUndefined();
 
     expect(archiveToolResultViaServer).toHaveBeenCalledTimes(1);
-    expect(internal_dispatchMessage).toHaveBeenCalledTimes(1);
+    expect(internal_dispatchMessage).toHaveBeenCalledTimes(2);
+    expect(internal_dispatchMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        value: expect.objectContaining({ toolResultAcknowledged: true }),
+      }),
+      { operationId: input.operationId },
+    );
     expect(messageService.commitToolResult).toHaveBeenCalledTimes(2);
     expect(messageService.commitToolResult).toHaveBeenLastCalledWith(
       {

@@ -225,7 +225,7 @@ export class PluginOptimisticUpdateActionImpl {
   optimisticUpdateToolMessage = async (
     id: string,
     params: UpdateToolMessageParams,
-    context?: OptimisticUpdateContext,
+    context?: OptimisticUpdateContext & { requireAcknowledgement?: boolean },
     options?: { returnUpdatedMessage?: boolean },
   ): Promise<void> => {
     const { replaceMessages, internal_getConversationContext, internal_dispatchMessage } =
@@ -258,6 +258,9 @@ export class PluginOptimisticUpdateActionImpl {
       ctx,
       options,
     );
+    if (context?.requireAcknowledgement && !result?.success) {
+      throw new Error('Tool message update was not acknowledged');
+    }
 
     if (options?.returnUpdatedMessage) {
       if (!result?.success) throw new Error('Tool message update was not committed');
