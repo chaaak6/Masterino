@@ -93,7 +93,8 @@ export class TaskRunnerService {
     const leaseId = randomUUID();
     let renewalTimer: ReturnType<typeof setInterval> | undefined;
     let mayOwnLease = true;
-    let unregisteredOperation: ExecAgentResult | undefined;
+    let startupOperation: Pick<ExecAgentResult, 'operationId' | 'topicId'> | undefined;
+    let registered = false;
     let expectedFailureStatus = resolved.status;
     const registration = Promise.withResolvers<boolean>();
 
@@ -139,7 +140,7 @@ export class TaskRunnerService {
         !!task.heartbeatTimeout &&
         Date.now() - new Date(task.lastHeartbeatAt).getTime() > task.heartbeatTimeout * 1000;
 
-      for (const topic of target ? [target] : existingTopics) {
+      for (const topic of existingTopics) {
         if (topic.status !== 'running') continue;
         const { operationId, topicId } = topic;
         if (
@@ -229,9 +230,42 @@ export class TaskRunnerService {
       expectedFailureStatus = 'running';
       log('runTask: %s (continue=%s)', taskIdentifier, continueTopicId);
 
+      // The lease and link serialize manual starts, scheduler starts, and stop.
+      const registerRun = async (topicId: string, operationId: string) => {
+        registered = await this.db.transaction(async (tx) => {
+          const db = tx as unknown as LobeChatDatabase;
+          const taskModel = new TaskModel(db, this.userId, this.workspaceId);
+          if (!(await taskModel.renewRunStart(taskId, leaseId))) return false;
+
+          const taskTopicModel = new TaskTopicModel(db, this.userId, this.workspaceId);
+          if (continueTopicId) {
+            await taskTopicModel.updateStatus(task.id, topicId, 'running');
+            await taskTopicModel.updateOperationId(task.id, topicId, operationId);
+          } else {
+            await taskModel.incrementTopicCount(task.id);
+            const added = await taskTopicModel.add(task.id, topicId, {
+              operationId,
+              seq: (task.totalTopics || 0) + 1,
+            });
+            if (!added) throw new Error('Could not register the task run topic.');
+          }
+          await taskModel.updateCurrentTopic(task.id, topicId);
+          await taskModel.updateHeartbeat(task.id);
+          return true;
+        });
+        if (!registered) {
+          throw new TRPCError({ code: 'CONFLICT', message: 'Task run startup lease was lost.' });
+        }
+        registration.resolve(true);
+      };
+
       const result = await aiAgentService.execAgent({
         ...(isSlug ? { slug: agentRef } : { agentId: agentRef }),
         additionalPluginIds: pluginIds,
+        beforeHeterogeneousDispatch: async (execution) => {
+          await registerRun(execution.topicId, execution.operationId);
+          startupOperation = execution;
+        },
         ...(typeof taskConfig.model === 'string' && { model: taskConfig.model }),
         ...(typeof taskConfig.provider === 'string' && { provider: taskConfig.provider }),
         hooks: [
@@ -269,43 +303,13 @@ export class TaskRunnerService {
           ...(continueTopicId ? { topicId: continueTopicId } : {}),
         },
       });
-      unregisteredOperation = result;
+      startupOperation ??= result.success ? result : undefined;
       if (!result.success || !result.topicId) {
         throw new Error(result.error || 'Task execution did not return a topic.');
       }
 
-      // Keep the lease check and topic registration in one transaction so an
-      // explicit stop either revokes startup or sees the already registered topic.
-      const registered = await this.db.transaction(async (tx) => {
-        const db = tx as unknown as LobeChatDatabase;
-        const taskModel = new TaskModel(db, this.userId, this.workspaceId);
-        if (!(await taskModel.renewRunStart(taskId, leaseId))) return false;
-
-        if (result.topicId) {
-          const taskTopicModel = new TaskTopicModel(db, this.userId, this.workspaceId);
-          if (continueTopicId) {
-            await taskTopicModel.updateStatus(task.id, continueTopicId, 'running');
-            await taskTopicModel.updateOperationId(task.id, continueTopicId, result.operationId);
-            await taskModel.updateCurrentTopic(task.id, continueTopicId);
-          } else {
-            await taskModel.incrementTopicCount(task.id);
-            await taskModel.updateCurrentTopic(task.id, result.topicId);
-            const added = await taskTopicModel.add(task.id, result.topicId, {
-              operationId: result.operationId,
-              seq: (task.totalTopics || 0) + 1,
-            });
-            if (!added) throw new Error('Could not register the task run topic.');
-          }
-        }
-        await taskModel.updateHeartbeat(task.id);
-        return true;
-      });
-
-      if (!registered) {
-        throw new TRPCError({ code: 'CONFLICT', message: 'Task run startup lease was lost.' });
-      }
-      unregisteredOperation = undefined;
-      registration.resolve(true);
+      if (!registered) await registerRun(result.topicId, result.operationId);
+      startupOperation = undefined;
 
       return {
         ...result,
@@ -313,25 +317,28 @@ export class TaskRunnerService {
         taskIdentifier: task.identifier,
       };
     } catch (error) {
-      if (unregisteredOperation?.operationId) {
+      let safeToReleaseRun = !registered;
+      if (startupOperation?.operationId) {
+        const { operationId, topicId } = startupOperation;
         const aiAgentService = new AiAgentService(this.db, this.userId, {
           workspaceId: this.workspaceId,
         });
-        await aiAgentService
-          .interruptTask({
-            operationId: unregisteredOperation.operationId,
+        try {
+          const interrupted = await aiAgentService.interruptTask({
+            operationId,
             requireRemoteAcknowledgement: true,
-            topicId: unregisteredOperation.topicId,
-          })
-          .catch((interruptError) =>
-            log(
-              'runTask: failed to interrupt unregistered operation for %s: %O',
-              taskId,
-              interruptError,
-            ),
-          );
+            topicId,
+          });
+          if (registered && topicId && (interrupted.success || interrupted.operationInactive)) {
+            await this.taskTopicModel.finishIfRunning(taskId, topicId, 'failed', operationId);
+            safeToReleaseRun = true;
+          }
+        } catch (interruptError) {
+          log('runTask: failed to confirm startup rollback for %s: %O', taskId, interruptError);
+        }
       }
       if (
+        safeToReleaseRun &&
         mayOwnLease &&
         !(error instanceof RunningTaskTopicError || error instanceof InvalidContinuationError)
       ) {

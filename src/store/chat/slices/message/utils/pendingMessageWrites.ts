@@ -8,6 +8,7 @@ import { chunk, isEqual } from 'es-toolkit/compat';
 import { type MessageQueryContext, messageService } from '@/services/message';
 import { getCompressedMessageIds } from '@/store/chat/utils/compression';
 import { messageMapKey, type MessageMapKeyInput } from '@/store/chat/utils/messageMapKey';
+import { merge } from '@/utils/merge';
 
 interface PendingMessageWrite {
   ancestors: ReadonlySet<string>;
@@ -387,10 +388,18 @@ export const saveMessageContent = async ({
       await refreshOnFailure?.();
       return false;
     }
-    const acknowledged = result.message ?? result.messages?.find((entry) => entry.id === id);
+    const legacyUpdate = result.messages && !result.message;
     await projectAcknowledgedMessageWrite({
       apply: ({ assistant, local, row }) => {
-        const updated = acknowledged ?? row;
+        const updated = legacyUpdate
+          ? {
+              ...row,
+              ...Object.fromEntries(
+                Object.entries(patch).filter(([, value]) => value !== undefined),
+              ),
+              ...(patch.metadata && { metadata: merge(row.metadata ?? {}, patch.metadata) }),
+            }
+          : (result.message ?? row);
         const updatedAt = new Date(updated.updatedAt).getTime();
         if (updatedAt < (pending.write.confirmedAt ?? 0)) return;
         for (const write of pendingWrites.get(key) ?? []) {

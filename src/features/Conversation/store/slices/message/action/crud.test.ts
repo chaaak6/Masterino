@@ -552,9 +552,9 @@ describe('Message CRUD Actions', () => {
         .spyOn(messageServiceModule.messageService, 'getMessageById')
         .mockResolvedValueOnce({ ...original, content: 'Committed edit' });
 
-      await expect(
-        store.getState().updateMessageContent('msg-1', 'Committed edit'),
-      ).resolves.toBeUndefined();
+      await expect(store.getState().updateMessageContent('msg-1', 'Committed edit')).resolves.toBe(
+        true,
+      );
 
       expect(reconcile).toHaveBeenCalledWith('msg-1');
       expect(store.getState().displayMessages.find(({ id }) => id === 'msg-1')?.content).toBe(

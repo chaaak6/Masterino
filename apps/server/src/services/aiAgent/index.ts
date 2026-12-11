@@ -269,6 +269,11 @@ interface InternalExecAgentParams extends ExecAgentParams {
   }>;
   /** Client-side function tools from Response API — injected into LLM with source='client' */
   functionTools?: Array<{ description?: string; name: string; parameters?: Record<string, any> }>;
+  /** Persist the task's execution link before handing off to an external runner. */
+  beforeHeterogeneousDispatch?: (execution: {
+    operationId: string;
+    topicId: string;
+  }) => Promise<void>;
   /** External lifecycle hooks (auto-adapt to local/production mode) */
   hooks?: AgentHook[];
   /** Initial step count offset for resumed operations (accumulated from previous runs) */
@@ -2196,6 +2201,7 @@ export class AiAgentService {
 
         // lh connect only handles tool_call_request (not agent_run_request),
         // so we use executeToolCall with the runHeteroTask tool instead of dispatchAgentRun.
+        await params.beforeHeterogeneousDispatch?.({ operationId, topicId });
         const result = await deviceGateway.executeToolCall(
           {
             deviceId: remoteDeviceId,
@@ -2342,6 +2348,7 @@ export class AiAgentService {
             },
           )}`;
 
+          await params.beforeHeterogeneousDispatch?.({ operationId, topicId });
           const result = await this.heterogeneousDeviceDispatcher.dispatchAgentRun({
             ...heteroParams,
             executionContext: toToolCallExecutionContext(executionContext, {
@@ -2387,6 +2394,7 @@ export class AiAgentService {
           // Remote agents (openclaw / hermes) always require a bound device.
           const { spawnHeteroSandbox } =
             await import('@/server/services/heterogeneousAgent/sandboxRunner');
+          await params.beforeHeterogeneousDispatch?.({ operationId, topicId });
           spawnHeteroSandbox({
             ...heteroParams,
             agentType: heteroType as 'claude-code' | 'codex',

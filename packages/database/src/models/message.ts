@@ -567,6 +567,7 @@ export class MessageModel {
                     sql`case when jsonb_typeof(${messages.tools}) = 'array' then jsonb_array_length(${messages.tools}) > 0 else false end`,
                     sql`${messages.metadata}->>'isSupervisor' = 'true'`,
                     sql`${messages.metadata}->>'compare' = 'true'`,
+                    sql`${messages.metadata}->>'agentCouncil' = 'true'`,
                   ),
                 ),
               )
@@ -1051,10 +1052,18 @@ export class MessageModel {
     const messageGroupNodesPromise = skipMessageGroups
       ? Promise.resolve([])
       : restrictMessageGroupsToMatches
-      ? current === 0 && where
-        ? this.queryMessageGroupNodes(topicId, undefined, postProcessUrl, timing, false, undefined, where)
-        : Promise.resolve([])
-      : this.queryMessageGroupNodesForPage({ current, postProcessUrl, result, timing, topicId });
+        ? current === 0 && where
+          ? this.queryMessageGroupNodes(
+              topicId,
+              undefined,
+              postProcessUrl,
+              timing,
+              false,
+              undefined,
+              where,
+            )
+          : Promise.resolve([])
+        : this.queryMessageGroupNodesForPage({ current, postProcessUrl, result, timing, topicId });
 
     const taskMessageIds = result
       .filter((message) => message.role === 'task')

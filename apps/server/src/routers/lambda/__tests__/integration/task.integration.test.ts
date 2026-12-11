@@ -394,6 +394,21 @@ describe('Task Router Integration', () => {
       expect(topics.data).toHaveLength(1);
     });
 
+    it('records the run before external dispatch can fail or finish', async () => {
+      const task = await caller.create({ assigneeAgentId: testAgentId, instruction: 'Test' });
+      mockInterruptTask.mockResolvedValueOnce({ operationInactive: false, success: false });
+      mockExecAgent.mockImplementationOnce(async ({ beforeHeterogeneousDispatch }) => {
+        await beforeHeterogeneousDispatch({ operationId: 'op_external', topicId: testTopicId });
+        const [link] = (await caller.getTopics({ id: task.data.id })).data;
+        expect(link).toMatchObject({ operationId: 'op_external', status: 'running' });
+        throw new Error('Device acknowledgement lost');
+      });
+
+      await expect(caller.run({ id: task.data.id })).rejects.toThrow('Device acknowledgement lost');
+      await expect(caller.run({ id: task.data.id })).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(mockExecAgent).toHaveBeenCalledTimes(1);
+    });
+
     it.each([
       { mode: 'schedule' as const, tick: runScheduleTick },
       { mode: 'heartbeat' as const, tick: runHeartbeatTick },
