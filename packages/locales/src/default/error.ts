@@ -239,7 +239,6 @@ export default {
     'Sorry, your system time does not match the server. Please check your system time and try again.',
   'response.LobeHubModelDeprecated':
     'The model "{{model}}" is no longer available. Please pick a current model from the model selector.',
-  'response.AgentHistoryUnavailable': 'Could not load the saved conversation. Try again.',
   'response.UnknownChatFetchError':
     'Sorry, an unknown request error occurred. Please check the information below or try again.',
   'response.upstream_timeout':

@@ -299,7 +299,7 @@ const ErrorMessageExtra = memo<ErrorExtraProps>(({ error: alertError, data, onRe
   const retrySavedTurn = useConversationStore((s) => s.delAndRegenerateMessage);
   const historyUnavailable = sessionErrorBody?.code === 'AGENT_HISTORY_UNAVAILABLE';
   const handleRetrySavedTurn = useCallback(() => {
-    void retrySavedTurn(data.id).catch(() => toast.error(t('response.AgentHistoryUnavailable')));
+    void retrySavedTurn(data.id).catch(() => toast.error(t('response.UnknownChatFetchError')));
   }, [data.id, retrySavedTurn, t]);
   const deleteMessage = useConversationStore((s) => s.deleteMessage);
   const handleRetryAgentMessage = useCallback(() => {
@@ -426,7 +426,6 @@ const ErrorMessageExtra = memo<ErrorExtraProps>(({ error: alertError, data, onRe
       error={{
         ...alertError,
         ...(message ? { message } : {}),
-        ...(historyUnavailable && { message: t('response.AgentHistoryUnavailable') }),
         extra: errorDetails ? (
           <Highlighter
             actionIconSize={'small'}

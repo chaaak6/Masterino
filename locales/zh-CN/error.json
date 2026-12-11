@@ -148,7 +148,6 @@
   "response.SubscriptionPlanLimit": "订阅积分已用尽，暂时无法使用该功能。你可以升级计划，或配置自定义模型 API 后继续",
   "response.SubscriptionPlanLimitUltimate": "您的订阅积分已用尽，无法使用此功能。请充值积分或配置自定义模型 API 以继续使用。",
   "response.SystemTimeNotMatchError": "系统时间与服务器不一致。请校准系统时间后重试",
-  "response.AgentHistoryUnavailable": "暂时无法加载已保存的会话。请重试。",
   "response.UnknownChatFetchError": "请求失败（未知错误）。请根据以下信息排查或重试",
   "response.upstream_timeout": "模型响应超过了300秒总时限，请重试请求。",
   "streamInterrupted": "生成完成前连接已中断，请重试。",

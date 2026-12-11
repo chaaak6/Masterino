@@ -170,7 +170,7 @@ describe('ErrorMessageExtra', () => {
       />,
     );
 
-    expect(screen.getByText('response.AgentHistoryUnavailable')).toBeInTheDocument();
+    expect(screen.getByText('response.UnknownChatFetchError')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'regenerate' }));
 
     expect(retrySavedTurn).toHaveBeenCalledOnce();
