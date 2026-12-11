@@ -10,6 +10,7 @@ import { getChatStoreState, useChatStore } from '@/store/chat';
 import { operationSelectors } from '@/store/chat/selectors';
 import { recordConfirmedBranchChange } from '@/store/chat/slices/message/utils/pendingMessageWrites';
 import { messageMapKey } from '@/store/chat/utils/messageMapKey';
+import { useUserStore } from '@/store/user';
 
 import { useConversationStoreApi } from '../../store';
 import type { ConversationContext } from '../../types';
@@ -76,6 +77,7 @@ export const useMessageHistory = (context: ConversationContext, enabled: boolean
   const [loadError, setLoadError] = useState(false);
   const running = useChatStore(operationSelectors.isAgentRuntimeRunningByContext(context));
   const wasRunning = useRef(running);
+  const userId = useUserStore((state) => state.user?.id);
   const isRunning = useCallback(
     () => operationSelectors.isAgentRuntimeRunningByContext(context)(getChatStoreState()),
     [context],
@@ -106,22 +108,6 @@ export const useMessageHistory = (context: ConversationContext, enabled: boolean
       onData: (page) => {
         if (!page || !active.current || isRunning()) return;
         const state = store.getState();
-        const recoverLocalTools = () => {
-          if (isDesktop) {
-            void import('@/store/chat/agents/toolCallLifecycle/resumeLocalTools').then(
-              ({ resumeLocalTools }) => {
-                if (active.current) {
-                  return resumeLocalTools(
-                    getChatStoreState,
-                    context,
-                    page.messages,
-                    !!page.branchKey,
-                  );
-                }
-              },
-            );
-          }
-        };
         const pathChanged =
           !!page.branchKey &&
           page.branchKey !== branchKey.current &&
@@ -145,7 +131,6 @@ export const useMessageHistory = (context: ConversationContext, enabled: boolean
           previousHead.current = new Set(page.messages.map(({ id }) => id));
           state.replaceMessages(page.messages);
           store.setState({ messagesInit: true });
-          recoverLocalTools();
           return;
         }
         const oldHead = previousHead.current;
@@ -192,10 +177,27 @@ export const useMessageHistory = (context: ConversationContext, enabled: boolean
         state.replaceMessages(mergeHistoryPage(retained, page, refreshedIds, true));
         store.setState({ messagesInit: true });
         previousHead.current = new Set(page.messages.map(({ id }) => id));
-        recoverLocalTools();
       },
     },
   );
+
+  const page = newest.data;
+  useEffect(() => {
+    if (!isDesktop || !enabled || !userId || !page || running) return;
+    // On a renderer reload, the first history request can finish before the
+    // user store has hydrated the account used to read local execution tickets.
+    let activePage = true;
+    void import('@/store/chat/agents/toolCallLifecycle/resumeLocalTools').then(
+      ({ resumeLocalTools }) => {
+        if (activePage && !isRunning()) {
+          return resumeLocalTools(getChatStoreState, context, page.messages, !!page.branchKey);
+        }
+      },
+    );
+    return () => {
+      activePage = false;
+    };
+  }, [context, enabled, isRunning, page, running, userId]);
 
   useEffect(() => {
     const settled = wasRunning.current && !running;

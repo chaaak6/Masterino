@@ -44,26 +44,44 @@ export const resumeLocalTools = async (
   );
   if (tickets.length === 0) return;
   const byId = new Map(tickets.map((ticket) => [ticket.messageId, ticket]));
-  const pending = messages.filter(
-    (message) =>
-      message.role === 'tool' &&
-      message.plugin?.identifier === 'lobe-local-system' &&
-      byId.get(message.id)?.trace.toolCallId === message.tool_call_id &&
-      Boolean(message.metadata?.toolLifecycle?.intentFingerprint),
-  );
-  const last = pending.at(-1);
+  const findPending = (rows: UIChatMessage[]) =>
+    rows.findLast(
+      (message) =>
+        message.role === 'tool' &&
+        message.plugin?.identifier === 'lobe-local-system' &&
+        byId.get(message.id)?.trace.toolCallId === message.tool_call_id &&
+        Boolean(message.metadata?.toolLifecycle?.intentFingerprint),
+    );
+
+  let historyPage = messages;
+  let last = findPending(historyPage);
+  if (paged && !last) {
+    recovering.add(key);
+    try {
+      // A cached first page can precede the execution ticket. Revalidate the
+      // selected branch before deciding the interrupted tool is absent.
+      historyPage = (await messageService.getHistoryPage({ groupId: context.groupId, topicId }))
+        .messages;
+      last = findPending(historyPage);
+    } catch {
+      return;
+    } finally {
+      recovering.delete(key);
+    }
+  }
   if (!last?.parentId) return;
 
+  const parentId = last.parentId;
   const getBatch = (rows: UIChatMessage[]) => {
-    const parent = rows.find(({ id }) => id === last.parentId);
-    const siblings = rows.filter((row) => row.role === 'tool' && row.parentId === last.parentId);
+    const parent = rows.find(({ id }) => id === parentId);
+    const siblings = rows.filter((row) => row.role === 'tool' && row.parentId === parentId);
     const missingSibling = parent?.tools?.some(
       ({ id }) => !siblings.some(({ tool_call_id }) => tool_call_id === id),
     );
     return { missingSibling, parent, siblings };
   };
 
-  let batch = getBatch(messages);
+  let batch = getBatch(historyPage);
   if (paged && (!batch.parent || batch.missingSibling)) {
     recovering.add(key);
     try {
@@ -190,7 +208,7 @@ export const resumeLocalTools = async (
     signal.throwIfAborted();
     const anotherRun = hasRunningOperation(operationId);
     const superseded =
-      wasSuperseded(messages) ||
+      wasSuperseded(historyPage) ||
       wasSuperseded(refreshed) ||
       wasSuperseded(get().dbMessagesMap[key] ?? []);
     const stopped =
