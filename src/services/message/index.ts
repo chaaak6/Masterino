@@ -18,6 +18,7 @@ import {
   type UpdateMessageResult,
 } from '@lobechat/types';
 import { type HeatmapsProps } from '@lobehub/charts';
+import { TRPCClientError } from '@trpc/client';
 
 import { lambdaClient } from '@/libs/trpc/client';
 
@@ -54,10 +55,64 @@ export class MessageService {
     return lambdaClient.message.commitToolResult.mutate(input, options);
   };
 
+  getMessageById = (id: string) => lambdaClient.message.getMessageById.query({ id });
+
   getMessages = async (params: MessageQueryContext): Promise<UIChatMessage[]> => {
     const data = await lambdaClient.message.getMessages.query(params);
 
     return data as unknown as UIChatMessage[];
+  };
+
+  getGatewayHistory = (
+    params: Parameters<typeof lambdaClient.message.getGatewayHistory.query>[0],
+  ) => lambdaClient.message.getGatewayHistory.query(params);
+
+  getHistoryPage = (params: Parameters<typeof lambdaClient.message.getHistoryPage.query>[0]) =>
+    lambdaClient.message.getHistoryPage.query(params);
+
+  getAgentHistory = (params: Parameters<typeof lambdaClient.message.getAgentHistory.query>[0]) =>
+    lambdaClient.message.getAgentHistory.query(params);
+
+  getAgentHistoryWithFallback = async (params: { historyHeadId: string; topicId: string }) =>
+    (await this.getCompatibleAgentHistory(params)).messages;
+
+  getCompatibleAgentHistory = async (params: {
+    historyHeadId: string;
+    topicId: string;
+  }): Promise<{ legacy: boolean; messages: UIChatMessage[] }> => {
+    try {
+      return { legacy: false, messages: await this.getAgentHistory(params) };
+    } catch (error) {
+      if (!(error instanceof TRPCClientError) || error.data?.code !== 'NOT_FOUND') throw error;
+    }
+
+    // The old API returns at most the earliest 1,000 rows. A capped or incomplete
+    // response cannot be used to safely resume, regenerate, or summarize.
+    const rows = await this.getMessages({ topicId: params.topicId });
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const head = byId.get(params.historyHeadId);
+    if (rows.length >= 1000 || !head)
+      throw new Error('The server could not return complete history');
+
+    const path = new Set<string>();
+    let root = head;
+    while (true) {
+      path.add(root.id);
+      if (!root.parentId) break;
+      const parent = byId.get(root.parentId);
+      if (!parent || path.has(parent.id)) throw new Error('The returned history is incomplete');
+      root = parent;
+    }
+
+    return {
+      legacy: true,
+      messages: rows.filter(
+        (row) =>
+          path.has(row.id) ||
+          row.createdAt < root.createdAt ||
+          (row.role === 'tool' && row.parentId && path.has(row.parentId)),
+      ),
+    };
   };
 
   countMessages = async (params?: {
@@ -125,9 +180,11 @@ export class MessageService {
     id: string,
     value: Partial<UpdateMessageParams>,
     ctx?: MessageQueryContext,
+    response?: { returnUpdatedMessage: true },
   ): Promise<UpdateMessageResult> => {
     return lambdaClient.message.update.mutate({
       ...ctx,
+      ...response,
       id,
       value,
     });
@@ -171,8 +228,9 @@ export class MessageService {
     id: string,
     value: Partial<Omit<MessagePluginItem, 'id'>>,
     ctx?: MessageQueryContext,
+    options?: { returnUpdatedMessage?: boolean },
   ): Promise<UpdateMessageResult> => {
-    return lambdaClient.message.updateMessagePlugin.mutate({ ...ctx, id, value });
+    return lambdaClient.message.updateMessagePlugin.mutate({ ...ctx, ...options, id, value });
   };
 
   updateMessageRAG = async (
@@ -192,14 +250,16 @@ export class MessageService {
     id: string,
     value: {
       content?: string;
+      intervention?: { status: 'aborted' };
       metadata?: Record<string, any>;
       pluginError?: any;
       pluginState?: Record<string, any>;
     },
     ctx?: MessageQueryContext,
+    options?: { returnUpdatedMessage?: boolean },
   ): Promise<UpdateMessageResult> => {
     return abortableRequest.execute(`tool-message-${id}`, (signal) =>
-      lambdaClient.message.updateToolMessage.mutate({ ...ctx, id, value }, { signal }),
+      lambdaClient.message.updateToolMessage.mutate({ ...ctx, ...options, id, value }, { signal }),
     );
   };
 
@@ -255,7 +315,10 @@ export class MessageService {
     messages: UIChatMessage[];
     messagesToSummarize: UIChatMessage[];
   }> => {
-    const result = await lambdaClient.message.createCompressionGroup.mutate(params);
+    const result = await lambdaClient.message.createCompressionGroup.mutate({
+      ...params,
+      includeTimelineSnapshot: false,
+    });
     return {
       messageGroupId: result.messageGroupId,
       messages: (result.messages || []) as unknown as UIChatMessage[],
@@ -270,13 +333,15 @@ export class MessageService {
     agentId: string;
     content: string;
     groupId?: string | null;
+    includeTimelineSnapshot?: boolean;
     messageGroupId: string;
     threadId?: string | null;
     topicId: string;
-  }): Promise<{ messages?: UIChatMessage[] }> => {
+  }): Promise<{ boundaryMessageId?: string; messages?: UIChatMessage[] }> => {
     const result = await lambdaClient.message.finalizeCompression.mutate(params);
     return {
-      messages: (result.messages || []) as unknown as UIChatMessage[],
+      boundaryMessageId: result.boundaryMessageId,
+      messages: result.messages as unknown as UIChatMessage[] | undefined,
     };
   };
 

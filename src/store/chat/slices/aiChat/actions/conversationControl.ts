@@ -1,6 +1,7 @@
 // Disable the auto sort key eslint rule to make the code more logic and readable
 import { type AgentRuntimeContext } from '@lobechat/agent-runtime';
 import { isDesktop, MESSAGE_CANCEL_FLAT } from '@lobechat/const';
+import { parse } from '@lobechat/conversation-flow';
 import { isDeviceLocalMcpToolIdentifier } from '@lobechat/electron-client-ipc';
 import {
   type ChatToolPayload,
@@ -13,6 +14,7 @@ import type { ExecutionContext } from '@lobechat/types/src/executionContext';
 import { t } from 'i18next';
 
 import { message as antdMessage } from '@/components/AntdStaticMethods';
+import { messageService } from '@/services/message';
 import { getAgentStoreState } from '@/store/agent';
 import { agentSelectors } from '@/store/agent/selectors';
 import { getLocalTaskApproval } from '@/store/chat/agents/GroupOrchestration/localTaskApproval';
@@ -72,11 +74,13 @@ export class ConversationControlActionImpl {
   #shouldUseGatewayResume = async (
     context: ConversationContext,
     pausedExecutionContext?: ExecutionContext,
-    toolIdentifier?: string,
+    toolMessage?: UIChatMessage,
   ): Promise<boolean> => {
     // Only the client runtime records this pause snapshot. If current workspace
     // settings changed while the card was waiting, do not reroute the same turn.
     if (pausedExecutionContext || getLocalTaskApproval(context)) return false;
+    if (toolMessage?.metadata?.toolExecutionRuntime === 'server') return true;
+    const toolIdentifier = toolMessage?.plugin?.identifier;
     const agentConfig = context.agentId
       ? agentSelectors.getAgentConfigById(context.agentId)(getAgentStoreState())
       : undefined;
@@ -127,10 +131,10 @@ export class ConversationControlActionImpl {
   #resolveInterventionRoute = async (
     context: ConversationContext,
     executionContext: ExecutionContext | undefined,
-    toolIdentifier: string | undefined,
+    toolMessage: UIChatMessage,
   ): Promise<boolean | undefined> => {
     try {
-      return await this.#shouldUseGatewayResume(context, executionContext, toolIdentifier);
+      return await this.#shouldUseGatewayResume(context, executionContext, toolMessage);
     } catch (error) {
       // Routing happens before saving the decision, so the same card can be retried.
       if (error instanceof DesktopDeviceIdentityUnavailableError) {
@@ -304,6 +308,36 @@ export class ConversationControlActionImpl {
     );
   };
 
+  #usesPagedHistory = ({ groupId, scope, threadId, topicId }: ConversationContext) =>
+    Boolean(topicId && !groupId && !threadId && (!scope || scope === 'main'));
+
+  #pluginUpdateOptions = (context: ConversationContext): [{ returnUpdatedMessage: true }] | [] =>
+    this.#usesPagedHistory(context) ? [{ returnUpdatedMessage: true }] : [];
+
+  #loadResumeHistory = async (context: ConversationContext, headId: string) => {
+    if (context.topicId && this.#usesPagedHistory(context)) {
+      return messageService.getAgentHistoryWithFallback({
+        historyHeadId: headId,
+        topicId: context.topicId,
+      });
+    }
+  };
+
+  #buildResumeMessages = (
+    context: ConversationContext,
+    history: UIChatMessage[] | undefined,
+    updatedIds: string[],
+  ) => {
+    const key = messageMapKey(context);
+    if (!history) return displayMessageSelectors.getDisplayMessagesByKey(key)(this.#get());
+    const updated = new Set(updatedIds);
+    const byId = new Map(history.map((message) => [message.id, message]));
+    for (const row of this.#get().dbMessagesMap[key] ?? []) {
+      if (updated.has(row.id)) byId.set(row.id, row);
+    }
+    return parse([...byId.values()]).flatList;
+  };
+
   approveToolCalling = async (
     toolMessageId: string,
     _assistantGroupId: string,
@@ -329,12 +363,11 @@ export class ConversationControlActionImpl {
       return;
     }
     const resumeContext = this.#getResumeContextFromMessageChain(toolMessageId);
-    const { workingModel } = resumeContext;
     const executionContext = this.#get().pausedExecutionContextByMessage[toolMessageId];
     const useGateway = await this.#resolveInterventionRoute(
       effectiveContext,
       executionContext,
-      toolMessage.plugin?.identifier,
+      toolMessage,
     );
     if (useGateway === undefined) return;
 
@@ -354,12 +387,17 @@ export class ConversationControlActionImpl {
 
     const optimisticContext = { operationId };
     try {
-      // 2. Update intervention status to approved
-      await this.#get().optimisticUpdateMessagePlugin(
-        toolMessageId,
-        { intervention: { status: 'approved' } },
-        optimisticContext,
-      );
+      const history = useGateway
+        ? undefined
+        : await this.#loadResumeHistory(effectiveContext, toolMessageId);
+      if (!useGateway) {
+        await this.#get().optimisticUpdateMessagePlugin(
+          toolMessageId,
+          { intervention: { status: 'approved' } },
+          optimisticContext,
+          ...this.#pluginUpdateOptions(effectiveContext),
+        );
+      }
       const refreshedToolMessage = dbMessageSelectors.getDbMessageById(toolMessageId)(this.#get());
       const approvedToolCall = refreshedToolMessage?.plugin ?? toolMessage.plugin;
       if (!approvedToolCall) throw new Error('Approved tool message is missing its tool payload');
@@ -429,12 +467,9 @@ export class ConversationControlActionImpl {
       }
 
       // 3. Get current messages for state construction using context
-      const chatKey = messageMapKey(effectiveContext);
-      const currentMessages = displayMessageSelectors.getDisplayMessagesByKey(chatKey)(this.#get());
-      const currentRequestMetadata = this.#getResumeContextFromMessageChain(
-        toolMessageId,
-        currentMessages,
-      ).requestMetadata;
+      const currentMessages = this.#buildResumeMessages(effectiveContext, history, [toolMessageId]);
+      const { requestMetadata: currentRequestMetadata, workingModel } =
+        this.#getResumeContextFromMessageChain(toolMessageId, currentMessages);
       // 4. Create agent state and context with user intervention config
       const { state, context: initialContext } = this.#get().internal_createAgentState({
         messages: currentMessages,
@@ -516,12 +551,11 @@ export class ConversationControlActionImpl {
       return;
     }
     const resumeContext = this.#getResumeContextFromMessageChain(toolMessageId);
-    const { workingModel } = resumeContext;
     const executionContext = this.#get().pausedExecutionContextByMessage[toolMessageId];
     const useGateway = await this.#resolveInterventionRoute(
       effectiveContext,
       executionContext,
-      toolMessage.plugin?.identifier,
+      toolMessage,
     );
     if (useGateway === undefined) return;
 
@@ -541,10 +575,14 @@ export class ConversationControlActionImpl {
     const shouldCreateUserMessage = options?.createUserMessage !== false;
 
     try {
+      const history = useGateway
+        ? undefined
+        : await this.#loadResumeHistory(effectiveContext, toolMessageId);
       await this.#get().optimisticUpdateMessagePlugin(
         toolMessageId,
         { intervention: { status: 'approved' } },
         optimisticContext,
+        ...this.#pluginUpdateOptions(effectiveContext),
       );
       const toolContent =
         options?.toolResultContent ?? `User submitted: ${JSON.stringify(response)}`;
@@ -570,6 +608,7 @@ export class ConversationControlActionImpl {
             content: Object.values(response).join(', '),
             groupId: toolMessage.groupId ?? undefined,
             ...(resumeContext.requestMetadata && { metadata: resumeContext.requestMetadata }),
+            ...(this.#usesPagedHistory(effectiveContext) && { parentId: toolMessageId }),
             role: 'user',
             threadId: threadId ?? undefined,
             topicId: topicId ?? undefined,
@@ -580,9 +619,14 @@ export class ConversationControlActionImpl {
         parentMessageId = userMessage.id;
       }
 
-      const currentMessages = displayMessageSelectors.getDisplayMessagesByKey(
-        messageMapKey(effectiveContext),
-      )(this.#get());
+      const currentMessages = this.#buildResumeMessages(effectiveContext, history, [
+        toolMessageId,
+        parentMessageId,
+      ]);
+      const { workingModel } = this.#getResumeContextFromMessageChain(
+        toolMessageId,
+        currentMessages,
+      );
       const requestMetadata = shouldCreateUserMessage
         ? resumeContext.requestMetadata
         : this.#getResumeContextFromMessageChain(toolMessageId, currentMessages).requestMetadata;
@@ -667,12 +711,11 @@ export class ConversationControlActionImpl {
       return;
     }
     const resumeContext = this.#getResumeContextFromMessageChain(toolMessageId);
-    const { workingModel } = resumeContext;
     const executionContext = this.#get().pausedExecutionContextByMessage[toolMessageId];
     const useGateway = await this.#resolveInterventionRoute(
       effectiveContext,
       executionContext,
-      toolMessage.plugin?.identifier,
+      toolMessage,
     );
     if (useGateway === undefined) return;
 
@@ -691,11 +734,16 @@ export class ConversationControlActionImpl {
     const optimisticContext: OptimisticUpdateContext = { operationId };
 
     try {
+      const history = useGateway
+        ? undefined
+        : await this.#loadResumeHistory(effectiveContext, toolMessageId);
+
       // 1. Mark intervention as rejected (skipped) with reason
       await this.#get().optimisticUpdateMessagePlugin(
         toolMessageId,
         { intervention: { rejectedReason: reason, status: 'rejected' } },
         optimisticContext,
+        ...this.#pluginUpdateOptions(effectiveContext),
       );
 
       const toolContent = reason ? `User skipped: ${reason}` : 'User skipped this question.';
@@ -707,7 +755,6 @@ export class ConversationControlActionImpl {
       );
 
       // 2. Create a user message indicating the skip
-      const chatKey = messageMapKey(effectiveContext);
       const requestMetadata = resumeContext.requestMetadata;
       const userMessageContent = reason ? `I'll skip this. ${reason}` : "I'll skip this.";
       const groupId = toolMessage.groupId;
@@ -717,6 +764,7 @@ export class ConversationControlActionImpl {
           content: userMessageContent,
           groupId: groupId ?? undefined,
           ...(requestMetadata && { metadata: requestMetadata }),
+          ...(this.#usesPagedHistory(effectiveContext) && { parentId: toolMessageId }),
           role: 'user',
           threadId: threadId ?? undefined,
           topicId: topicId ?? undefined,
@@ -754,7 +802,14 @@ export class ConversationControlActionImpl {
       }
 
       // 3. Resume agent from user message
-      const currentMessages = displayMessageSelectors.getDisplayMessagesByKey(chatKey)(this.#get());
+      const currentMessages = this.#buildResumeMessages(effectiveContext, history, [
+        toolMessageId,
+        userMsg.id,
+      ]);
+      const { workingModel } = this.#getResumeContextFromMessageChain(
+        toolMessageId,
+        currentMessages,
+      );
 
       const { state, context: initialContext } = this.#get().internal_createAgentState({
         messages: currentMessages,
@@ -1060,12 +1115,14 @@ export class ConversationControlActionImpl {
     messageId: string,
     reason: string | undefined,
     operationId: string,
+    effectiveContext: ConversationContext,
   ): Promise<void> => {
     const context = { operationId };
     await this.#get().optimisticUpdateMessagePlugin(
       messageId,
       { intervention: { rejectedReason: reason, status: 'rejected' } },
       context,
+      ...this.#pluginUpdateOptions(effectiveContext),
     );
     const content = reason
       ? `User reject this tool calling with reason: ${reason}`
@@ -1108,7 +1165,7 @@ export class ConversationControlActionImpl {
     const useGateway = await this.#resolveInterventionRoute(
       effectiveContext,
       executionContext,
-      toolMessage.plugin?.identifier,
+      toolMessage,
     );
     if (useGateway === undefined) return;
 
@@ -1125,7 +1182,7 @@ export class ConversationControlActionImpl {
     });
 
     try {
-      await this.#persistToolRejection(messageId, reason, operationId);
+      await this.#persistToolRejection(messageId, reason, operationId, effectiveContext);
     } catch (error) {
       this.#get().failOperation(operationId, {
         message: (error as Error).message,
@@ -1206,7 +1263,7 @@ export class ConversationControlActionImpl {
     const useGateway = await this.#resolveInterventionRoute(
       effectiveContext,
       executionContext,
-      toolMessage.plugin?.identifier,
+      toolMessage,
     );
     if (useGateway === undefined) return;
     if (useGateway) {
@@ -1228,7 +1285,7 @@ export class ConversationControlActionImpl {
       });
 
       try {
-        await this.#persistToolRejection(messageId, reason, operationId);
+        await this.#persistToolRejection(messageId, reason, operationId, effectiveContext);
         await this.#get().executeGatewayAgent({
           context: effectiveContext,
           message: '',
@@ -1269,10 +1326,10 @@ export class ConversationControlActionImpl {
     });
 
     try {
-      await this.#persistToolRejection(messageId, reason, operationId);
+      const history = await this.#loadResumeHistory(effectiveContext, messageId);
+      await this.#persistToolRejection(messageId, reason, operationId, effectiveContext);
 
-      const chatKey = messageMapKey(effectiveContext);
-      const currentMessages = displayMessageSelectors.getDisplayMessagesByKey(chatKey)(this.#get());
+      const currentMessages = this.#buildResumeMessages(effectiveContext, history, [messageId]);
       const { requestMetadata, workingModel } = this.#getResumeContextFromMessageChain(
         messageId,
         currentMessages,

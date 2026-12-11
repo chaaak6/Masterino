@@ -103,11 +103,13 @@ describe('call_tool executor', () => {
       expect.any(String),
       { intervention: { status: 'pending' } },
       expect.anything(),
+      { returnUpdatedMessage: true },
     );
     expect(mockStore.optimisticUpdateToolMessage).toHaveBeenCalledWith(
       expect.any(String),
       expect.objectContaining({ content: '', pluginError: null }),
       expect.anything(),
+      { returnUpdatedMessage: true },
     );
     expect(mockStore.preservePausedExecutionContext).toHaveBeenCalledWith(
       expect.any(String),

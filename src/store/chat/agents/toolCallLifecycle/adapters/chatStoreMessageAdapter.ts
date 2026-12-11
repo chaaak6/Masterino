@@ -179,6 +179,7 @@ export const createChatStoreToolCallMessageAdapter = ({
             pluginState: result.state,
           },
           { operationId, requireAcknowledgement: true },
+          { returnUpdatedMessage: true },
         );
         forgetLocalToolRecovery(messageId, executionAttemptId);
         throwIfAborted(signal);
