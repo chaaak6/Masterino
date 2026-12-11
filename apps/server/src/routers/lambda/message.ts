@@ -734,6 +734,7 @@ export const messageRouter = router({
           returnUpdatedMessage: z.boolean().optional(),
           value: z.object({
             content: z.string().optional(),
+            intervention: z.object({ status: z.literal('aborted') }).optional(),
             metadata: z.object({}).passthrough().optional(),
             pluginError: z.any().optional(),
             pluginState: z.object({}).passthrough().optional(),

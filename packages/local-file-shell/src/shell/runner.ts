@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { constants } from 'node:os';
 
 import { composeChildProcessEnv, resolveLoginShellPath } from '../env';
 import type { RunCommandParams, RunCommandResult } from '../types';
@@ -6,13 +7,13 @@ import type { ShellProcess, ShellProcessManager } from './process-manager';
 import { getShellConfig } from './utils';
 
 export interface RunCommandOptions {
+  executable?: { path: string; args: string[] };
   logger?: {
     debug: (...args: any[]) => void;
     error: (...args: any[]) => void;
     info: (...args: any[]) => void;
   };
   processManager: ShellProcessManager;
-  executable?: { path: string; args: string[] };
   runtimeEnv?: Record<string, string>;
 }
 
@@ -83,9 +84,10 @@ export async function runCommand(
       shellProcess.stderr.push(data.toString());
     });
 
-    childProcess.on('exit', (code) => {
-      logger?.debug(`${logPrefix} Process exited`, { code, shellId });
-      shellProcess.exitCode = code ?? 0;
+    childProcess.on('exit', (code, signal) => {
+      logger?.debug(`${logPrefix} Process exited`, { code, shellId, signal });
+      const signalNumber = signal && constants.signals[signal];
+      shellProcess.exitCode = code ?? (signalNumber ? 128 + signalNumber : 1);
     });
 
     childProcess.on('error', (error) => {

@@ -16,6 +16,7 @@ import { messageService } from '@/services/message';
 import { projectWorkspaceService } from '@/services/projectWorkspace';
 import { useAgentStore } from '@/store/agent';
 import { useAiInfraStore } from '@/store/aiInfra';
+import { ToolCallLifecycleError } from '@/store/chat/agents/toolCallLifecycle/ToolCallLifecycle';
 import { useProjectWorkspaceStore } from '@/store/projectWorkspace';
 import { pageAgentRuntime } from '@/store/tool/slices/builtin/executors/lobe-page-agent';
 import { useUserStore } from '@/store/user';
@@ -290,13 +291,19 @@ describe('StreamingExecutor actions', () => {
     });
   });
   describe('executeClientAgent', () => {
-    it.each(['scratch', 'device'] as const)(
-      'keeps the resolved %s workspace authority when a local tool turn resumes',
-      async (workspaceKind) => {
+    it.each([
+      { approvalMode: 'auto-run', frozenMode: undefined, workspaceKind: 'scratch' },
+      { approvalMode: 'auto-run', frozenMode: undefined, workspaceKind: 'device' },
+      { approvalMode: 'manual', frozenMode: 'auto-run', workspaceKind: 'device' },
+      { approvalMode: 'auto-run', frozenMode: 'manual', workspaceKind: 'scratch' },
+    ] as const)(
+      'keeps workspace authority and the stricter approval mode for $workspaceKind ($approvalMode / $frozenMode)',
+      async ({ approvalMode, frozenMode, workspaceKind }) => {
+        const expectedMode = frozenMode === 'manual' ? frozenMode : approvalMode;
         act(() => useChatStore.setState({ executeClientAgent: realExecAgentRuntime }));
         act(() =>
           useUserStore.setState({
-            settings: { tool: { humanIntervention: { approvalMode: 'auto-run' } } },
+            settings: { tool: { humanIntervention: { approvalMode } } },
           } as any),
         );
         const workspaceId = `workspace-${workspaceKind}`;
@@ -347,6 +354,18 @@ describe('StreamingExecutor actions', () => {
 
         const parent = useChatStore.getState().startOperation({
           context: { agentId: TEST_IDS.SESSION_ID, topicId: TEST_IDS.TOPIC_ID },
+          metadata: frozenMode
+            ? {
+                executionContext: {
+                  accessRoots: [],
+                  approvalMode: frozenMode,
+                  cwd: rootPath,
+                  plan: { deviceId: 'device-local', kind: 'device', target: 'local' },
+                  version: 1,
+                  workspace,
+                },
+              }
+            : undefined,
           type: 'approveToolCalling',
         });
         await act(async () => {
@@ -379,7 +398,7 @@ describe('StreamingExecutor actions', () => {
           (op) => op.type === 'execAgentRuntime' && op.parentOperationId === parent.operationId,
         );
         expect(operation?.metadata.executionContext).toMatchObject({
-          approvalMode: 'auto-run',
+          approvalMode: expectedMode,
           cwd: rootPath,
           plan: { deviceId: 'device-local', kind: 'device', target: 'local' },
           workspace: { id: workspaceId, kind: workspaceKind, rootPath },
@@ -394,7 +413,7 @@ describe('StreamingExecutor actions', () => {
         expect(chatService.createAssistantMessageStream).toHaveBeenCalledWith(
           expect.objectContaining({
             params: expect.objectContaining({
-              executionContext: expect.objectContaining({ approvalMode: 'auto-run' }),
+              executionContext: expect.objectContaining({ approvalMode: expectedMode }),
               resolvedAgentConfig: expect.objectContaining({
                 agentConfig: expect.objectContaining({
                   systemRole: expect.stringContaining(
@@ -3445,13 +3464,13 @@ describe('StreamingExecutor actions', () => {
         useChatStore.setState({ executeClientAgent: realExecAgentRuntime });
       });
 
-    const runExecutor = async (result: any, operationId: string) => {
+    const runExecutor = async (result: any, operationId: string, resumeToolId?: string) => {
       await act(async () => {
         await result.current.executeClientAgent({
           context: { agentId: TEST_IDS.SESSION_ID, topicId: TEST_IDS.TOPIC_ID },
           messages: [],
-          parentMessageId: TEST_IDS.USER_MESSAGE_ID,
-          parentMessageType: 'user',
+          parentMessageId: resumeToolId ?? TEST_IDS.USER_MESSAGE_ID,
+          parentMessageType: resumeToolId ? 'tool' : 'user',
           operationId,
         });
       });
@@ -3541,6 +3560,86 @@ describe('StreamingExecutor actions', () => {
       expect(result.current.operations[operationId].status).toBe('completed');
     });
 
+    it.each([false, true])(
+      'shows a tool failure and preserves raw rows after approval resume %s',
+      async (resumed) => {
+        const { result } = renderHook(() => useChatStore());
+        restoreExecutor();
+        const context = { agentId: TEST_IDS.SESSION_ID, topicId: TEST_IDS.TOPIC_ID };
+        const key = messageMapKey(context);
+        const assistant = createMockMessage({
+          id: TEST_IDS.ASSISTANT_MESSAGE_ID,
+          parentId: TEST_IDS.USER_MESSAGE_ID,
+          role: 'assistant',
+        });
+        const tool = createMockMessage({
+          id: 'prepared-tool',
+          parentId: assistant.id,
+          role: 'tool',
+        });
+        let operationId!: string;
+        act(() => {
+          operationId = result.current.startOperation({
+            context,
+            type: 'execAgentRuntime',
+          }).operationId;
+          useChatStore.setState({
+            dbMessagesMap: {
+              [key]: [
+                createMockMessage({ id: TEST_IDS.USER_MESSAGE_ID, role: 'user' }),
+                assistant,
+                tool,
+              ],
+            },
+            messagesMap: {
+              [key]: [{ ...assistant, role: 'assistantGroup' }] as any,
+            },
+          });
+        });
+
+        driveTerminal(operationId, 'running');
+        vi.spyOn(agentRuntime.AgentRuntime.prototype, 'step').mockResolvedValueOnce({
+          events: [
+            {
+              error: new ToolCallLifecycleError({
+                code: 'RESULT_SYNC_FAILED',
+                execution: 'completed',
+                message: 'tool result sync failed',
+                phase: 'sync-result',
+                retryable: false,
+              }),
+              type: 'error',
+            },
+          ],
+          newState: createMockRuntimeState(operationId, 'error'),
+          nextContext: undefined,
+        });
+        vi.mocked(messageService.updateMessageError).mockRejectedValueOnce(new Error('offline'));
+
+        await runExecutor(result, operationId, resumed ? tool.id : undefined);
+
+        const messages = result.current.dbMessagesMap[key];
+        expect(messages.map(({ id, role }) => [id, role])).toEqual([
+          [TEST_IDS.USER_MESSAGE_ID, 'user'],
+          [assistant.id, 'assistant'],
+          [tool.id, 'tool'],
+        ]);
+        expect(messages[1].error?.message).toBe('tool result sync failed');
+        expect(messageService.updateMessageError).toHaveBeenCalledWith(
+          assistant.id,
+          expect.objectContaining({
+            body: expect.objectContaining({
+              code: 'RESULT_SYNC_FAILED',
+              toolExecution: 'completed',
+            }),
+            message: 'tool result sync failed',
+          }),
+          expect.objectContaining(context),
+        );
+        expect(result.current.operations[operationId].status).toBe('failed');
+      },
+    );
+
     it('terminalizes the run when persisting an error event also fails', async () => {
       const { result } = renderHook(() => useChatStore());
       restoreExecutor();
@@ -3552,7 +3651,7 @@ describe('StreamingExecutor actions', () => {
           context: { agentId: TEST_IDS.SESSION_ID, topicId: TEST_IDS.TOPIC_ID },
         }).operationId;
         useChatStore.setState({
-          messagesMap: {
+          dbMessagesMap: {
             [messageMapKey({
               agentId: TEST_IDS.SESSION_ID,
               topicId: TEST_IDS.TOPIC_ID,
@@ -3587,7 +3686,7 @@ describe('StreamingExecutor actions', () => {
           context: { agentId: TEST_IDS.SESSION_ID, topicId: TEST_IDS.TOPIC_ID },
         }).operationId;
         useChatStore.setState({
-          messagesMap: {
+          dbMessagesMap: {
             [messageMapKey({
               agentId: TEST_IDS.SESSION_ID,
               topicId: TEST_IDS.TOPIC_ID,
@@ -3623,7 +3722,7 @@ describe('StreamingExecutor actions', () => {
           context: { agentId: TEST_IDS.SESSION_ID, topicId: TEST_IDS.TOPIC_ID },
         }).operationId;
         useChatStore.setState({
-          messagesMap: {
+          dbMessagesMap: {
             [messageMapKey({
               agentId: TEST_IDS.SESSION_ID,
               topicId: TEST_IDS.TOPIC_ID,

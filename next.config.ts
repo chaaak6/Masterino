@@ -33,4 +33,22 @@ if (process.env.NODE_ENV === 'development' && process.env.MASTERINO_DEV_ENV === 
   };
 }
 
+if (process.env.MASTERINO_BUILD_LOW_MEMORY === 'true') {
+  nextConfig.experimental = {
+    ...nextConfig.experimental,
+    cpus: 2,
+    parallelServerBuildTraces: false,
+    parallelServerCompiles: false,
+    webpackBuildWorker: true,
+    webpackMemoryOptimizations: true,
+  };
+  const configureWebpack = nextConfig.webpack;
+  nextConfig.webpack = (config, options) => {
+    const resolved = configureWebpack?.(config, options) ?? config;
+    resolved.cache = false;
+    resolved.parallelism = 3;
+    return resolved;
+  };
+}
+
 export default nextConfig;

@@ -97,6 +97,25 @@ describe('MarkdownImage', () => {
     });
   });
 
+  it('preserves both HTML image dimensions for standalone images', () => {
+    mockUseClientDataSWR.mockReturnValue({});
+    render(
+      <MarkdownImage
+        alt="Sized diagram"
+        height={240}
+        markdownFilePath="/repo/report.md"
+        src="https://example.com/sized.png"
+        width={320}
+        workingDirectory="/repo"
+      />,
+    );
+    expect(screen.getByAltText('Sized diagram')).toHaveStyle({
+      height: '240px',
+      maxWidth: '100%',
+      width: '320px',
+    });
+  });
+
   it('resolves relative markdown images and renders the loaded blob through LobeHub Image', () => {
     mockUseClientDataSWR.mockReturnValue({
       data: {
@@ -122,6 +141,7 @@ describe('MarkdownImage', () => {
         deviceId: 'device-1',
         filePath: '/repo/.records/assets/screenshot.png',
         workingDirectory: '/repo',
+        workspaceOnly: true,
       }),
       expect.any(Function),
       { revalidateOnFocus: false },
@@ -142,5 +162,35 @@ describe('MarkdownImage', () => {
 
     expect(screen.queryByTestId('lobe-image')).not.toBeInTheDocument();
     expect(screen.getByRole('img', { name: 'local' })).toBeInTheDocument();
+  });
+
+  it('identifies a relative image that failed to load', () => {
+    mockUseClientDataSWR.mockReturnValue({ error: new Error('not found') });
+
+    render(
+      <MarkdownImage
+        alt="Workspace diagram"
+        markdownFilePath="/repo/report.md"
+        src="assets/missing.svg"
+        workingDirectory="/repo"
+      />,
+    );
+
+    expect(screen.getByText('Workspace diagram')).toBeVisible();
+  });
+
+  it('shows the file name when a failed image has no alt text', () => {
+    mockUseClientDataSWR.mockReturnValue({ error: new Error('not found') });
+
+    render(
+      <MarkdownImage
+        alt=""
+        markdownFilePath="/repo/report.md"
+        src="assets/missing.svg"
+        workingDirectory="/repo"
+      />,
+    );
+
+    expect(screen.getByText('missing.svg')).toBeVisible();
   });
 });

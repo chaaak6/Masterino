@@ -44,6 +44,24 @@ describe('runCommand', () => {
       expect(result.exit_code).toBe(1);
     });
 
+    it.skipIf(process.platform === 'win32')(
+      'reports signal termination as a nonzero exit',
+      async () => {
+        const result = await runCommand(
+          { command: 'signal fixture', timeout: 3000 },
+          {
+            executable: {
+              args: ['-e', "process.kill(process.pid, 'SIGTERM')"],
+              path: process.execPath,
+            },
+            processManager,
+          },
+        );
+
+        expect(result.exit_code).toBe(143);
+      },
+    );
+
     it('should handle command not found', async () => {
       const result = await runCommand(
         { command: 'nonexistent_command_xyz_123' },

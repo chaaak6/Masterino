@@ -69,6 +69,7 @@ export interface ChatToolPayloadWithResult extends ChatToolPayload {
   intervention?: ToolIntervention;
   result?: ChatToolResult;
   result_msg_id?: string;
+  resultPending?: boolean;
 }
 
 export interface ToolsCallingContext {

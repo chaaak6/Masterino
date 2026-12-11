@@ -2,6 +2,61 @@
 
 # Changelog
 
+## [Version 1.3.17](https://github.com/chaaak6/Masterino/compare/v1.3.16...v1.3.17)
+
+<sup>Released on **2026-12-03**</sup>
+
+#### ✨ Features
+
+- **misc**: 集成桌面会话恢复、群组协作、工作区预览和模型下架.
+- **misc**: manage Aihub model retirement in admin.
+
+#### 🐛 Bug Fixes
+
+- **misc**: address Aihub model retirement review.
+- **chat**: address conversation recovery review.
+- **chat**: recover interrupted desktop answer streams.
+- **desktop**: resume local tool results after renderer reload.
+- **chat**: reconcile tool result status and writeback failures.
+- **misc**: ignore gateway token refresh after replacing connection.
+- **misc**: run desktop groups locally and recover chat state.
+
+#### 💄 Styles
+
+- **test**: align tool approval assertion.
+
+<br/>
+
+<details>
+<summary><kbd>Improvements and Fixes</kbd></summary>
+
+#### What's improved
+
+- **misc**: 集成桌面会话恢复、群组协作、工作区预览和模型下架, closes [#177](https://github.com/chaaak6/Masterino/issues/177) ([4f11997](https://github.com/chaaak6/Masterino/commit/4f11997))
+- **misc**: manage Aihub model retirement in admin ([8ba308c](https://github.com/chaaak6/Masterino/commit/8ba308c))
+
+#### What's fixed
+
+- **misc**: address Aihub model retirement review ([01ec326](https://github.com/chaaak6/Masterino/commit/01ec326))
+- **chat**: address conversation recovery review ([e500f62](https://github.com/chaaak6/Masterino/commit/e500f62))
+- **chat**: recover interrupted desktop answer streams ([6d380ee](https://github.com/chaaak6/Masterino/commit/6d380ee))
+- **desktop**: resume local tool results after renderer reload ([1fe220d](https://github.com/chaaak6/Masterino/commit/1fe220d))
+- **chat**: reconcile tool result status and writeback failures ([c4661c0](https://github.com/chaaak6/Masterino/commit/c4661c0))
+- **misc**: ignore gateway token refresh after replacing connection ([e1fb3bc](https://github.com/chaaak6/Masterino/commit/e1fb3bc))
+- **misc**: run desktop groups locally and recover chat state ([59425c4](https://github.com/chaaak6/Masterino/commit/59425c4))
+
+#### Styles
+
+- **test**: align tool approval assertion ([7c92cf4](https://github.com/chaaak6/Masterino/commit/7c92cf4))
+
+</details>
+
+<div align="right">
+
+[![](https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square)](#readme-top)
+
+</div>
+
 ### [Version 1.3.16](https://github.com/chaaak6/Masterino/compare/v1.3.15...v1.3.16)
 
 <sup>Released on **2026-11-23**</sup>

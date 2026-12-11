@@ -186,6 +186,8 @@ const resolveArgsWithScope = <T extends { scope?: string }>(args: T, pathField: 
 export default class GatewayConnectionCtr extends ControllerModule {
   static override readonly groupName = 'gatewayConnection';
 
+  private static readonly localToolReceiptRetentionMs = 30 * 60_000;
+
   /** In-memory registry for running platform agent tasks (openclaw / hermes). */
   private readonly platformTasks = new Map<string, PlatformTaskEntry>();
 
@@ -198,6 +200,10 @@ export default class GatewayConnectionCtr extends ControllerModule {
   >();
 
   private readonly pendingLocalToolCalls = new Map<string, Promise<BuiltinServerRuntimeOutput>>();
+  private readonly recoverableLocalToolCalls = new Map<
+    string,
+    { expiresAt: number; result: Promise<BuiltinServerRuntimeOutput> }
+  >();
   private readonly localOfficeReads = new Map<string, AbortController>();
 
   private localSystemRuntime: LocalSystemExecutionRuntime | null = null;
@@ -301,6 +307,7 @@ export default class GatewayConnectionCtr extends ControllerModule {
     description: string;
     deviceId: string;
     hostname: string;
+    identityVerified: boolean;
     name: string;
     platform: string;
   }> {
@@ -350,8 +357,9 @@ export default class GatewayConnectionCtr extends ControllerModule {
         success: false,
       };
     }
+    const unavailable = { content: 'LOCAL_TOOL_RECEIPT_UNAVAILABLE', success: false };
     if (!trace?.topicId || !trace.operationId || !trace.toolCallId) {
-      return this.executeLocalToolCallOnce(params);
+      return params.recoverOnly ? unavailable : this.executeLocalToolCallOnce(params);
     }
     const key = JSON.stringify([
       trace.deviceId,
@@ -359,6 +367,45 @@ export default class GatewayConnectionCtr extends ControllerModule {
       trace.operationId,
       trace.toolCallId,
     ]);
+    const recoveryKey = params.recoveryId ? JSON.stringify([key, params.recoveryId]) : undefined;
+    const logExecution =
+      (params.recoveryId || params.apiName === 'runCommand') &&
+      [trace.topicId, trace.operationId, trace.toolCallId, params.recoveryId ?? '-'].every((id) =>
+        /^[\w.:-]{1,160}$/.test(id),
+      );
+    const logHandoff = (
+      event: string,
+      fields?: Record<string, boolean | number | string | undefined>,
+    ) => {
+      if (!logExecution) return;
+      logger.info(
+        '[chat-tool-lifecycle]',
+        JSON.stringify({
+          event,
+          executionAttemptId: params.recoveryId,
+          operationId: trace.operationId,
+          toolCallId: trace.toolCallId,
+          topicId: trace.topicId,
+          ...fields,
+        }),
+      );
+    };
+    if (recoveryKey) {
+      const recovery = this.recoverableLocalToolCalls.get(recoveryKey);
+      if (recovery && recovery.expiresAt > Date.now()) {
+        if (!params.recoverOnly) return recovery.result;
+        logHandoff('native_recovery_found', { inFlight: recovery.expiresAt === Infinity });
+        return recovery.result.catch(() => {
+          logHandoff('native_recovery_unavailable', { reason: 'execution_rejected' });
+          return unavailable;
+        });
+      }
+      if (recovery) this.recoverableLocalToolCalls.delete(recoveryKey);
+    }
+    if (params.recoverOnly) {
+      logHandoff('native_recovery_unavailable', { reason: 'receipt_absent' });
+      return unavailable;
+    }
     const pending = this.pendingLocalToolCalls.get(key);
     if (pending) return pending;
     // Local read cancellation does not apply to file publication or remote gateway calls.
@@ -376,10 +423,41 @@ export default class GatewayConnectionCtr extends ControllerModule {
           120_000,
         )
       : undefined;
+    const startedAt = performance.now();
+    logHandoff('native_started');
     const execution = this.executeLocalToolCallOnce(params, controller?.signal);
     this.pendingLocalToolCalls.set(key, execution);
+    const receipt = { expiresAt: Infinity, result: execution };
+    if (recoveryKey) this.recoverableLocalToolCalls.set(recoveryKey, receipt);
     try {
-      return await execution;
+      const output = await execution;
+      const state = output.state && typeof output.state === 'object' ? output.state : undefined;
+      logHandoff('native_finished', {
+        elapsedMs: Math.round(performance.now() - startedAt),
+        exitCode:
+          state && 'exitCode' in state && typeof state.exitCode === 'number'
+            ? state.exitCode
+            : undefined,
+        isBackground:
+          state && 'isBackground' in state && typeof state.isBackground === 'boolean'
+            ? state.isBackground
+            : undefined,
+        success: output.success,
+      });
+      if (recoveryKey) {
+        const retentionMs = GatewayConnectionCtr.localToolReceiptRetentionMs;
+        receipt.expiresAt = Date.now() + retentionMs;
+        setTimeout(() => {
+          if (this.recoverableLocalToolCalls.get(recoveryKey) === receipt) {
+            this.recoverableLocalToolCalls.delete(recoveryKey);
+          }
+        }, retentionMs).unref();
+      }
+      return output;
+    } catch (error) {
+      if (recoveryKey) this.recoverableLocalToolCalls.delete(recoveryKey);
+      logHandoff('native_failed', { elapsedMs: Math.round(performance.now() - startedAt) });
+      throw error;
     } finally {
       if (timer) clearTimeout(timer);
       this.localOfficeReads.delete(key);

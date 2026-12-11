@@ -1,7 +1,6 @@
 import { Flexbox } from '@lobehub/ui';
 import { memo } from 'react';
 
-import { useEffectiveWorkingDirectory } from '@/hooks/useEffectiveWorkingDirectory';
 import { useAgentStore } from '@/store/agent';
 import { agentSelectors } from '@/store/agent/selectors';
 
@@ -11,17 +10,11 @@ import SkillsGroup from './SkillsGroup';
 interface ResourcesSectionProps {
   /** Bound remote device id (device mode); skills are then scanned over RPC. */
   deviceId?: string;
+  workingDirectory?: string;
 }
 
-const ResourcesSection = memo<ResourcesSectionProps>(({ deviceId }) => {
+const ResourcesSection = memo<ResourcesSectionProps>(({ deviceId, workingDirectory }) => {
   const isHetero = useAgentStore(agentSelectors.isCurrentAgentHeterogeneous);
-  const activeAgentId = useAgentStore((s) => s.activeAgentId);
-  // Resolve the cwd the same way the runtime bar / WorkingSidebar do
-  // (`useEffectiveWorkingDirectory`). The old `topicCwd || agentCwd` pattern
-  // missed `workingDirByDevice[deviceId]` / `device.defaultCwd`, so a
-  // device-bound agent resolved to `undefined` here and the skills fetch never
-  // fired even though `deviceId` was set.
-  const workingDirectory = useEffectiveWorkingDirectory(activeAgentId);
 
   return (
     <Flexbox

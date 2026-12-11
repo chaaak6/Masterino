@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { RequestTrigger } from '../../agentRuntime';
+import type { ToolResultLifecycleMetadata } from '../toolLifecycle';
 import type { PageSelection } from './pageSelection';
 import { PageSelectionSchema } from './pageSelection';
 
@@ -360,6 +361,8 @@ export interface MessageMetadata {
    * Tool execution time for tool messages (ms)
    */
   toolExecutionTimeMs?: number;
+  /** Server-owned identity of the prepared tool and, once committed, its result. */
+  toolLifecycle?: Partial<ToolResultLifecycleMetadata>;
   /** @deprecated use the top-level message `usage` field instead */
   totalInputTokens?: number;
   /** @deprecated use the top-level message `usage` field instead */
