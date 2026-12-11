@@ -20,7 +20,8 @@ vi.mock('../../store', () => ({
     getDbMessageById: (id: string) => () =>
       id === message.id ? message : parent.loaded ? { id } : undefined,
   },
-  useConversationStore: (selector: (state: unknown) => unknown) => selector({}),
+  useConversationStore: (selector: (state: unknown) => unknown) =>
+    selector({ dbMessages: [message] }),
 }));
 
 vi.mock('./Tool', () => ({ default: () => <div>Saved tool result</div> }));
