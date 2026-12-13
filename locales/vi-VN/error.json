@@ -30,6 +30,7 @@
   "contextBudget.diagnostics.windowValue": "{{tokens}} token ({{source}})",
   "contextBudget.hint.detachAttachments": "Xóa hoặc thay thế các tệp đính kèm lớn",
   "contextBudget.hint.forkTopic": "Bắt đầu chủ đề nhánh mới để bỏ lại ngữ cảnh quá lớn",
+  "contextBudget.hint.managedCompression": "Hãy liên hệ với quản trị viên nếu mô hình nén được quản lý không khả dụng",
   "contextBudget.hint.shortenMessage": "Rút ngắn tin nhắn mới nhất",
   "contextBudget.hint.switchCompressionModel": "Dùng mô hình khác để nén",
   "contextBudget.hint.switchModel": "Chuyển sang mô hình có cửa sổ ngữ cảnh lớn hơn",
