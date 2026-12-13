@@ -33,6 +33,13 @@ vi.mock('@/services/chat', () => ({
   },
 }));
 
+vi.mock('@/libs/trpc/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/libs/trpc/client')>()),
+  lambdaClient: {
+    modelCatalog: { resolveServiceModel: { query: vi.fn().mockResolvedValue(null) } },
+  },
+}));
+
 vi.mock('@/services/message', () => ({
   messageService: {
     cancelCompression: vi.fn(),

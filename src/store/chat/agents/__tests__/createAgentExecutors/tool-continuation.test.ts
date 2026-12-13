@@ -20,6 +20,13 @@ import { messageMapKey } from '@/store/chat/utils/messageMapKey';
 import { createAssistantMessage, createMockStore, createUserMessage } from './fixtures';
 import { createInitialState } from './helpers';
 
+vi.mock('@/libs/trpc/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/libs/trpc/client')>()),
+  lambdaClient: {
+    modelCatalog: { resolveServiceModel: { query: vi.fn().mockResolvedValue(null) } },
+  },
+}));
+
 vi.mock('@/services/message', () => ({
   messageService: {
     commitToolResult: vi.fn(),
