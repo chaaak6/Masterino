@@ -30,6 +30,8 @@ export interface CreateMessageParams extends Partial<
   fileChunks?: MessageSemanticSearchChunk[];
   files?: string[];
   groupId?: string;
+  /** Set false to return only the inserted row for a paged timeline. */
+  includeTimelineSnapshot?: boolean;
   model?: string;
   provider?: string;
   role: CreateMessageRoleType;
@@ -210,6 +212,7 @@ export const CreateNewMessageParamsSchema = z
     plugin: ChatPluginPayloadSchema.optional(),
     // Grouping
     parentId: z.string().optional(),
+    includeTimelineSnapshot: z.boolean().optional(),
     selectReply: z.boolean().optional(),
     groupId: z.string().nullable().optional(),
     // Context

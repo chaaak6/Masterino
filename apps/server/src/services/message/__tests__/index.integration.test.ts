@@ -468,6 +468,17 @@ describe('MessageService Integration Tests', () => {
 
       expect(result.id).toBeDefined();
       expect(result.messages[0].topicId).toBe('topic-1');
+
+      const continuation = await messageService.createMessage({
+        agentId: 'agent-1',
+        content: 'Next',
+        includeTimelineSnapshot: false,
+        parentId: result.id,
+        role: 'assistant',
+        topicId: 'topic-1',
+      });
+      expect(continuation.messages.map(({ id }) => id)).toEqual([continuation.id]);
+      expect(continuation.messages[0].parentId).toBe(result.id);
     });
   });
 
