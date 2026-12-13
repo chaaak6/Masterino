@@ -54,9 +54,9 @@ export class ServiceModelAssignments {
   }) {
     const { actorId, assignments, expectedRevision, reason, userId } = input;
     const scope = scopeFor(userId);
-    const models = Object.values(assignments).flatMap(({ model, fallbackModel }) =>
-      fallbackModel ? [model, fallbackModel] : [model],
-    );
+    const models = Object.values(assignments)
+      .filter((assignment) => !('enabled' in assignment) || assignment.enabled)
+      .flatMap(({ model, fallbackModel }) => (fallbackModel ? [model, fallbackModel] : [model]));
     if (models.length) {
       const [ids, settings] = await Promise.all([
         userId
@@ -114,8 +114,16 @@ export const resolveServiceModel = async (
   if (!active) return null;
   const assignment = effective[task];
   if ('enabled' in assignment && !assignment.enabled) return;
+  const authorizedIds = new NewApiService({ db, userId }).listCurrentAuthorizedModelIds();
   const [ids, settings] = await Promise.all([
-    new NewApiService({ db, userId }).listCurrentAuthorizedModelIds(),
+    authorizedIds.catch((error: unknown) => {
+      if (
+        error instanceof TRPCError &&
+        (error.code === 'FORBIDDEN' || error.code === 'PRECONDITION_FAILED')
+      )
+        return [];
+      throw error;
+    }),
     new ModelCatalogRepository(db).settings(),
   ]);
   const excluded = getExcludedAihubModelIds(settings);

@@ -31,8 +31,15 @@ export default function ServiceModelsPanel() {
   const catalog = trpc.modelCatalog.list.useQuery();
   const utils = trpc.useUtils();
   const publish = trpc.modelCatalog.publishServiceModels.useMutation({
-    onError: (error) => toast.error(error.message),
-    onSuccess: async () => {
+    onError: async (error, { userId }) => {
+      if (error.data?.code === 'CONFLICT') {
+        await utils.modelCatalog.serviceModels.invalidate({ userId });
+        toast.error('配置已更新，请核对最新版本后重新发布。');
+        return;
+      }
+      toast.error(error.message);
+    },
+    onSuccess: async (_result, { userId }) => {
       await utils.modelCatalog.serviceModels.invalidate({ userId });
       toast.success('已发布功能模型');
     },
@@ -88,7 +95,7 @@ export default function ServiceModelsPanel() {
       {config.error && <Alert message={config.error.message} type="error" />}
       {settings && version && (
         <AssignmentEditor
-          active={settings.active}
+          active={Object.keys(version.assignments).length > 0}
           effective={settings.effective}
           initial={userId ? version.assignments : settings.effective}
           key={`${userId ?? 'global'}:${settings.revision}`}
@@ -148,10 +155,10 @@ function AssignmentEditor({
       </Typography.Text>
       {managedServiceModelKeys.map((key) => {
         const selected = draft[key] ?? effective[key];
-        const values = [...options];
+        const values: Array<{ disabled?: boolean; label: string; value: string }> = [...options];
         for (const id of [selected.model, selected.fallbackModel]) {
           if (id && !values.some((item) => item.value === id))
-            values.push({ label: id, value: id });
+            values.push({ disabled: true, label: `${id}（不可用）`, value: id });
         }
         const disabled = pending || (scoped && !draft[key]);
         return (
