@@ -21,7 +21,11 @@ const labels: Record<ManagedServiceModelKey, string> = {
 export default function ServiceModelsPanel() {
   const [userId, setUserId] = useState<string>();
   const [query, setQuery] = useState('');
-  const users = trpc.admin.listUsers.useQuery({ page: 1, pageSize: 20, q: query || undefined });
+  const users = trpc.admin.listServiceModelUsers.useQuery({
+    page: 1,
+    pageSize: 20,
+    q: query || undefined,
+  });
   const config = trpc.modelCatalog.serviceModels.useQuery({ userId });
   const discover = trpc.modelCatalog.discover.useQuery(undefined, { retry: false });
   const catalog = trpc.modelCatalog.list.useQuery();
@@ -67,7 +71,7 @@ export default function ServiceModelsPanel() {
           options={[
             { label: '全局配置', value: 'global' },
             ...(users.data?.items ?? []).map((user) => ({
-              label: user.fullName || user.username || user.email || user.id,
+              label: user.name,
               value: user.id,
             })),
             ...(userId && !users.data?.items?.some((user) => user.id === userId)
@@ -79,6 +83,7 @@ export default function ServiceModelsPanel() {
           }
         />
       </Space>
+      {users.error && <Alert message="无法搜索用户，请重试。" type="error" />}
       {config.isLoading && <Skeleton active />}
       {config.error && <Alert message={config.error.message} type="error" />}
       {settings && version && (
@@ -135,9 +140,12 @@ function AssignmentEditor({
       [key]: { ...effective[key], ...current[key], ...patch },
     }));
   };
+  const status = active ? '已发布' : '未启用';
   return (
     <Space orientation="vertical" style={{ width: '100%' }}>
-      <Typography.Text>{active ? `已发布 · 版本 ${revision}` : '待首次发布'}</Typography.Text>
+      <Typography.Text>
+        {revision || active ? `${status} · 版本 ${revision}` : '待首次发布'}
+      </Typography.Text>
       {managedServiceModelKeys.map((key) => {
         const selected = draft[key] ?? effective[key];
         const values = [...options];

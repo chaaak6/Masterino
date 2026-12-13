@@ -21,7 +21,7 @@ vi.mock('@lobehub/ui/base-ui', async (importOriginal) => {
 const publish = vi.hoisted(() => vi.fn());
 vi.mock('@admin/lib/trpc', () => ({
   trpc: {
-    admin: { listUsers: { useQuery: () => ({ data: { items: [] } }) } },
+    admin: { listServiceModelUsers: { useQuery: () => ({ data: { items: [] } }) } },
     modelCatalog: {
       discover: { useQuery: () => ({ data: ['deepseek-v4-flash'] }) },
       list: { useQuery: () => ({ data: { records: [], settings: {} } }) },

@@ -2751,6 +2751,23 @@ describe('adminRouter', () => {
       );
     });
 
+    it('lets Aihub managers search service-model users with only names and IDs', async () => {
+      allowOnlyPermissions('aihub:manage');
+      const db = createAdminCoreReadDb();
+      vi.mocked(getServerDB).mockResolvedValue(db as never);
+      const caller = createCaller(await createAdminContext('user'));
+
+      await expect(caller.listServiceModelUsers({ q: 'ada' })).resolves.toEqual({
+        items: [
+          { id: 'user-ada', name: 'Ada Lovelace' },
+          { id: 'user-grace', name: 'grace' },
+          { id: 'user-id-fallback', name: 'user-id-fallback' },
+        ],
+      });
+      expectPermissionCheck('aihub:manage');
+      await expect(caller.listUsers({})).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    });
+
     it('allows RBAC users with only user:manage to list users', async () => {
       allowOnlyPermissions('user:manage');
       const db = createAdminCoreReadDb();

@@ -1894,6 +1894,12 @@ export const adminRouter = router({
     return listAdminUsers(getServerDBFromContext(ctx), input);
   }),
 
+  listServiceModelUsers: adminProcedure.input(paginationInput).query(async ({ ctx, input }) => {
+    await requireAihubManage(ctx);
+    const { items } = await listAdminUsers(getServerDBFromContext(ctx), input);
+    return { items: items.map(({ id, name }) => ({ id, name })) };
+  }),
+
   listUserAvailability: adminProcedure.input(paginationInput).query(async ({ ctx, input }) => {
     await requireAihubManage(ctx);
     const db = getServerDBFromContext(ctx) as any;
