@@ -34,7 +34,7 @@ vi.mock('@/services/chat', () => ({
 }));
 
 vi.mock('@/libs/trpc/client', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/libs/trpc/client')>()),
+  ...(await importOriginal<Record<string, unknown>>()),
   lambdaClient: {
     modelCatalog: { resolveServiceModel: { query: vi.fn().mockResolvedValue(null) } },
   },
