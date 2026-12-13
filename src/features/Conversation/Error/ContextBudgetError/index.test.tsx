@@ -260,16 +260,20 @@ describe('<ContextBudgetError />', () => {
     consoleError.mockRestore();
   });
 
-  it('opens the real conversation model switcher for model recovery', () => {
+  it('opens the real conversation model switcher for model recovery', async () => {
     const trigger = document.createElement('button');
     trigger.dataset.chatModelSwitcherTrigger = '';
-    document.body.append(trigger);
+    const hidden = trigger.cloneNode() as HTMLButtonElement;
+    hidden.hidden = true;
+    document.body.append(hidden, trigger);
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 32, 32));
     const click = vi.spyOn(trigger, 'click');
 
     render(<ContextBudgetError failure={failure('RETRY_EXHAUSTED')} id={'assistant-1'} />);
     fireEvent.click(button('contextBudget.action.switchModel'));
 
-    expect(click).toHaveBeenCalledOnce();
+    await waitFor(() => expect(click).toHaveBeenCalledOnce());
+    hidden.remove();
     trigger.remove();
   });
 
