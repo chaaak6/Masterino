@@ -10,8 +10,6 @@ import type { ModelCatalogSnapshot } from '@lobechat/types/src/modelCatalog';
 
 import { lambdaClient } from '@/libs/trpc/client';
 import { chatService, collectClientProviderMediaTokenEstimates } from '@/services/chat';
-import { managedServiceModelProjection } from '@/store/user/slices/settings/selectors/systemAgent';
-import { getUserStoreState } from '@/store/user/store';
 
 const createAbortError = () =>
   Object.assign(new Error('Compression cancelled'), { name: 'AbortError' });
@@ -140,11 +138,11 @@ export const runClientContextCompressionTransaction = async (
   let groupId: string | undefined;
 
   try {
-    const assigned = managedServiceModelProjection(getUserStoreState())
-      ? await lambdaClient.modelCatalog.resolveServiceModel.query('historyCompress', {
-          signal: input.abortController?.signal,
-        })
-      : null;
+    // The first publication can arrive before this tab's next catalog check.
+    // Resolve once per compression, before splitting to fit the summary model.
+    const assigned = await lambdaClient.modelCatalog.resolveServiceModel.query('historyCompress', {
+      signal: input.abortController?.signal,
+    });
     const compressionModel = assigned ?? input.compressionModel;
     const group = await input.createGroup();
     groupId = group.messageGroupId;

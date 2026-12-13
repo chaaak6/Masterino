@@ -28,6 +28,15 @@ const SilentModelRefresh = memo(() => {
           },
           { signal },
         ),
+      checkServiceModels: (signal) =>
+        lambdaClient.modelCatalog.check.query(
+          {
+            includeCatalog: false,
+            includeServiceModels: true,
+            knownServiceModelsRevision: serviceModelsRevision,
+          },
+          { signal },
+        ),
       applyServiceModels: (response) => {
         if (useUserStore.getState().user?.id !== userId) return;
         serviceModelsRevision = response.revision;

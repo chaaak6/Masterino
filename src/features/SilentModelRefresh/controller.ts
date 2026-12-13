@@ -3,6 +3,7 @@ import type { ManagedServiceModelProjection, SilentModelCatalogResponse } from '
 export const SILENT_MODEL_REFRESH_TIMEOUT = 45_000;
 export const SILENT_MODEL_REFRESH_INTERVAL = 30 * 60_000;
 export const PANEL_MODEL_REFRESH_COOLDOWN = 2 * 60_000;
+const SERVICE_FOCUS_COOLDOWN = 30_000;
 const FAILED_PANEL_RETRY_COOLDOWN = 60_000;
 export const MODEL_CATALOG_RESET_EVENT = 'masterino:model-catalog-reset';
 export const MANUAL_MODEL_REFRESH_EVENT = 'masterino:manual-model-refresh';
@@ -31,12 +32,14 @@ interface RefreshOptions {
     knownRevision: string | undefined,
     signal: AbortSignal,
   ) => Promise<SilentModelCatalogResponse>;
+  checkServiceModels?: (signal: AbortSignal) => Promise<SilentModelCatalogResponse>;
   clear: (refreshRuntime?: boolean) => void;
 }
 
 /** One scheduler per mounted main interface. Does not wait for chat/CPU idleness. */
 export class SilentModelRefreshController {
   private lastSuccess = 0;
+  private lastServiceFocus = 0;
   private lastFailure = 0;
   private disabled = false;
   private revision?: string;
@@ -52,6 +55,7 @@ export class SilentModelRefreshController {
     setCatalogCheckStatus('idle');
     document.addEventListener('visibilitychange', this.onResume);
     window.addEventListener('online', this.onResume);
+    window.addEventListener('focus', this.onFocus);
     window.addEventListener(MANUAL_MODEL_REFRESH_EVENT, this.onManual);
     window.addEventListener(MODEL_CATALOG_RESET_EVENT, this.onReset);
     this.schedule(1000);
@@ -68,6 +72,7 @@ export class SilentModelRefreshController {
     clearTimeout(this.timer);
     document.removeEventListener('visibilitychange', this.onResume);
     window.removeEventListener('online', this.onResume);
+    window.removeEventListener('focus', this.onFocus);
     window.removeEventListener(MANUAL_MODEL_REFRESH_EVENT, this.onManual);
     window.removeEventListener(MODEL_CATALOG_RESET_EVENT, this.onReset);
   }
@@ -75,6 +80,17 @@ export class SilentModelRefreshController {
     clearTimeout(this.timer);
     if (!this.stopped) this.timer = setTimeout(() => void this.check(), delay);
   }
+  // Refresh just the two assignment rows when returning from the admin page.
+  // This must not reload or clear the catalog, or postpone the regular check.
+  private onFocus = () => {
+    if (
+      !this.options.checkServiceModels ||
+      this.request ||
+      Date.now() - this.lastServiceFocus < SERVICE_FOCUS_COOLDOWN
+    )
+      return;
+    void this.check(true);
+  };
   private onResume = () => {
     if (
       this.lastFailure ||
@@ -125,7 +141,7 @@ export class SilentModelRefreshController {
   isAvailable() {
     return !this.stopped && !this.disabled;
   }
-  private async check() {
+  private async check(serviceOnly = false) {
     if (
       this.stopped ||
       this.manual ||
@@ -133,15 +149,28 @@ export class SilentModelRefreshController {
       document.visibilityState !== 'visible' ||
       !navigator.onLine
     ) {
-      this.schedule();
+      // Do not miss a scheduled catalog refresh that overlapped a focus probe.
+      if (!serviceOnly) this.schedule(this.request ? 1000 : SILENT_MODEL_REFRESH_INTERVAL);
       return;
     }
     const request = new AbortController();
     this.request = request;
-    setCatalogCheckStatus('checking');
+    if (!serviceOnly) setCatalogCheckStatus('checking');
     const deadline = setTimeout(() => request.abort(), SILENT_MODEL_REFRESH_TIMEOUT);
     const epoch = this.epoch;
     try {
+      if (serviceOnly && this.options.checkServiceModels) {
+        this.lastServiceFocus = Date.now();
+        const response = await this.options.checkServiceModels(request.signal);
+        if (
+          !this.stopped &&
+          epoch === this.epoch &&
+          !request.signal.aborted &&
+          response.serviceModels
+        )
+          this.options.applyServiceModels?.(response.serviceModels);
+        return;
+      }
       const response = await this.options.check(this.revision, request.signal);
       if (this.stopped || epoch !== this.epoch) return;
       if (request.signal.aborted) {
@@ -184,14 +213,14 @@ export class SilentModelRefreshController {
       }
     } catch {
       // Keep last successful data. Retry at the next scheduled check or overdue resume.
-      if (!this.stopped && epoch === this.epoch) {
+      if (!serviceOnly && !this.stopped && epoch === this.epoch) {
         this.lastFailure = Date.now();
         setCatalogCheckStatus('error');
       }
     } finally {
       clearTimeout(deadline);
       if (this.request === request) this.request = undefined;
-      this.schedule();
+      if (!serviceOnly) this.schedule();
     }
   }
 }

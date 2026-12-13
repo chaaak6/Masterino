@@ -19,14 +19,7 @@ const labels: Record<ManagedServiceModelKey, string> = {
   userMemoryPersonaWriter: '记忆画像写入',
 };
 
-export default function ServiceModelsPanel() {
-  const [userId, setUserId] = useState<string>();
-  const [query, setQuery] = useState('');
-  const users = trpc.admin.listServiceModelUsers.useQuery({
-    page: 1,
-    pageSize: 20,
-    q: query || undefined,
-  });
+export default function ServiceModelsPanel({ userId }: { userId?: string }) {
   const config = trpc.modelCatalog.serviceModels.useQuery({ userId });
   const discover = trpc.modelCatalog.discover.useQuery(undefined, { retry: false });
   const catalog = trpc.modelCatalog.list.useQuery();
@@ -40,8 +33,8 @@ export default function ServiceModelsPanel() {
       }
       toast.error(error.message);
     },
-    onSuccess: async (_result, { userId }) => {
-      await utils.modelCatalog.serviceModels.invalidate({ userId });
+    onSuccess: async () => {
+      await utils.modelCatalog.serviceModels.invalidate();
       toast.success('已发布功能模型');
     },
   });
@@ -66,32 +59,11 @@ export default function ServiceModelsPanel() {
 
   return (
     <Space orientation="vertical" style={{ width: '100%' }}>
-      <Space wrap>
-        <Input
-          aria-label="搜索用户"
-          placeholder="搜索用户"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-        />
-        <Select
-          aria-label="配置范围"
-          value={userId ?? 'global'}
-          options={[
-            { label: '全局配置', value: 'global' },
-            ...(users.data?.items ?? []).map((user) => ({
-              label: user.name,
-              value: user.id,
-            })),
-            ...(userId && !users.data?.items?.some((user) => user.id === userId)
-              ? [{ label: userId, value: userId }]
-              : []),
-          ]}
-          onChange={(value) =>
-            setUserId(typeof value === 'string' && value !== 'global' ? value : undefined)
-          }
-        />
-      </Space>
-      {users.error && <Alert message="无法搜索用户，请重试。" type="error" />}
+      <Typography.Text>
+        {userId
+          ? '单独指定只影响该用户的对应功能。关闭单独指定并发布后，恢复使用「模型管理和同步 → 客户端功能模型」的统一配置。'
+          : '发布后对所有用户生效。管理员在「用户 → 功能模型」单独指定的功能除外。不会更改聊天主模型。'}
+      </Typography.Text>
       {config.isLoading && <Skeleton active />}
       {config.error && <Alert message={config.error.message} type="error" />}
       {settings && version && (
@@ -151,15 +123,15 @@ function AssignmentEditor({
       [key]: { ...inherited[key], ...current[key], ...patch },
     }));
   };
-  const status = active ? '已发布' : '未启用';
+  const status = scoped ? (active ? '已单独指定' : '无单独指定') : active ? '已发布' : '未启用';
   return (
     <Space orientation="vertical" style={{ width: '100%' }}>
       <Typography.Text>
-        {revision || active ? `${status} · 版本 ${revision}` : '待首次发布'}
+        {revision || active ? `${status} · 版本 ${revision}` : scoped ? '无单独指定' : '待首次发布'}
       </Typography.Text>
-      {scoped && !hasGlobal && Object.keys(draft).length === 0 && (
+      {!hasGlobal && (!scoped || Object.keys(draft).length === 0) && (
         <Typography.Text type="secondary">
-          全局配置未启用。无用户覆盖时沿用原有用户和助理设置，下方仅展示托管默认值。
+          尚未启用统一配置。发布前，未单独指定的账号仍使用原有设置。
         </Typography.Text>
       )}
       {managedServiceModelKeys.map((key) => {
@@ -175,9 +147,9 @@ function AssignmentEditor({
             <Space wrap>
               {scoped && (
                 <Space size={6}>
-                  <Typography.Text>覆盖全局</Typography.Text>
+                  <Typography.Text>单独指定</Typography.Text>
                   <Switch
-                    aria-label={`${labels[key]}用户覆盖`}
+                    aria-label={`${labels[key]}单独指定`}
                     checked={!!draft[key]}
                     disabled={pending}
                     onChange={(checked) => {
@@ -187,6 +159,7 @@ function AssignmentEditor({
                   />
                 </Space>
               )}
+              <Typography.Text>主模型</Typography.Text>
               <Select
                 aria-label={`${labels[key]}模型`}
                 disabled={disabled}
@@ -196,6 +169,7 @@ function AssignmentEditor({
                   if (typeof value === 'string') update(key, { model: value });
                 }}
               />
+              <Typography.Text>备用模型</Typography.Text>
               <Select
                 aria-label={`${labels[key]}备用模型`}
                 disabled={disabled}

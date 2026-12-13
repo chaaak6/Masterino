@@ -21,7 +21,6 @@ vi.mock('@lobehub/ui/base-ui', async (importOriginal) => {
 const publish = vi.hoisted(() => vi.fn());
 vi.mock('@admin/lib/trpc', () => ({
   trpc: {
-    admin: { listServiceModelUsers: { useQuery: () => ({ data: { items: [] } }) } },
     modelCatalog: {
       discover: { useQuery: () => ({ data: ['deepseek-v4-flash'] }) },
       list: { useQuery: () => ({ data: { records: [], settings: {} } }) },
@@ -52,6 +51,7 @@ it('publishes the six assignments with an audit reason and the loaded revision',
   expect(screen.getByText('记忆画像写入')).toBeTruthy();
   expect(screen.getByText('输入建议')).toBeTruthy();
   expect(screen.queryByText('消息翻译')).toBeNull();
+  expect(screen.queryByPlaceholderText('搜索用户')).toBeNull();
   expect((screen.getByRole('button', { name: '发布' }) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.change(screen.getByRole('textbox', { name: '发布原因' }), {
     target: { value: '测试切换' },

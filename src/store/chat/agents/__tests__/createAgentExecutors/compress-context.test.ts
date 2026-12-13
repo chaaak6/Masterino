@@ -1,6 +1,7 @@
 import { countContextTokens } from '@lobechat/context-engine';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { lambdaClient } from '@/libs/trpc/client';
 import { chatService } from '@/services/chat';
 import { messageService } from '@/services/message';
 import {
@@ -10,6 +11,12 @@ import {
 
 import { createAssistantMessage, createMockStore, createUserMessage } from './fixtures';
 import { createInitialState, createTestContext, executeWithMockContext } from './helpers';
+
+vi.mock('@/libs/trpc/client', () => ({
+  lambdaClient: {
+    modelCatalog: { resolveServiceModel: { query: vi.fn().mockResolvedValue(null) } },
+  },
+}));
 
 vi.mock('@/services/chat', () => ({
   collectClientProviderMediaTokenEstimates: vi.fn(() => []),
@@ -85,6 +92,11 @@ describe('compress_context executor', () => {
   });
 
   it('uses bounded hierarchical requests and only replaces messages after finalize', async () => {
+    vi.mocked(lambdaClient.modelCatalog.resolveServiceModel.query).mockResolvedValueOnce({
+      model: 'compact',
+      provider: 'newapi',
+      revision: '3:0',
+    });
     const context = createTestContext();
     const oldUser = createUserMessage({ content: 'a'.repeat(30_000), id: 'old-user' });
     const oldAssistant = createAssistantMessage({
@@ -154,6 +166,9 @@ describe('compress_context executor', () => {
       mockStore,
       state: createInitialState({
         metadata: {
+          compressionModelCatalogSnapshot: {
+            entry: { contextWindowTokens: 3072, modelId: 'compact', providerId: 'newapi' },
+          },
           modelCatalogSnapshot: {
             entry: { contextWindowTokens: 3072, modelId: 'gpt-4', providerId: 'openai' },
           },
@@ -167,6 +182,11 @@ describe('compress_context executor', () => {
       }),
     });
 
+    expect(lambdaClient.modelCatalog.resolveServiceModel.query).toHaveBeenCalledOnce();
+    expect(chatService.getChatCompletion).toHaveBeenCalledWith(
+      expect.objectContaining({ model: 'compact', provider: 'newapi' }),
+      expect.objectContaining({ serviceModelsRevision: '3:0' }),
+    );
     expect(requestTokens.length).toBeGreaterThan(1);
     expect(requestTokens.every((tokens) => tokens <= 2048)).toBe(true);
     expect(messageService.finalizeCompression).toHaveBeenCalledTimes(1);
