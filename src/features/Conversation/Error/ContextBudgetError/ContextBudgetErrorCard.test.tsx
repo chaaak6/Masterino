@@ -115,17 +115,14 @@ describe('<ContextBudgetErrorCard />', () => {
     expect(onAction).toHaveBeenCalledWith('truncate_tool_results');
   });
 
-  it('SUMMARY_FAILED offers retry / compression model and states originals were kept', () => {
+  it('SUMMARY_FAILED offers retry with the managed model and states originals were kept', () => {
     const onAction = vi.fn();
     render(<ContextBudgetErrorCard viewModel={viewModelFor('SUMMARY_FAILED')} onAction={onAction} />);
 
     expect(screen.getByText('contextBudget.note.originalsPreserved')).toBeInTheDocument();
     fireEvent.click(button('contextBudget.action.retryCompression'));
-    fireEvent.click(button('contextBudget.action.switchCompressionModel'));
-    expect(onAction.mock.calls.map(([action]) => action)).toEqual([
-      'retry_compression',
-      'switch_compression_model',
-    ]);
+    expect(screen.getByText('contextBudget.hint.managedCompression')).toBeInTheDocument();
+    expect(onAction).toHaveBeenCalledExactlyOnceWith('retry_compression');
   });
 
   it('RETRY_EXHAUSTED has no re-compress button and explains that auto retry stopped', () => {
@@ -158,7 +155,7 @@ describe('<ContextBudgetErrorCard />', () => {
     );
     // The running action is disabled while loading; the others stay actionable.
     expect(button('contextBudget.action.retryCompression')).toBeDisabled();
-    expect(button('contextBudget.action.switchCompressionModel')).not.toBeDisabled();
+    expect(button('contextBudget.action.switchModel')).not.toBeDisabled();
   });
 
   it('exposes diagnostics behind an accessible toggle with readable window source and attempt', () => {

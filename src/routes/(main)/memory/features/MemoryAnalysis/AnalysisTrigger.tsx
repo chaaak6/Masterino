@@ -2,6 +2,7 @@
 
 import { ActionIcon, Button, Tooltip } from '@lobehub/ui';
 import { App } from 'antd';
+import dayjs from 'dayjs';
 import { CalendarClockIcon } from 'lucide-react';
 import { memo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -39,8 +40,8 @@ const AnalysisTrigger = memo<Props>(({ footerNote, range, onRangeChange, iconOnl
     try {
       const [from, to] = range;
       const result = await memoryExtractionService.requestFromChatTopics({
-        fromDate: from ?? undefined,
-        toDate: to ?? undefined,
+        fromDate: from ? dayjs(from).startOf('day').toDate() : undefined,
+        toDate: to ? dayjs(to).endOf('day').toDate() : undefined,
       });
 
       await refresh();

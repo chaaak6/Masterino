@@ -1,4 +1,3 @@
-import { resolveServiceModel } from '@/server/services/serviceModels';
 import { randomUUID } from 'node:crypto';
 
 import { TRACING_SCENARIOS } from '@lobechat/const';
@@ -30,6 +29,7 @@ import { AiChatService } from '@/server/services/aiChat';
 import { AiGenerationService } from '@/server/services/aiGeneration';
 import { FileService } from '@/server/services/file';
 import { DatabaseTopicWorkspaceBindingStore } from '@/server/services/projectWorkspace';
+import { resolveServiceModel } from '@/server/services/serviceModels';
 import { archiveToolResultIfNeeded } from '@/server/services/toolExecution/archiveToolResult';
 
 const log = debug('lobe-lambda-router:ai-chat');

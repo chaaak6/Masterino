@@ -136,13 +136,13 @@ import { HeterogeneousAgentService } from '@/server/services/heterogeneousAgent'
 import type { ConversationHistoryEntry } from '@/server/services/heterogeneousAgent/cloudHeteroContext';
 import { MarketService } from '@/server/services/market';
 import { MessageService } from '@/server/services/message';
-import { resolveServiceModel } from '@/server/services/serviceModels';
 import { createEffectiveModelCatalog } from '@/server/services/modelCatalog';
 import { ProjectWorkspaceService } from '@/server/services/projectWorkspace';
 import {
   DatabaseTopicWorkspaceBindingStore,
   WorkspaceAlreadyBoundError,
 } from '@/server/services/projectWorkspace/bindingStore';
+import { resolveServiceModel } from '@/server/services/serviceModels';
 import {
   createAgentSkillProvider,
   createBuiltinSkillProvider,
@@ -234,6 +234,11 @@ const isVisualUnderstandingConfigured = () => {
 interface InternalExecAgentParams extends ExecAgentParams {
   /** Additional plugin IDs to inject (e.g., task tool during task execution) */
   additionalPluginIds?: string[];
+  /** Persist the task's execution link before handing off to an external runner. */
+  beforeHeterogeneousDispatch?: (execution: {
+    operationId: string;
+    topicId: string;
+  }) => Promise<void>;
   /** Bot context for topic metadata (platform, applicationId, platformThreadId) */
   botContext?: ChatTopicBotContext;
   /** Bot platform context for injecting platform capabilities (e.g. markdown support) */
@@ -270,11 +275,6 @@ interface InternalExecAgentParams extends ExecAgentParams {
   }>;
   /** Client-side function tools from Response API — injected into LLM with source='client' */
   functionTools?: Array<{ description?: string; name: string; parameters?: Record<string, any> }>;
-  /** Persist the task's execution link before handing off to an external runner. */
-  beforeHeterogeneousDispatch?: (execution: {
-    operationId: string;
-    topicId: string;
-  }) => Promise<void>;
   /** External lifecycle hooks (auto-adapt to local/production mode) */
   hooks?: AgentHook[];
   /** Initial step count offset for resumed operations (accumulated from previous runs) */
@@ -2298,7 +2298,7 @@ export class AiAgentService {
           typeof launch.pid === 'number' &&
           Number.isSafeInteger(launch.pid) &&
           launch.pid > 1 &&
-          launch.pid <= 0x7fff_ffff
+          launch.pid <= 0x7FFF_FFFF
         ) {
           await this.topicModel
             .setRunningOperationDeviceProcess(topicId, operationId, launch.pid)

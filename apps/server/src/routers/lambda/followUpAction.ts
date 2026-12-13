@@ -4,8 +4,8 @@ import { withScopedPermission } from '@/business/server/trpc-middlewares/rbacPer
 import { wsCompatProcedure } from '@/business/server/trpc-middlewares/workspaceAuth';
 import { router } from '@/libs/trpc/lambda';
 import { serverDatabase } from '@/libs/trpc/lambda/middleware';
-import { resolveServiceModel } from '@/server/services/serviceModels';
 import { FollowUpActionService } from '@/server/services/followUpAction';
+import { resolveServiceModel } from '@/server/services/serviceModels';
 
 const followUpProcedure = wsCompatProcedure.use(serverDatabase).use(async (opts) => {
   const { ctx } = opts;

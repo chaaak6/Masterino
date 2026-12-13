@@ -19,7 +19,6 @@ import { ModelCatalogRepository } from '@/server/services/modelCatalog/repositor
 import { NewApiBridgeClient } from '@/server/services/newApi/bridgeClient';
 import { NewApiClient } from '@/server/services/newApi/client';
 import { buildAihubPricing, resolveAihubDisplayPricing } from '@/server/services/newApi/pricing';
-
 import { resolveServiceModel, ServiceModelAssignments } from '@/server/services/serviceModels';
 
 const userIdInput = z.object({ userId: z.string().trim().min(1).max(150).optional() });

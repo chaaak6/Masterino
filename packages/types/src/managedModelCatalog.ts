@@ -1,6 +1,7 @@
-import type { ManagedServiceModelProjection } from './managedServiceModels';
 import type { EnabledAiModel } from 'model-bank';
 import { z } from 'zod';
+
+import type { ManagedServiceModelProjection } from './managedServiceModels';
 
 const evidence = z.enum(['supported', 'unsupported', 'unknown']);
 export const MANAGED_MODEL_CAPABILITIES = [

@@ -1,11 +1,12 @@
 import { DEFAULT_MANAGED_SERVICE_MODELS } from '@lobechat/types';
+import type * as BaseUi from '@lobehub/ui/base-ui';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import ServiceModelsPanel from './ServiceModelsPanel';
 
 vi.mock('@lobehub/ui/base-ui', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@lobehub/ui/base-ui')>();
+  const actual = await importOriginal<typeof BaseUi>();
   return {
     ...actual,
     Button: ({ children, disabled, onClick }: React.ComponentProps<'button'>) => (

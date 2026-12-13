@@ -17,6 +17,13 @@ describe('managed service models', () => {
     expect(result.followUpAction.enabled).toBe(false);
   });
 
+  it('defaults memory and compression to DeepSeek V4.1 Flash with V4 Flash as fallback', () => {
+    const config = createServiceModelProjection({}, {});
+    for (const key of ['memoryAnalysisAgentConfig', 'userMemoryPersonaWriter', 'historyCompress'] as const) {
+      expect(config[key]).toMatchObject({ ...primary, fallbackModel: fallback.model });
+    }
+  });
+
   it('chooses only an authorized candidate and preserves the task options', () => {
     const task = { ...primary, contextLimit: 6000, fallbackModel: fallback.model };
     expect(selectServiceModel(task, new Set([fallback.model]))).toEqual({

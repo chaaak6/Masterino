@@ -35,6 +35,7 @@ import { t } from 'i18next';
 import { markUserValidAction } from '@/business/client/markUserValidAction';
 import { message as antdMessage } from '@/components/AntdStaticMethods';
 import { resolveFrozenClientExecutionContext } from '@/helpers/executionContext';
+import { lambdaClient } from '@/libs/trpc/client';
 import { agentService } from '@/services/agent';
 import { aiChatService } from '@/services/aiChat';
 import { chatService } from '@/services/chat';
@@ -42,7 +43,6 @@ import { resolveClientSkillRegistry } from '@/services/chat/mecha/clientSkillReg
 import { resolveSelectedSkillsWithContent } from '@/services/chat/mecha/skillPreload';
 import { resolveSelectedToolsWithContent } from '@/services/chat/mecha/toolPreload';
 import { bindLocalAttachmentMessage } from '@/services/electron/localAttachmentService';
-import { lambdaClient } from '@/libs/trpc/client';
 import { messageService } from '@/services/message';
 import { type ProjectWorkspaceItem, projectWorkspaceService } from '@/services/projectWorkspace';
 import { getAgentStoreState, useAgentStore } from '@/store/agent';

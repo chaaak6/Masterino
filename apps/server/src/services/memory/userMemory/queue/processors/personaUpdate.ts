@@ -1,12 +1,12 @@
 import { z } from 'zod';
 
-import { resolveServiceModel } from '@/server/services/serviceModels';
 import { getServerDB } from '@/database/server';
 import { isPersonalMemoryEnabled } from '@/server/services/memory/userMemory/access';
 import {
   buildUserPersonaJobInput,
   UserPersonaService,
 } from '@/server/services/memory/userMemory/persona/service';
+import { resolveServiceModel } from '@/server/services/serviceModels';
 
 import { type MemoryQueueContext } from '../context';
 import { type MemoryPersonaQueuePayload } from '../types';

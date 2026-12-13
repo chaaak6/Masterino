@@ -1,5 +1,6 @@
 'use client';
 
+import dayjs from 'dayjs';
 import { memo, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -17,11 +18,8 @@ const AnalysisAction = memo<Props>(({ iconOnly }) => {
     () =>
       range[0] || range[1]
         ? t('analysis.modal.rangeSelected', {
-            end: range[1]?.toISOString().slice(0, 10)?.replaceAll('-', '/') ||
-              t('analysis.range.end'),
-            start:
-              range[0]?.toISOString().slice(0, 10)?.replaceAll('-', '/') ||
-              t('analysis.range.start'),
+            end: range[1] ? dayjs(range[1]).format('YYYY/MM/DD') : t('analysis.range.end'),
+            start: range[0] ? dayjs(range[0]).format('YYYY/MM/DD') : t('analysis.range.start'),
           })
         : t('analysis.modal.rangePlaceholder'),
     [range, t],

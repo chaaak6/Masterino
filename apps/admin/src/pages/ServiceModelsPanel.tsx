@@ -1,8 +1,8 @@
 import { trpc } from '@admin/lib/trpc';
 import {
-  managedServiceModelKeys,
   type ManagedServiceModel,
   type ManagedServiceModelKey,
+  managedServiceModelKeys,
   type ManagedServiceModelOverrides,
 } from '@lobechat/types';
 import { Button, Select, Switch, toast } from '@lobehub/ui/base-ui';
@@ -63,6 +63,7 @@ export default function ServiceModelsPanel() {
         />
         <Select
           aria-label="配置范围"
+          value={userId ?? 'global'}
           options={[
             { label: '全局配置', value: 'global' },
             ...(users.data?.items ?? []).map((user) => ({
@@ -73,7 +74,6 @@ export default function ServiceModelsPanel() {
               ? [{ label: userId, value: userId }]
               : []),
           ]}
-          value={userId ?? 'global'}
           onChange={(value) =>
             setUserId(typeof value === 'string' && value !== 'global' ? value : undefined)
           }
@@ -83,10 +83,10 @@ export default function ServiceModelsPanel() {
       {config.error && <Alert message={config.error.message} type="error" />}
       {settings && version && (
         <AssignmentEditor
-          key={`${userId ?? 'global'}:${settings.revision}`}
+          active={settings.active}
           effective={settings.effective}
           initial={userId ? version.assignments : settings.effective}
-          active={settings.active}
+          key={`${userId ?? 'global'}:${settings.revision}`}
           options={options}
           pending={publish.isPending}
           previous={version.previous}
@@ -150,15 +150,18 @@ function AssignmentEditor({
           <Card key={key} size="small" title={labels[key]}>
             <Space wrap>
               {scoped && (
-                <Switch
-                  aria-label={`${labels[key]}用户覆盖`}
-                  checked={!!draft[key]}
-                  disabled={pending}
-                  onChange={(checked) => {
-                    if (checked) update(key, {});
-                    else setDraft(({ [key]: _, ...rest }) => rest);
-                  }}
-                />
+                <Space size={6}>
+                  <Typography.Text>覆盖全局</Typography.Text>
+                  <Switch
+                    aria-label={`${labels[key]}用户覆盖`}
+                    checked={!!draft[key]}
+                    disabled={pending}
+                    onChange={(checked) => {
+                      if (checked) update(key, {});
+                      else setDraft(({ [key]: _, ...rest }) => rest);
+                    }}
+                  />
+                </Space>
               )}
               <Select
                 aria-label={`${labels[key]}模型`}
@@ -184,21 +187,24 @@ function AssignmentEditor({
                 <InputNumber
                   aria-label={`${labels[key]}上下文限制`}
                   disabled={disabled}
-                  min={1}
                   max={10_000_000}
-                  precision={0}
+                  min={1}
                   placeholder="上下文限制"
+                  precision={0}
                   value={selected.contextLimit}
                   onChange={(value) => update(key, { contextLimit: value ?? undefined })}
                 />
               ) : (
                 'enabled' in selected && (
-                  <Switch
-                    aria-label={`${labels[key]}启用`}
-                    checked={selected.enabled}
-                    disabled={disabled}
-                    onChange={(enabled) => update(key, { enabled })}
-                  />
+                  <Space size={6}>
+                    <Typography.Text>启用</Typography.Text>
+                    <Switch
+                      aria-label={`${labels[key]}启用`}
+                      checked={selected.enabled}
+                      disabled={disabled}
+                      onChange={(enabled) => update(key, { enabled })}
+                    />
+                  </Space>
                 )
               )}
             </Space>
