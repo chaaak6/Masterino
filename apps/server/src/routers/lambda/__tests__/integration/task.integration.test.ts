@@ -1137,6 +1137,28 @@ describe('Task Router Integration', () => {
       },
     );
 
+    it('runs the manual watchdog only for the caller’s task scope', async () => {
+      const task = await createAssigned('Caller watchdog scope');
+      await caller.run({ id: task.data.id });
+      const expired = { heartbeatTimeout: 10, lastHeartbeatAt: new Date(0) };
+      const model = new TaskModel(serverDB, userId);
+      await model.update(task.data.id, expired);
+
+      otherUserId = await createTestUser(serverDB);
+      const otherModel = new TaskModel(serverDB, otherUserId);
+      const otherTask = await otherModel.create({
+        ...expired,
+        instruction: 'Unrelated task scope',
+        status: 'running',
+      });
+
+      await expect(caller.watchdog()).resolves.toMatchObject({
+        checked: 1,
+        failed: [task.data.identifier],
+      });
+      expect(await otherModel.resolve(otherTask.id)).toMatchObject({ status: 'running' });
+    });
+
     it('clears the start lease and records topic timeout through the cron watchdog', async () => {
       const task = await createAssigned('Run watchdog through its workflow handler');
       await caller.run({ id: task.data.id });

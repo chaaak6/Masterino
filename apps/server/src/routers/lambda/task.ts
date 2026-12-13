@@ -555,7 +555,10 @@ export const taskRouter = router({
 
   watchdog: taskProcedureWrite.mutation(async ({ ctx }) => {
     try {
-      const { checked, failed } = await TaskService.sweepHeartbeatTimeouts(ctx.serverDB);
+      const { checked, failed } = await TaskService.sweepHeartbeatTimeouts(ctx.serverDB, {
+        userId: ctx.userId,
+        workspaceId: ctx.workspaceId ?? undefined,
+      });
       return {
         checked,
         failed,

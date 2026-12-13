@@ -148,19 +148,21 @@ export class TaskRunnerService {
           operationId &&
           (timedOut || !(await aiAgentService.isTaskOperationActive(operationId, topicId)))
         ) {
-          const interrupted = await aiAgentService.interruptTask({
-            operationId,
-            requireRemoteAcknowledgement: true,
-            topicId,
-          });
-          if (interrupted.success || interrupted.operationInactive) {
+          const interrupted = await aiAgentService
+            .interruptTask({ operationId, requireRemoteAcknowledgement: true, topicId })
+            .catch((error) => {
+              log('runTask: failed to confirm stop for topic %s: %O', topicId, error);
+              return undefined;
+            });
+          if (interrupted?.success || interrupted?.operationInactive) {
             await this.taskTopicModel.finishIfRunning(task.id, topicId, 'timeout', operationId);
             continue;
           }
         }
-        const message = continueTopicId
-          ? `Topic ${continueTopicId} is already running.`
-          : `Task already has a running topic (${topicId}). Stop it before retrying.`;
+        const message =
+          continueTopicId && continueTopicId === topicId
+            ? `Topic ${topicId} is already running.`
+            : `Task already has a running topic (${topicId}). Stop it before retrying.`;
         throw new RunningTaskTopicError(message);
       }
 

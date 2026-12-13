@@ -575,7 +575,11 @@ export class TaskModel {
   ): Promise<void> {
     await this.db
       .update(tasks)
-      .set({ context: withoutPauseReason, error, status: 'paused', updatedAt: new Date() })
+      .set({
+        ...(expectedStatus !== 'scheduled' && { context: withoutPauseReason, status: 'paused' }),
+        error,
+        updatedAt: new Date(),
+      })
       .where(
         and(
           eq(tasks.id, id),
@@ -792,12 +796,17 @@ export class TaskModel {
 
   // Find stuck tasks (running but heartbeat timed out)
   // Only checks tasks that have both lastHeartbeatAt and heartbeatTimeout set
-  static async findStuckTasks(db: LobeChatDatabase): Promise<TaskItem[]> {
+  static async findStuckTasks(
+    db: LobeChatDatabase,
+    scope?: { userId: string; workspaceId?: string },
+  ): Promise<TaskItem[]> {
+    const ownership = scope && new TaskModel(db, scope.userId, scope.workspaceId).ownership();
     return db
       .select()
       .from(tasks)
       .where(
         and(
+          ownership,
           eq(tasks.status, 'running'),
           isNotNull(tasks.lastHeartbeatAt),
           isNotNull(tasks.heartbeatTimeout),

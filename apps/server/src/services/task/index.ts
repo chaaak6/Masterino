@@ -317,8 +317,11 @@ export class TaskService {
     );
   }
 
-  static async sweepHeartbeatTimeouts(db: LobeChatDatabase) {
-    const stuck = await TaskModel.findStuckTasks(db);
+  static async sweepHeartbeatTimeouts(
+    db: LobeChatDatabase,
+    scope?: { userId: string; workspaceId?: string },
+  ) {
+    const stuck = await TaskModel.findStuckTasks(db, scope);
     const failed: string[] = [];
 
     for (const task of stuck) {

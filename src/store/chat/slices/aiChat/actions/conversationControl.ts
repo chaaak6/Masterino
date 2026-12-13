@@ -578,6 +578,9 @@ export class ConversationControlActionImpl {
       const history = useGateway
         ? undefined
         : await this.#loadResumeHistory(effectiveContext, toolMessageId);
+      const requestMetadata =
+        (history && this.#getResumeContextFromMessageChain(toolMessageId, history).requestMetadata) ??
+        resumeContext.requestMetadata;
       await this.#get().optimisticUpdateMessagePlugin(
         toolMessageId,
         { intervention: { status: 'approved' } },
@@ -607,7 +610,7 @@ export class ConversationControlActionImpl {
             agentId: agentId!,
             content: Object.values(response).join(', '),
             groupId: toolMessage.groupId ?? undefined,
-            ...(resumeContext.requestMetadata && { metadata: resumeContext.requestMetadata }),
+            ...(requestMetadata && { metadata: requestMetadata }),
             ...(this.#usesPagedHistory(effectiveContext) && { parentId: toolMessageId }),
             role: 'user',
             threadId: threadId ?? undefined,
@@ -627,10 +630,6 @@ export class ConversationControlActionImpl {
         toolMessageId,
         currentMessages,
       );
-      const requestMetadata = shouldCreateUserMessage
-        ? resumeContext.requestMetadata
-        : this.#getResumeContextFromMessageChain(toolMessageId, currentMessages).requestMetadata;
-
       if (useGateway) {
         const pausedOpIds = this.#getRunningServerOps(effectiveContext).map((op) => op.id);
         await this.#get().executeGatewayAgent({

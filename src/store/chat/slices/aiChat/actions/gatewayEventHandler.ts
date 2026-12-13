@@ -231,7 +231,7 @@ export const createGatewayEventHandler = (
       const previous = byId.get(message.id);
       if (
         previous &&
-        (!final || typeof previous.updatedAt !== 'number') &&
+        !final &&
         new Date(previous.updatedAt) > new Date(message.updatedAt)
       )
         continue;
