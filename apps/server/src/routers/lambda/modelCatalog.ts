@@ -16,6 +16,7 @@ import {
 } from '@/server/services/enterprise/adminPermissionService';
 import { createEffectiveModelCatalog } from '@/server/services/modelCatalog';
 import { ModelCatalogRepository } from '@/server/services/modelCatalog/repository';
+import { NewApiService } from '@/server/services/newApi';
 import { NewApiBridgeClient } from '@/server/services/newApi/bridgeClient';
 import { NewApiClient } from '@/server/services/newApi/client';
 import { buildAihubPricing, resolveAihubDisplayPricing } from '@/server/services/newApi/pricing';
@@ -124,7 +125,13 @@ export const modelCatalogRouter = router({
       }),
     );
   }),
-  discover: manage.query(() => new NewApiBridgeClient().listAvailableModelIds()),
+  discover: manage.input(userIdInput.optional()).query(({ ctx, input }) => {
+    if (!input?.userId) return new NewApiBridgeClient().listAvailableModelIds();
+    return new NewApiService({
+      db: ctx.serverDB,
+      userId: input.userId,
+    }).listCurrentAuthorizedModelIds();
+  }),
   history: manage
     .input(z.object({ modelId }))
     .query(({ ctx, input }) => ctx.catalog.history(input.modelId)),

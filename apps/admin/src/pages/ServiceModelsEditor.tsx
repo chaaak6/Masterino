@@ -12,7 +12,8 @@ export default function ServiceModelsEditor({ userId }: { userId?: string }) {
       enableGlobalStyle={false}
     >
       <MotionProvider motion={motion}>
-        <ToastHost duration={2500} limit={3} position="top" />
+        {/* The models route already hosts notifications in its always-mounted catalog tab. */}
+        {userId && <ToastHost duration={2500} limit={3} position="top" />}
         <ServiceModelsPanel userId={userId} />
       </MotionProvider>
     </ThemeProvider>

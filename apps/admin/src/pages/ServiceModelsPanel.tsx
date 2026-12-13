@@ -21,7 +21,9 @@ const labels: Record<ManagedServiceModelKey, string> = {
 
 export default function ServiceModelsPanel({ userId }: { userId?: string }) {
   const config = trpc.modelCatalog.serviceModels.useQuery({ userId });
-  const discover = trpc.modelCatalog.discover.useQuery(undefined, { retry: false });
+  const discover = trpc.modelCatalog.discover.useQuery(userId ? { userId } : undefined, {
+    retry: false,
+  });
   const catalog = trpc.modelCatalog.list.useQuery();
   const utils = trpc.useUtils();
   const publish = trpc.modelCatalog.publishServiceModels.useMutation({
@@ -50,7 +52,11 @@ export default function ServiceModelsPanel({ userId }: { userId?: string }) {
   const descriptions = new Map(
     catalog.data?.records.map((record) => [record.modelId, record.published?.displayName]),
   );
-  const options = (discover.data ?? [])
+  const loading =
+    (discover.isLoading && !discover.isFetched) || (catalog.isLoading && !catalog.isFetched);
+  const unavailable =
+    discover.isError || catalog.isError || discover.isLoading || catalog.isLoading;
+  const options = (unavailable ? [] : (discover.data ?? []))
     .filter((id) => !excluded.has(id))
     .map((id) => ({
       label: descriptions.get(id) ? `${descriptions.get(id)} · ${id}` : id,
@@ -64,9 +70,34 @@ export default function ServiceModelsPanel({ userId }: { userId?: string }) {
           ? '单独指定只影响该用户的对应功能。关闭单独指定并发布后，恢复使用「模型管理和同步 → 客户端功能模型」的统一配置。'
           : '发布后对所有用户生效。管理员在「用户 → 功能模型」单独指定的功能除外。不会更改聊天主模型。'}
       </Typography.Text>
-      {config.isLoading && <Skeleton active />}
+      {(config.isLoading || loading) && <Skeleton active />}
+      {unavailable && !loading ? (
+        <Alert
+          type="warning"
+          action={
+            <Button
+              onClick={() => {
+                if (discover.isError) void discover.refetch();
+                if (catalog.isError) void catalog.refetch();
+              }}
+            >
+              重试
+            </Button>
+          }
+          message={
+            userId
+              ? '暂时无法获取该用户的授权模型。请检查账号绑定及模型权限。仍可关闭单独指定。'
+              : '暂时无法获取模型目录，请稍后重试。'
+          }
+        />
+      ) : discover.data && catalog.data && !options.length ? (
+        <Alert
+          message={userId ? '该用户暂无可用模型。仍可关闭单独指定。' : '模型目录暂无可用模型。'}
+          type="warning"
+        />
+      ) : null}
       {config.error && <Alert message={config.error.message} type="error" />}
-      {settings && version && (
+      {settings && version && !loading && (
         <AssignmentEditor
           active={Object.keys(version.assignments).length > 0}
           hasGlobal={Object.keys(settings.global.assignments).length > 0}
@@ -78,6 +109,7 @@ export default function ServiceModelsPanel({ userId }: { userId?: string }) {
           previous={version.previous}
           revision={version.revision}
           scoped={!!userId}
+          unavailable={unavailable}
           onPublish={(assignments, reason) =>
             publish.mutate({
               assignments,
@@ -103,6 +135,7 @@ function AssignmentEditor({
   previous,
   revision,
   scoped,
+  unavailable,
 }: {
   active: boolean;
   hasGlobal: boolean;
@@ -114,6 +147,7 @@ function AssignmentEditor({
   previous?: ManagedServiceModelOverrides;
   revision: number;
   scoped: boolean;
+  unavailable: boolean;
 }) {
   const [draft, setDraft] = useState(initial);
   const [reason, setReason] = useState('');
@@ -123,6 +157,15 @@ function AssignmentEditor({
       [key]: { ...inherited[key], ...current[key], ...patch },
     }));
   };
+  const canPublish = (assignments: ManagedServiceModelOverrides) =>
+    Object.values(assignments).every(
+      (entry) =>
+        !entry ||
+        ('enabled' in entry && !entry.enabled) ||
+        [entry.model, entry.fallbackModel].every(
+          (id) => !id || options.some((item) => item.value === id),
+        ),
+    );
   const status = scoped ? (active ? '已单独指定' : '无单独指定') : active ? '已发布' : '未启用';
   return (
     <Space orientation="vertical" style={{ width: '100%' }}>
@@ -139,7 +182,11 @@ function AssignmentEditor({
         const values: Array<{ disabled?: boolean; label: string; value: string }> = [...options];
         for (const id of [selected.model, selected.fallbackModel]) {
           if (id && !values.some((item) => item.value === id))
-            values.push({ disabled: true, label: `${id}（不可用）`, value: id });
+            values.push({
+              disabled: true,
+              label: `${id}（${unavailable ? '未核实' : '不可用'}）`,
+              value: id,
+            });
         }
         const disabled = pending || (scoped && !draft[key]);
         return (
@@ -151,7 +198,7 @@ function AssignmentEditor({
                   <Switch
                     aria-label={`${labels[key]}单独指定`}
                     checked={!!draft[key]}
-                    disabled={pending}
+                    disabled={pending || (!draft[key] && !options.length)}
                     onChange={(checked) => {
                       if (checked) update(key, {});
                       else setDraft(({ [key]: _, ...rest }) => rest);
@@ -162,7 +209,7 @@ function AssignmentEditor({
               <Typography.Text>主模型</Typography.Text>
               <Select
                 aria-label={`${labels[key]}模型`}
-                disabled={disabled}
+                disabled={disabled || unavailable}
                 options={values}
                 value={selected.model}
                 onChange={(value) => {
@@ -172,7 +219,7 @@ function AssignmentEditor({
               <Typography.Text>备用模型</Typography.Text>
               <Select
                 aria-label={`${labels[key]}备用模型`}
-                disabled={disabled}
+                disabled={disabled || unavailable}
                 options={[{ label: '未设置备用模型', value: '' }, ...values]}
                 value={selected.fallbackModel ?? ''}
                 onChange={(value) =>
@@ -209,6 +256,9 @@ function AssignmentEditor({
           </Card>
         );
       })}
+      {!unavailable && !canPublish(draft) && (
+        <Alert message="请更换不可用的主模型或备用模型后发布。" type="warning" />
+      )}
       <Input
         aria-label="发布原因"
         placeholder="发布原因"
@@ -217,7 +267,7 @@ function AssignmentEditor({
       />
       <Space>
         <Button
-          disabled={!reason.trim() || pending}
+          disabled={!reason.trim() || pending || !canPublish(draft)}
           type="primary"
           onClick={() => onPublish(draft, reason.trim())}
         >
@@ -225,7 +275,7 @@ function AssignmentEditor({
         </Button>
         {previous && (
           <Button
-            disabled={!reason.trim() || pending}
+            disabled={!reason.trim() || pending || !canPublish(previous)}
             onClick={() => onPublish(previous, reason.trim())}
           >
             回滚上一版

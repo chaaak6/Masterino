@@ -22,7 +22,7 @@ const publish = vi.hoisted(() => vi.fn());
 vi.mock('@admin/lib/trpc', () => ({
   trpc: {
     modelCatalog: {
-      discover: { useQuery: () => ({ data: ['deepseek-v4-flash'] }) },
+      discover: { useQuery: () => ({ data: ['deepseek-flash', 'deepseek-v4-flash'] }) },
       list: { useQuery: () => ({ data: { records: [], settings: {} } }) },
       publishServiceModels: { useMutation: () => ({ mutate: publish }) },
       serviceModels: {
