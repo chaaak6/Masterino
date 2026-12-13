@@ -57,7 +57,7 @@ export const referenceWorkspaceRuntimeAdapter: WorkspaceRuntimeAcceptanceAdapter
         code: 'NO_CANDIDATES',
       },
       {
-        actions: ['retry_compression', 'switch_compression_model', 'switch_model', 'fork_topic'],
+        actions: ['retry_compression', 'switch_model', 'fork_topic'],
         code: 'SUMMARY_FAILED',
       },
       { actions: ['switch_model', 'fork_topic'], code: 'RETRY_EXHAUSTED' },

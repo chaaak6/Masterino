@@ -265,7 +265,7 @@ export const acceptanceMatrix = [
       'SUMMARY_FAILED lacks retry/model-switch actions, another code enables retry, or diagnostics leak secrets.',
     fixture: 'All context fail codes with canary text and attachment names.',
     observable:
-      'SUMMARY_FAILED can retry/switch compression model; NO_CANDIDATES and RETRY_EXHAUSTED cannot retry; diagnostics are redacted.',
+      'SUMMARY_FAILED can retry with the managed compression model; NO_CANDIDATES and RETRY_EXHAUSTED cannot retry; diagnostics are redacted.',
     testId: 'AC-C08',
   },
   {
