@@ -17,6 +17,8 @@ import {
 } from 'antd';
 import { useState } from 'react';
 
+import ServiceModelsEditor from './ServiceModelsEditor';
+
 const formatNumber = (value?: null | number) => Number(value ?? 0).toLocaleString('zh-CN');
 
 export default function UsersPage() {
@@ -24,6 +26,7 @@ export default function UsersPage() {
   const [query, setQuery] = useState('');
   const [selectedUserId, setSelectedUserId] = useState<string>();
   const [selectedAvailabilityUserId, setSelectedAvailabilityUserId] = useState<string>();
+  const [modelUser, setModelUser] = useState<{ id: string; name: string }>();
   const utils = trpc.useUtils();
   const users = trpc.admin.listUsers.useQuery({ page, pageSize: 20, q: query || undefined });
   const availability = trpc.admin.listUserAvailability.useQuery(
@@ -103,11 +106,16 @@ export default function UsersPage() {
               title: '聊天模型',
             },
             {
-              render: (_: unknown, record: { id: string }) => (
+              render: (_: unknown, record: { id: string; name: string }) => (
                 <Space size="small">
                   <Button type="link" onClick={() => setSelectedAvailabilityUserId(record.id)}>
                     检查可用
                   </Button>
+                  {availabilityByUserId.has(record.id) && (
+                    <Button type="link" onClick={() => setModelUser(record)}>
+                      功能模型
+                    </Button>
+                  )}
                   <Button type="link" onClick={() => setSelectedUserId(record.id)}>
                     更多诊断
                   </Button>
@@ -126,6 +134,15 @@ export default function UsersPage() {
         />
       </Card>
 
+      <Drawer
+        destroyOnHidden
+        open={!!modelUser}
+        size="large"
+        title={modelUser && `功能模型 · ${modelUser.name}`}
+        onClose={() => setModelUser(undefined)}
+      >
+        {modelUser && <ServiceModelsEditor key={modelUser.id} userId={modelUser.id} />}
+      </Drawer>
       <UserAvailabilityDrawer
         userId={selectedAvailabilityUserId}
         onClose={() => setSelectedAvailabilityUserId(undefined)}
