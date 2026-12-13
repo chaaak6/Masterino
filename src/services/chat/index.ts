@@ -128,7 +128,6 @@ type ChatStreamInputParams = Partial<Omit<ChatStreamPayload, 'messages'>> & {
 
 interface FetchAITaskResultParams extends FetchSSEOptions {
   abortController?: AbortController;
-  serviceModelsRevision?: string;
   managedServiceTask?: FetchOptions['managedServiceTask'];
   onError?: (e: Error, rawError?: any) => void;
   /**
@@ -140,6 +139,7 @@ interface FetchAITaskResultParams extends FetchSSEOptions {
    * Request object
    */
   params: ChatStreamInputParams;
+  serviceModelsRevision?: string;
   trace?: TracePayload;
 }
 

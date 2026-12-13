@@ -1,5 +1,3 @@
-import { initModelRuntimeFromDB } from '@/server/modules/ModelRuntime';
-import { resolveServiceModel } from '@/server/services/serviceModels';
 import { DEFAULT_USER_MEMORY_EMBEDDING_MODEL_ITEM } from '@lobechat/const';
 import { messages, topics } from '@lobechat/database/schemas';
 import {
@@ -67,6 +65,7 @@ import { type MemoryAgentConfig } from '@/server/globalConfig/parseMemoryExtract
 import { parseMemoryExtractionConfig } from '@/server/globalConfig/parseMemoryExtractionConfig';
 import { KeyVaultsGateKeeper } from '@/server/modules/KeyVaultsEncrypt';
 import { S3 } from '@/server/modules/S3';
+import { resolveServiceModel } from '@/server/services/serviceModels';
 import {
   AsyncTaskError,
   type AsyncTaskErrorBody,
@@ -2360,6 +2359,7 @@ export class MemoryExtractionExecutor {
     const selected = await resolveServiceModel(db, userId, 'memoryAnalysisAgentConfig');
     if (selected === undefined) throw new Error('Memory analysis model is unavailable');
     if (selected) {
+      const { initModelRuntimeFromDB } = await import('@/server/modules/ModelRuntime');
       const config = this.resolveUserMemoryServiceConfig({ memoryAnalysisAgentConfig: selected });
       const runtime = await initModelRuntimeFromDB(db, userId, selected.provider);
       const embeddings =

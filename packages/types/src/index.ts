@@ -51,6 +51,7 @@ export * from './verify';
 // it more likes the UI message payload
 export * from './agentRuntime';
 export * from './managedModelCatalog';
+export * from './managedServiceModels';
 export * from './openai/chat';
 export * from './openai/plugin';
 export * from './subscription';
@@ -58,5 +59,3 @@ export * from './trace';
 export * from './userMemory';
 export * from './util';
 export * from './zustand';
-
-export * from './managedServiceModels';

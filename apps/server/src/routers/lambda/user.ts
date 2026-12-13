@@ -39,8 +39,8 @@ import { KeyVaultsGateKeeper } from '@/server/modules/KeyVaultsEncrypt';
 import { FileS3 } from '@/server/modules/S3';
 import { AgentDocumentsService } from '@/server/services/agentDocuments';
 import { FileService } from '@/server/services/file';
-import { ServiceModelAssignments } from '@/server/services/serviceModels';
 import { OnboardingService } from '@/server/services/onboarding';
+import { ServiceModelAssignments } from '@/server/services/serviceModels';
 
 const usernameSchema = z
   .string()

@@ -1,5 +1,3 @@
-import { initModelRuntimeFromDB } from '@/server/modules/ModelRuntime';
-import { resolveServiceModel } from '@/server/services/serviceModels';
 import {
   type UserPersonaDocument,
   type UserPersonaDocumentHistoriesItem,
@@ -28,6 +26,7 @@ import {
   type RuntimeResolveOptions,
 } from '@/server/services/memory/userMemory/extract';
 import { resolveRuntimeAgentConfig } from '@/server/services/memory/userMemory/extract';
+import { resolveServiceModel } from '@/server/services/serviceModels';
 import { LayersEnum } from '@/types/userMemory';
 import { trimBasedOnBatchProbe } from '@/utils/chunkers';
 
@@ -136,7 +135,7 @@ export class UserPersonaService {
         },
         preferred: { providerIds: [providerId] },
         requireUserVault: true,
-        userId: userId,
+        userId,
       } satisfies RuntimeResolveOptions,
       hooks,
     );
@@ -153,7 +152,9 @@ export class UserPersonaService {
     if (selected === undefined) throw new Error('Persona writer model is unavailable');
     const agentConfig = selected ?? (await this.resolveAgentConfig(payload.userId));
     const runtime = selected
-      ? await initModelRuntimeFromDB(this.db, payload.userId, selected.provider)
+      ? await import('@/server/modules/ModelRuntime').then(({ initModelRuntimeFromDB }) =>
+          initModelRuntimeFromDB(this.db, payload.userId, selected.provider),
+        )
       : await this.initLegacyRuntime(payload.userId, agentConfig);
 
     const personaModel = new UserPersonaModel(this.db, payload.userId);

@@ -39,13 +39,19 @@ export type ManagedServiceModel = z.infer<typeof model> & {
   enabled?: boolean;
 };
 
+const defaultModel = {
+  fallbackModel: 'deepseek-v4-flash',
+  model: 'deepseek-flash',
+  provider: 'newapi',
+} as const;
+
 export const DEFAULT_MANAGED_SERVICE_MODELS: ManagedServiceModels = {
-  followUpAction: { enabled: false, model: 'deepseek-v4-flash', provider: 'newapi' },
-  historyCompress: { model: 'deepseek-v4-flash', provider: 'newapi' },
-  inputCompletion: { enabled: false, model: 'deepseek-v4-flash', provider: 'newapi' },
-  memoryAnalysisAgentConfig: { model: 'deepseek-v4-flash', provider: 'newapi' },
-  promptRewrite: { enabled: true, model: 'deepseek-v4-flash', provider: 'newapi' },
-  userMemoryPersonaWriter: { model: 'deepseek-v4-flash', provider: 'newapi' },
+  followUpAction: { ...defaultModel, enabled: false },
+  historyCompress: defaultModel,
+  inputCompletion: { ...defaultModel, enabled: false },
+  memoryAnalysisAgentConfig: defaultModel,
+  promptRewrite: { ...defaultModel, enabled: true },
+  userMemoryPersonaWriter: defaultModel,
 };
 
 export interface ManagedServiceModelProjection {

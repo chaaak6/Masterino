@@ -388,21 +388,20 @@ describe('buildContextBudgetErrorViewModel', () => {
       expect(vm.originalMessagesPreserved).toBe(true);
     });
 
-    it('SUMMARY_FAILED: retry summary or change compression model, originals preserved', () => {
+    it('SUMMARY_FAILED: retry summary with the managed model, originals preserved', () => {
       const vm = buildContextBudgetErrorViewModel(failure('SUMMARY_FAILED'));
 
       expect(vm.titleKey).toBe('contextBudget.title.SUMMARY_FAILED');
       expect(vm.descKey).toBe('contextBudget.desc.SUMMARY_FAILED');
       expect(vm.actions.map((a) => [a.id, a.disabled, a.primary])).toEqual([
         ['retry_compression', false, true],
-        ['switch_compression_model', false, false],
         ['switch_model', false, false],
         ['fork_topic', false, false],
       ]);
       expect(vm.originalMessagesPreserved).toBe(true);
       expect(vm.noteKey).toBe('contextBudget.note.originalsPreserved');
       expect(vm.hintKeys).toEqual([
-        'contextBudget.hint.switchCompressionModel',
+        'contextBudget.hint.managedCompression',
         'contextBudget.hint.switchModel',
         'contextBudget.hint.forkTopic',
       ]);
@@ -469,8 +468,7 @@ describe('buildContextBudgetErrorViewModel', () => {
 
       expect(vm.actions.map((a) => [a.id, a.disabled, a.primary])).toEqual([
         ['retry_compression', true, false],
-        ['switch_compression_model', false, true],
-        ['switch_model', false, false],
+        ['switch_model', false, true],
         ['fork_topic', false, false],
       ]);
       expect(vm.actions[0].disabledReasonKey).toBeUndefined();

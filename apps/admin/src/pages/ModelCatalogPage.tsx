@@ -303,10 +303,10 @@ export default function ModelCatalogPage() {
                           历史
                         </Button>
                         <Button
+                          size="small"
                           disabled={
                             !list.data || (row.environmentExcluded && row.availability?.retired)
                           }
-                          size="small"
                           title={
                             row.environmentExcluded && row.availability?.retired
                               ? '移除环境配置中的排除项后可恢复同步'

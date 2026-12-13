@@ -5,8 +5,8 @@ import { ChatErrorType } from '@lobechat/types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { auth } from '@/auth';
-import { resolveServiceModel } from '@/server/services/serviceModels';
 import { initModelRuntimeFromDB } from '@/server/modules/ModelRuntime';
+import { resolveServiceModel } from '@/server/services/serviceModels';
 
 import { resetProviderCircuitForTest } from './resilience';
 import { POST } from './route';
