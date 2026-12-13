@@ -75,7 +75,24 @@ export class MessageOptimisticUpdateActionImpl {
     }
 
     try {
-      const result = await messageService.createMessage(message);
+      const ctx = this.#get().internal_getConversationContext(context);
+      const key = messageMapKey(ctx);
+      // A tool continuation appends to the current page. Replacing it with a full
+      // timeline reintroduces archived groups and loses the reader's position.
+      const continuation =
+        ctx.scope === 'main' &&
+        !!ctx.topicId &&
+        !ctx.groupId &&
+        !ctx.threadId &&
+        !message.selectReply &&
+        message.role === 'assistant' &&
+        !!message.parentId &&
+        this.#get().dbMessagesMap[key]?.some(
+          (row) => row.id === message.parentId && row.role === 'tool',
+        );
+      const result = await messageService.createMessage(
+        continuation ? { ...message, includeTimelineSnapshot: false } : message,
+      );
       if (message.attachments?.items.length)
         await bindLocalAttachmentMessage(
           message.attachments.items.map((attachment) => ({ attachment })),
@@ -83,9 +100,20 @@ export class MessageOptimisticUpdateActionImpl {
           message.topicId ?? 'active',
         );
 
-      // Use the messages returned from createMessage (already grouped)
-      const ctx = this.#get().internal_getConversationContext(context);
-      replaceMessages(result.messages, { context: ctx });
+      if (continuation) {
+        // Older servers still send every row. Only reconcile our placeholder,
+        // preserving pages and tool receipts that arrived during the request.
+        const created = result.messages.find((row) => row.id === result.id);
+        if (!created) throw new Error('Missing persisted assistant continuation');
+        const current = this.#get().dbMessagesMap[key] ?? [];
+        const alreadyLoaded = current.some((row) => row.id === result.id);
+        const next = alreadyLoaded
+          ? current.filter((row) => row.id !== tempId)
+          : current.map((row) => (row.id === tempId ? created : row));
+        replaceMessages(next, { context: ctx });
+      } else {
+        replaceMessages(result.messages, { context: ctx });
+      }
 
       return result;
     } catch (e) {
