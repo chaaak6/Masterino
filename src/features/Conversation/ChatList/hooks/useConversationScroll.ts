@@ -392,7 +392,7 @@ const useScrollShrink = ({
 //
 // Design notes:
 //
-// - A single `prevLengthRef` and a single send-detection effect replace the
+// - A single `previousData` ref and a single send-detection effect replace the
 //   two legacy hooks (`useConversationSpacer` + `useScrollToUserMessage`)
 //   that each tracked length independently and could disagree across
 //   renders, causing the "send but no scroll" regressions.
@@ -443,7 +443,7 @@ export const useConversationScroll = ({
   // render rather than waiting for an unrelated dep to change.
   const [userMessageIndex, setUserMessageIndex] = useState<number | null>(null);
   const [assistantMessageIndex, setAssistantMessageIndex] = useState<number | null>(null);
-  const prevLengthRef = useRef(dataSource.length);
+  const previousData = useRef(dataSource);
 
   const { registerSpacerNode, spacerLayoutVersion } = useSpacerLayoutSignal();
 
@@ -488,8 +488,22 @@ export const useConversationScroll = ({
 
   // --- send detection: single source of truth ---
   useEffect(() => {
-    const newMessageCount = dataSource.length - prevLengthRef.current;
-    prevLengthRef.current = dataSource.length;
+    const previous = previousData.current;
+    previousData.current = dataSource;
+    const newMessageCount = dataSource.length - previous.length;
+    // A final history page can contain exactly two rows. Keep the reader at
+    // the same message instead of treating those rows as a newly sent pair.
+    if (
+      newMessageCount > 0 &&
+      previous.length &&
+      previous[0] === dataSource[newMessageCount] &&
+      previous.at(-1) === dataSource.at(-1)
+    ) {
+      clearPin('older history loaded');
+      setUserMessageIndex((index) => (index === null ? null : index + newMessageCount));
+      setAssistantMessageIndex((index) => (index === null ? null : index + newMessageCount));
+      return;
+    }
 
     if (newMessageCount !== 2 || !isSecondLastMessageFromUser) return;
 
@@ -516,6 +530,7 @@ export const useConversationScroll = ({
       updateSpacerHeight();
     });
   }, [
+    clearPin,
     dataSource,
     displayMessages,
     getScrollOffset,

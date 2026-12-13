@@ -306,16 +306,11 @@ const VirtualizedList = memo<VirtualizedListProps>(
 
     const dataWithSlots = useMemo(
       () => [
-        ...(headerSlot ? [CONVERSATION_HEADER_ID] : []),
+        ...(headerSlot && !listData.length ? [CONVERSATION_HEADER_ID] : []),
         ...listData,
         ...(footerSlot ? [CONVERSATION_FOOTER_ID] : []),
       ],
       [footerSlot, headerSlot, listData],
-    );
-
-    const keepMountedIndicesWithSlots = useMemo(
-      () => (headerSlot ? keepMountedIndices.map((index) => index + 1) : keepMountedIndices),
-      [headerSlot, keepMountedIndices],
     );
 
     // Mirror the latest data length into a ref so the scroll-methods registered
@@ -339,7 +334,7 @@ const VirtualizedList = memo<VirtualizedListProps>(
           bufferSize={typeof window !== 'undefined' ? window.innerHeight : 0}
           className="conversation-history-viewport"
           data={dataWithSlots}
-          keepMounted={keepMountedIndicesWithSlots}
+          keepMounted={keepMountedIndices}
           ref={virtuaRef}
           shift={prepended}
           style={{ height: '100%', overflowAnchor: 'none', paddingBottom }}
@@ -387,14 +382,16 @@ const VirtualizedList = memo<VirtualizedListProps>(
             }
 
             const isAgentCouncil = messageId.includes('agentCouncil');
-            const messageIndex = headerSlot ? index - 1 : index;
-            const isLastItem = messageIndex === dataSource.length - 1;
-            const content = itemContent(messageIndex, messageId);
+            // Keep message indices identical for virtua, scroll restoration and the minimap.
+            const header = index === 0 ? headerSlot : null;
+            const isLastItem = index === dataSource.length - 1;
+            const content = itemContent(index, messageId);
 
             if (isAgentCouncil) {
               // AgentCouncil needs full width for horizontal scroll
               return (
                 <div key={messageId} style={{ position: 'relative', width: '100%' }}>
+                  {header && <WideScreenContainer>{header}</WideScreenContainer>}
                   {content}
                   {/* AutoScroll is placed inside the last Item so it only triggers when the last Item is visible */}
                   {isLastItem && isAutoScrollEnabled && !spacerActive && <AutoScroll />}
@@ -404,6 +401,7 @@ const VirtualizedList = memo<VirtualizedListProps>(
 
             return (
               <WideScreenContainer key={messageId} style={{ position: 'relative' }}>
+                {header}
                 {content}
                 {isLastItem && isAutoScrollEnabled && !spacerActive && <AutoScroll />}
               </WideScreenContainer>
