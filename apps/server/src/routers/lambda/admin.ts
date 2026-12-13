@@ -1879,7 +1879,9 @@ const listAdminUsers = async (db: any, input: z.infer<typeof paginationInput>) =
   const employeeNumberByUserId = new Map<string, null | string>(
     profiles.map((profile: any) => [profile.userId, profile.employeeNumber]),
   );
-  const items = rows.map((row: any) => mapAdminUser(row, employeeNumberByUserId.get(row.id)));
+  const items: AdminUserListItem[] = rows.map((row: any) =>
+    mapAdminUser(row, employeeNumberByUserId.get(row.id)),
+  );
 
   return {
     items,
