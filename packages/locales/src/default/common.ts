@@ -311,6 +311,8 @@ export default {
   'promptTransform.action': 'Refine Idea',
   'promptTransform.actions.rewrite': 'Expand Details',
   'promptTransform.actions.translate': 'Translate',
+  'promptTransform.failed':
+    'Could not update the prompt. Your text is unchanged. Please try again.',
   'promptTransform.status.rewrite': 'Expanding details...',
   'promptTransform.status.translate': 'Translating...',
   'dataStatistics.messages': 'Messages',
