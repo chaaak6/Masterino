@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: 6ca4b2573efca44567f9845b7820d2f8c574d955
+          ref: f2f50351ab3469d1ed407577bef995e42d86216a
       - uses: ./.github/actions/setup-env
       - run: pnpm install
       - run: bun run type-check

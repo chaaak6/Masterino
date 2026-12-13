@@ -62,10 +62,15 @@ const ContextBudgetError = memo<ContextBudgetErrorProps>(({ callbacks, failure, 
     await retryParentMessage(() => useChatStore.getState().executeCompression(context, ''));
   }, [canCompact, context, retryParentMessage]);
 
-  const openModelSwitcher = useCallback(() => {
-    const trigger = document.querySelector<HTMLElement>('[data-chat-model-switcher-trigger]');
-    trigger?.focus();
-    trigger?.click();
+  const openModelSwitcher = useCallback(async () => {
+    // Let the card click finish before opening the menu so it isn't an outside click.
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    // Desktop keeps inactive tabs mounted, including their hidden model pickers.
+    const triggers = document.querySelectorAll<HTMLElement>('[data-chat-model-switcher-trigger]');
+    const trigger = Array.from(triggers).find((node) => node.getBoundingClientRect().width > 0);
+    if (!trigger) throw new Error('No visible model switcher');
+    trigger.focus();
+    trigger.click();
   }, []);
 
   const detachAttachmentsAndRetry = useCallback(async () => {
