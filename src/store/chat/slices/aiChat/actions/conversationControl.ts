@@ -579,7 +579,8 @@ export class ConversationControlActionImpl {
         ? undefined
         : await this.#loadResumeHistory(effectiveContext, toolMessageId);
       const requestMetadata =
-        (history && this.#getResumeContextFromMessageChain(toolMessageId, history).requestMetadata) ??
+        (history &&
+          this.#getResumeContextFromMessageChain(toolMessageId, history).requestMetadata) ??
         resumeContext.requestMetadata;
       await this.#get().optimisticUpdateMessagePlugin(
         toolMessageId,

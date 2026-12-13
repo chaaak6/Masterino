@@ -229,11 +229,7 @@ export const createGatewayEventHandler = (
       const optimisticId = optimisticMessageIds.get(message.id);
       if (optimisticId) byId.delete(optimisticId);
       const previous = byId.get(message.id);
-      if (
-        previous &&
-        !final &&
-        new Date(previous.updatedAt) > new Date(message.updatedAt)
-      )
+      if (previous && !final && new Date(previous.updatedAt) > new Date(message.updatedAt))
         continue;
       const placeholder = message.content === LOADING_FLAT || !message.content;
       const liveAssistant =
