@@ -11,6 +11,8 @@ import {
   resolveRuntimeAgentConfig,
 } from '../extract';
 
+vi.mock('@/server/modules/ModelRuntime', () => ({ initModelRuntimeFromDB: vi.fn() }));
+
 const createRuntimeState = (models: EnabledAiModel[], keyVaults: Record<string, any>) =>
   ({
     enabledAiModels: models,
@@ -80,7 +82,7 @@ const defaultAuthorizedModels: EnabledAiModel[] = [
 
 const defaultKeyVaults = {
   'provider-b': { apiKey: 'b-key' },
-  newapi: { apiKey: 'aih-key' },
+  'newapi': { apiKey: 'aih-key' },
   'provider-l': { apiKey: 'l-key' },
 };
 
@@ -305,7 +307,7 @@ describe('MemoryExtractionExecutor.resolveRuntimeKeyVaults', () => {
 
     expect(keyVaults).toMatchObject({
       'provider-b': { apiKey: 'b-key' },
-      newapi: { apiKey: 'aih-key' },
+      'newapi': { apiKey: 'aih-key' },
       'provider-l': { apiKey: 'l-key' },
     });
     expect(keyVaults).not.toHaveProperty('provider-a');

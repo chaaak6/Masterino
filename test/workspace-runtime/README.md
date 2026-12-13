@@ -13,8 +13,8 @@ AC-C01..C08, AC-X01..X02 and the accepted C0 contracts at
   Its runtime rows use an isolated PGlite database and temporary filesystem, and count external
   provider/device calls.
 
-The security-sensitive oracle details are intentional: AC-C08 enables `retry_compression` and
-`switch_compression_model` only for `SUMMARY_FAILED`; AC-P06 denies sensitive reads under auto-run
+The security-sensitive oracle details are intentional: AC-C08 enables `retry_compression` only for
+`SUMMARY_FAILED`; AC-P06 denies sensitive reads under auto-run
 with zero provider calls while ordinary external writes are prepared; and AC-P07 keeps the model's
 requested cwd as fixture input while exposing only `MODEL_CWD_OVERRIDDEN` in audit warnings.
 

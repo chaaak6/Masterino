@@ -8,7 +8,10 @@ import type {
 } from '@lobechat/types/src/contextBudget';
 import type { ModelCatalogSnapshot } from '@lobechat/types/src/modelCatalog';
 
+import { lambdaClient } from '@/libs/trpc/client';
 import { chatService, collectClientProviderMediaTokenEstimates } from '@/services/chat';
+import { managedServiceModelProjection } from '@/store/user/slices/settings/selectors/systemAgent';
+import { getUserStoreState } from '@/store/user/store';
 
 const createAbortError = () =>
   Object.assign(new Error('Compression cancelled'), { name: 'AbortError' });
@@ -46,6 +49,7 @@ export const summarizeClientCompressionRequest = async (params: {
   abortController?: AbortController;
   model: string;
   provider: string;
+  revision?: string;
   request: ReturnType<typeof chainCompressContext> & Record<string, unknown>;
 }) => {
   let summary = '';
@@ -60,6 +64,8 @@ export const summarizeClientCompressionRequest = async (params: {
       stream: true,
     },
     {
+      managedServiceTask: 'historyCompress',
+      serviceModelsRevision: params.revision,
       onErrorHandle: (error) => {
         summaryError = error;
       },
@@ -72,7 +78,7 @@ export const summarizeClientCompressionRequest = async (params: {
 
   if (params.abortController?.signal.aborted) throw createAbortError();
   if (summaryError) throw summaryError;
-  if (!summary) throw new Error('summary model returned empty output');
+  if (!summary.trim()) throw new Error('summary model returned empty output');
   return summary;
 };
 
@@ -134,6 +140,12 @@ export const runClientContextCompressionTransaction = async (
   let groupId: string | undefined;
 
   try {
+    const assigned = managedServiceModelProjection(getUserStoreState())
+      ? await lambdaClient.modelCatalog.resolveServiceModel.query('historyCompress', {
+          signal: input.abortController?.signal,
+        })
+      : null;
+    const compressionModel = assigned ?? input.compressionModel;
     const group = await input.createGroup();
     groupId = group.messageGroupId;
     const sourceById = new Map(group.messagesToSummarize?.map((message) => [message.id, message]));
@@ -188,14 +200,12 @@ export const runClientContextCompressionTransaction = async (
       summarize: (request) =>
         summarizeClientCompressionRequest({
           abortController: input.abortController,
-          model: input.compressionModel.model,
-          provider: input.compressionModel.provider,
+          model: compressionModel.model,
+          provider: compressionModel.provider,
+          revision: assigned?.revision,
           request: request as ReturnType<typeof chainCompressContext> & Record<string, unknown>,
         }),
-      summaryModelBudgetTokens: resolveClientCompressionBudget(
-        input.compressionModel,
-        input.metadata,
-      ),
+      summaryModelBudgetTokens: resolveClientCompressionBudget(compressionModel, input.metadata),
       trigger: input.trigger,
     });
 

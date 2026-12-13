@@ -39,11 +39,8 @@ export interface ContextBudgetFailurePayload {
   trace?: ContextBudgetDiagnosticsInput;
 }
 
-/** Contract actions plus the two UI-only recovery actions for summary failures. */
-export type ContextBudgetUIAction =
-  | ContextBudgetAction
-  | 'retry_compression'
-  | 'switch_compression_model';
+/** Contract actions plus retry for summary failures. */
+export type ContextBudgetUIAction = ContextBudgetAction | 'retry_compression';
 
 export type ContextBudgetTranslationKey = Extract<
   keyof typeof defaultError,
@@ -151,7 +148,6 @@ const ACTION_LABEL_KEYS: Record<ContextBudgetUIAction, ContextBudgetTranslationK
   detach_attachments: 'contextBudget.action.detachAttachments',
   fork_topic: 'contextBudget.action.forkTopic',
   retry_compression: 'contextBudget.action.retryCompression',
-  switch_compression_model: 'contextBudget.action.switchCompressionModel',
   switch_model: 'contextBudget.action.switchModel',
   truncate_tool_results: 'contextBudget.action.truncateToolResults',
 };
@@ -160,7 +156,7 @@ const HINT_KEYS = {
   detachAttachments: 'contextBudget.hint.detachAttachments',
   forkTopic: 'contextBudget.hint.forkTopic',
   shortenMessage: 'contextBudget.hint.shortenMessage',
-  switchCompressionModel: 'contextBudget.hint.switchCompressionModel',
+  managedCompression: 'contextBudget.hint.managedCompression',
   switchModel: 'contextBudget.hint.switchModel',
   truncateToolResults: 'contextBudget.hint.truncateToolResults',
 } as const;
@@ -395,7 +391,6 @@ const getActionMatrix = (
     case 'SUMMARY_FAILED': {
       return [
         enabled('retry_compression'),
-        enabled('switch_compression_model'),
         ...contractActions(['switch_model', 'fork_topic']),
       ];
     }
@@ -433,7 +428,7 @@ const getHintKeys = (
       ];
     }
     case 'SUMMARY_FAILED': {
-      return [HINT_KEYS.switchCompressionModel, HINT_KEYS.switchModel, HINT_KEYS.forkTopic];
+      return [HINT_KEYS.managedCompression, HINT_KEYS.switchModel, HINT_KEYS.forkTopic];
     }
     case 'RETRY_EXHAUSTED': {
       return [HINT_KEYS.switchModel, HINT_KEYS.forkTopic];

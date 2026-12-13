@@ -46,6 +46,8 @@ export default {
   'contextBudget.hint.detachAttachments': 'Remove or replace large attachments',
   'contextBudget.hint.forkTopic': 'Start a new branch topic to leave the oversized context behind',
   'contextBudget.hint.shortenMessage': 'Shorten your latest message',
+  'contextBudget.hint.managedCompression':
+    'Contact an administrator if the managed compression model is unavailable',
   'contextBudget.hint.switchCompressionModel': 'Use a different model for compression',
   'contextBudget.hint.switchModel': 'Switch to a model with a larger context window',
   'contextBudget.hint.truncateToolResults': 'Truncate long tool results',

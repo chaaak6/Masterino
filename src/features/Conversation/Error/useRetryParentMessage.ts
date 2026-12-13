@@ -2,7 +2,7 @@ import { useCallback, useState } from 'react';
 
 import { useConversationStore } from '@/features/Conversation/store';
 
-type BeforeRetry = () => Promise<void> | void;
+type BeforeRetry = () => Promise<boolean | void> | boolean | void;
 
 export const useRetryParentMessage = (id: string) => {
   const [loading, setLoading] = useState(false);
@@ -18,7 +18,7 @@ export const useRetryParentMessage = (id: string) => {
 
       setLoading(true);
       try {
-        await beforeRetry?.();
+        if ((await beforeRetry?.()) === false) return;
         await regenerateUserMessage(parentId);
       } finally {
         setLoading(false);

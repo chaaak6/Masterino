@@ -259,6 +259,8 @@ export const sharedOptimizeDeps = {
     'antd',
     '@ant-design/icons',
     '@lobehub/ui',
+    // Share the UI provider context when Vite prebundles lazy Base UI imports.
+    '@lobehub/ui/base-ui',
     '@lobehub/ui > @emotion/react',
     'antd-style',
     'zustand',

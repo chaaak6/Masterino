@@ -1,4 +1,4 @@
-import type { SilentModelCatalogResponse } from '@lobechat/types';
+import type { ManagedServiceModelProjection, SilentModelCatalogResponse } from '@lobechat/types';
 
 export const SILENT_MODEL_REFRESH_TIMEOUT = 45_000;
 export const SILENT_MODEL_REFRESH_INTERVAL = 30 * 60_000;
@@ -26,6 +26,7 @@ interface RefreshOptions {
     response: Extract<SilentModelCatalogResponse, { status: 'changed' }>,
     signal: AbortSignal,
   ) => Promise<boolean | 'superseded' | void> | boolean | 'superseded' | void;
+  applyServiceModels?: (data: ManagedServiceModelProjection) => void;
   check: (
     knownRevision: string | undefined,
     signal: AbortSignal,
@@ -148,6 +149,7 @@ export class SilentModelRefreshController {
         setCatalogCheckStatus('error');
         return;
       }
+      if (response.serviceModels) this.options.applyServiceModels?.(response.serviceModels);
       if (response.status === 'changed') {
         const applied = await this.options.apply(response, request.signal);
         if (this.stopped || epoch !== this.epoch) return;

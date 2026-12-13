@@ -29,6 +29,7 @@ import { AiChatService } from '@/server/services/aiChat';
 import { AiGenerationService } from '@/server/services/aiGeneration';
 import { FileService } from '@/server/services/file';
 import { DatabaseTopicWorkspaceBindingStore } from '@/server/services/projectWorkspace';
+import { resolveServiceModel } from '@/server/services/serviceModels';
 import { archiveToolResultIfNeeded } from '@/server/services/toolExecution/archiveToolResult';
 
 const log = debug('lobe-lambda-router:ai-chat');
@@ -147,13 +148,19 @@ export const aiChatRouter = router({
     // routing) and the tracing registry have a fallback when the caller
     // forgets to set one. `tracing` carries the structured tracing config
     // (scenario / promptVersion / schemaName / inputHint / ...).
+    const selected =
+      input.managedServiceTask === 'inputCompletion' ||
+      input.tracing?.scenario === TRACING_SCENARIOS.InputCompletion
+        ? await resolveServiceModel(ctx.serverDB, ctx.userId, 'inputCompletion')
+        : null;
+    if (selected === undefined) return { data: null, tracingId };
     let data: unknown;
     try {
       data = await ctx.aiGenerationService.generateObject(
         {
           messages: input.messages,
-          model: input.model,
-          provider: input.provider,
+          model: selected?.model ?? input.model,
+          provider: selected?.provider ?? input.provider,
           schema: input.schema,
           tools: input.tools,
         },

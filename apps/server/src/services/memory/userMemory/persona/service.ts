@@ -26,6 +26,7 @@ import {
   type RuntimeResolveOptions,
 } from '@/server/services/memory/userMemory/extract';
 import { resolveRuntimeAgentConfig } from '@/server/services/memory/userMemory/extract';
+import { resolveServiceModel } from '@/server/services/serviceModels';
 import { LayersEnum } from '@/types/userMemory';
 import { trimBasedOnBatchProbe } from '@/utils/chunkers';
 
@@ -42,6 +43,8 @@ interface UserPersonaAgentPayload {
   username?: string;
   userProfile?: string;
 }
+
+type ManagedPersonaModel = Awaited<ReturnType<typeof resolveServiceModel>>;
 
 interface UserPersonaAgentResult {
   agentResult: UserPersonaExtractionResult;
@@ -94,12 +97,11 @@ export class UserPersonaService {
     };
   }
 
-  async composeWriting(payload: UserPersonaAgentPayload): Promise<UserPersonaAgentResult> {
-    const agentConfig = await this.resolveAgentConfig(payload.userId);
+  private async initLegacyRuntime(userId: string, agentConfig: MemoryAgentConfig) {
     // workspace-audit: intentionally personal-scoped (no workspaceId). Persona is a
     // purely user-level feature with no workspace concept; the payload carries no
     // workspaceId, so provider config is resolved against the user's personal scope.
-    const aiInfraRepos = new AiInfraRepos(this.db, payload.userId, {});
+    const aiInfraRepos = new AiInfraRepos(this.db, userId, {});
     const runtimeState = await aiInfraRepos.getAiProviderRuntimeState(
       KeyVaultsGateKeeper.getUserKeyVaults,
     );
@@ -121,9 +123,9 @@ export class UserPersonaService {
       {} as ProviderKeyVaultMap,
     );
 
-    const hooks = getBusinessModelRuntimeHooks(payload.userId, 'lobehub');
+    const hooks = getBusinessModelRuntimeHooks(userId, 'lobehub');
 
-    const runtime = await resolveRuntimeAgentConfig(
+    return resolveRuntimeAgentConfig(
       agentConfig,
       keyVaults,
       {
@@ -133,10 +135,27 @@ export class UserPersonaService {
         },
         preferred: { providerIds: [providerId] },
         requireUserVault: true,
-        userId: payload.userId,
+        userId,
       } satisfies RuntimeResolveOptions,
       hooks,
     );
+  }
+
+  async composeWriting(
+    payload: UserPersonaAgentPayload,
+    managedModel?: ManagedPersonaModel,
+  ): Promise<UserPersonaAgentResult> {
+    const selected =
+      managedModel === undefined
+        ? await resolveServiceModel(this.db, payload.userId, 'userMemoryPersonaWriter')
+        : managedModel;
+    if (selected === undefined) throw new Error('Persona writer model is unavailable');
+    const agentConfig = selected ?? (await this.resolveAgentConfig(payload.userId));
+    const runtime = selected
+      ? await import('@/server/modules/ModelRuntime').then(({ initModelRuntimeFromDB }) =>
+          initModelRuntimeFromDB(this.db, payload.userId, selected.provider),
+        )
+      : await this.initLegacyRuntime(payload.userId, agentConfig);
 
     const personaModel = new UserPersonaModel(this.db, payload.userId);
     const lastDocument = await personaModel.getLatestPersonaDocument();
@@ -175,7 +194,11 @@ export class UserPersonaService {
   }
 }
 
-export const buildUserPersonaJobInput = async (db: LobeChatDatabase, userId: string) => {
+export const buildUserPersonaJobInput = async (
+  db: LobeChatDatabase,
+  userId: string,
+  selected?: ManagedPersonaModel,
+) => {
   const personaModel = new UserPersonaModel(db, userId);
   const latestPersona = await personaModel.getLatestPersonaDocument();
   const { agentPersonaWriter } = parseMemoryExtractionConfig();
@@ -185,7 +208,9 @@ export const buildUserPersonaJobInput = async (db: LobeChatDatabase, userId: str
     settings?.systemAgent as Partial<UserServiceModelConfig> | undefined
   )?.userMemoryPersonaWriter;
   const personaContextLimit =
-    resolvePositiveInteger(userMemoryPersonaWriter?.contextLimit) ??
+    (selected
+      ? selected.contextLimit
+      : resolvePositiveInteger(userMemoryPersonaWriter?.contextLimit)) ??
     agentPersonaWriter.contextLimit;
 
   const userMemoryModel = new UserMemoryModel(db, userId);

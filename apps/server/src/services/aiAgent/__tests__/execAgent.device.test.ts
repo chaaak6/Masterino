@@ -56,6 +56,10 @@ const {
   mockGetUserSettings: vi.fn(),
 }));
 
+vi.mock('@/server/services/serviceModels', () => ({
+  resolveServiceModel: vi.fn().mockResolvedValue(null),
+}));
+
 vi.mock('@/libs/trusted-client', () => ({
   generateTrustedClientToken: vi.fn().mockReturnValue(undefined),
   getTrustedClientTokenForSession: vi.fn().mockResolvedValue(undefined),

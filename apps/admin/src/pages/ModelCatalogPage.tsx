@@ -136,7 +136,6 @@ export default function ModelCatalogPage() {
       <MotionProvider motion={motion}>
         <ToastHost duration={2500} limit={3} position="top" />
         <>
-          <Typography.Title level={3}>模型说明维护</Typography.Title>
           <Typography.Paragraph type="secondary">
             维护模型能力、容量和使用说明。发布后客户端可读取；调用权限和实际扣费仍由 Aihub 决定。
           </Typography.Paragraph>
@@ -304,10 +303,10 @@ export default function ModelCatalogPage() {
                           历史
                         </Button>
                         <Button
+                          size="small"
                           disabled={
                             !list.data || (row.environmentExcluded && row.availability?.retired)
                           }
-                          size="small"
                           title={
                             row.environmentExcluded && row.availability?.retired
                               ? '移除环境配置中的排除项后可恢复同步'

@@ -2374,6 +2374,8 @@ export const createRuntimeExecutors = (
         };
 
         try {
+          if (state.modelRuntimeConfig?.compressionModelUnavailable)
+            throw new Error('Compression model unavailable');
           const compressionModel = state.modelRuntimeConfig?.compressionModel ?? {
             model,
             provider,
@@ -3511,7 +3513,11 @@ export const createRuntimeExecutors = (
       const compressionModel =
         newState.modelRuntimeConfig?.compressionModel || newState.modelRuntimeConfig;
 
-      if (!compressionModel?.model || !compressionModel?.provider) {
+      if (
+        newState.modelRuntimeConfig?.compressionModelUnavailable ||
+        !compressionModel?.model ||
+        !compressionModel?.provider
+      ) {
         await settlePendingCompression(false);
         return {
           events,

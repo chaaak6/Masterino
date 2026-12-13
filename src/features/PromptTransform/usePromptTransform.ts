@@ -42,10 +42,12 @@ export const usePromptTransform = ({ mode, prompt, onPromptChange }: UsePromptTr
 
       try {
         await chatService.fetchPresetTaskResult({
+          ...(action === 'rewrite' && { managedServiceTask: 'promptRewrite' }),
           onError: () => {
             setIsTransforming(false);
           },
-          onFinish: async (text) => {
+          onFinish: async (text, { type }) => {
+            if (type !== 'done') return;
             const nextPrompt = text.trim() || transformedPrompt.trim();
             if (nextPrompt) onPromptChange(nextPrompt);
           },

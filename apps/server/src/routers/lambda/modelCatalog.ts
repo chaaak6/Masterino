@@ -1,8 +1,13 @@
 import { getAihubHiddenModelIds } from '@lobechat/business-const';
-import { ManagedModelDescriptionSchema } from '@lobechat/types';
+import {
+  ManagedModelDescriptionSchema,
+  managedServiceModelKeySchema,
+  managedServiceModelOverridesSchema,
+} from '@lobechat/types';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 
+import { UserModel } from '@/database/models/user';
 import { authedProcedure, router } from '@/libs/trpc/lambda';
 import { serverDatabase } from '@/libs/trpc/lambda/middleware';
 import {
@@ -14,6 +19,9 @@ import { ModelCatalogRepository } from '@/server/services/modelCatalog/repositor
 import { NewApiBridgeClient } from '@/server/services/newApi/bridgeClient';
 import { NewApiClient } from '@/server/services/newApi/client';
 import { buildAihubPricing, resolveAihubDisplayPricing } from '@/server/services/newApi/pricing';
+import { resolveServiceModel, ServiceModelAssignments } from '@/server/services/serviceModels';
+
+const userIdInput = z.object({ userId: z.string().trim().min(1).max(150).optional() });
 
 const modelId = z.string().trim().min(1).max(150);
 const versionInput = z.object({
@@ -32,10 +40,62 @@ const manage = read.use(async ({ ctx, next }) => {
 
 export const modelCatalogRouter = router({
   check: read
-    .input(z.object({ knownRevision: z.string().max(100).optional() }).optional())
-    .query(({ ctx, input }) =>
-      createEffectiveModelCatalog(ctx.serverDB, ctx.userId).read(input?.knownRevision),
-    ),
+    .input(
+      z
+        .object({
+          includeCatalog: z.boolean().optional(),
+          includeServiceModels: z.boolean().optional(),
+          knownRevision: z.string().max(100).optional(),
+          knownServiceModelsRevision: z.string().max(100).optional(),
+        })
+        .optional(),
+    )
+    .query(async ({ ctx, input }) => {
+      const [catalog, serviceModels] = await Promise.all([
+        input?.includeCatalog === false
+          ? { status: 'disabled' as const }
+          : createEffectiveModelCatalog(ctx.serverDB, ctx.userId).read(input?.knownRevision),
+        input?.includeServiceModels
+          ? new ServiceModelAssignments(ctx.serverDB).read(ctx.userId).catch((error) => {
+              console.warn('[service-models] unable to read model assignments', error);
+              return undefined;
+            })
+          : undefined,
+      ]);
+      if (!serviceModels || serviceModels.revision === input?.knownServiceModelsRevision)
+        return catalog;
+      return {
+        ...catalog,
+        serviceModels: {
+          active: serviceModels.active,
+          assignments: serviceModels.effective,
+          revision: serviceModels.revision,
+        },
+      };
+    }),
+  serviceModels: manage
+    .input(userIdInput)
+    .query(({ ctx, input }) => new ServiceModelAssignments(ctx.serverDB).read(input.userId)),
+  publishServiceModels: manage
+    .input(
+      userIdInput.extend({
+        assignments: managedServiceModelOverridesSchema,
+        expectedRevision: z.number().int().nonnegative(),
+        reason: z.string().trim().min(1).max(2000),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      if (input.userId && !(await UserModel.findById(ctx.serverDB, input.userId)))
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'User not found' });
+      return new ServiceModelAssignments(ctx.serverDB).publish({ ...input, actorId: ctx.actorId });
+    }),
+  resolveServiceModel: read.input(managedServiceModelKeySchema).query(({ ctx, input }) =>
+    resolveServiceModel(ctx.serverDB, ctx.userId, input).then((result) => {
+      if (result === undefined)
+        throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Service model unavailable' });
+      return result;
+    }),
+  ),
   list: manage.query(async ({ ctx }) => ({
     environmentExcludedIds: getAihubHiddenModelIds(),
     records: await ctx.catalog.list(),
