@@ -1,5 +1,6 @@
 import { trpc } from '@admin/lib/trpc';
 import {
+  DEFAULT_MANAGED_SERVICE_MODELS,
   type ManagedServiceModel,
   type ManagedServiceModelKey,
   managedServiceModelKeys,
@@ -96,7 +97,8 @@ export default function ServiceModelsPanel() {
       {settings && version && (
         <AssignmentEditor
           active={Object.keys(version.assignments).length > 0}
-          effective={settings.effective}
+          hasGlobal={Object.keys(settings.global.assignments).length > 0}
+          inherited={{ ...DEFAULT_MANAGED_SERVICE_MODELS, ...settings.global.assignments }}
           initial={userId ? version.assignments : settings.effective}
           key={`${userId ?? 'global'}:${settings.revision}`}
           options={options}
@@ -120,7 +122,8 @@ export default function ServiceModelsPanel() {
 
 function AssignmentEditor({
   active,
-  effective,
+  hasGlobal,
+  inherited,
   initial,
   onPublish,
   options,
@@ -130,7 +133,8 @@ function AssignmentEditor({
   scoped,
 }: {
   active: boolean;
-  effective: Record<ManagedServiceModelKey, ManagedServiceModel>;
+  hasGlobal: boolean;
+  inherited: Record<ManagedServiceModelKey, ManagedServiceModel>;
   initial: ManagedServiceModelOverrides;
   onPublish: (assignments: ManagedServiceModelOverrides, reason: string) => void;
   options: { label: string; value: string }[];
@@ -144,7 +148,7 @@ function AssignmentEditor({
   const update = (key: ManagedServiceModelKey, patch: Partial<ManagedServiceModel>) => {
     setDraft((current) => ({
       ...current,
-      [key]: { ...effective[key], ...current[key], ...patch },
+      [key]: { ...inherited[key], ...current[key], ...patch },
     }));
   };
   const status = active ? '已发布' : '未启用';
@@ -153,8 +157,13 @@ function AssignmentEditor({
       <Typography.Text>
         {revision || active ? `${status} · 版本 ${revision}` : '待首次发布'}
       </Typography.Text>
+      {scoped && !hasGlobal && Object.keys(draft).length === 0 && (
+        <Typography.Text type="secondary">
+          全局配置未启用。无用户覆盖时沿用原有用户和助理设置，下方仅展示托管默认值。
+        </Typography.Text>
+      )}
       {managedServiceModelKeys.map((key) => {
-        const selected = draft[key] ?? effective[key];
+        const selected = draft[key] ?? inherited[key];
         const values: Array<{ disabled?: boolean; label: string; value: string }> = [...options];
         for (const id of [selected.model, selected.fallbackModel]) {
           if (id && !values.some((item) => item.value === id))

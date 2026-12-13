@@ -43,9 +43,11 @@ export const mergeHistoryPage = (
         byId.delete(id);
     }
   }
+  // Older pages only add missing rows. An overlapping stale row must never
+  // replace a live tool receipt or a partially streamed reply.
   for (const message of page.messages) {
     const current = byId.get(message.id);
-    if (!current || timestamp(current.updatedAt) <= timestamp(message.updatedAt)) {
+    if (!current || (newest && timestamp(current.updatedAt) <= timestamp(message.updatedAt))) {
       byId.set(message.id, message);
     }
   }
@@ -208,7 +210,7 @@ export const useMessageHistory = (context: ConversationContext, enabled: boolean
   const loadOlder = useCallback(async () => {
     const before = cursor.current;
     const topicId = context.topicId;
-    if (!enabled || !topicId || !before || inFlight.current || isRunning()) return;
+    if (!enabled || !topicId || !before || inFlight.current) return;
     inFlight.current = true;
     setLoadError(false);
     try {
@@ -217,7 +219,7 @@ export const useMessageHistory = (context: ConversationContext, enabled: boolean
         groupId: context.groupId,
         topicId,
       });
-      if (!active.current || cursor.current !== before || isRunning()) return;
+      if (!active.current || cursor.current !== before) return;
       const state = store.getState();
       if (page.branchKey && before.branchKey && page.branchKey !== before.branchKey) {
         await newest.mutate();
@@ -232,7 +234,7 @@ export const useMessageHistory = (context: ConversationContext, enabled: boolean
     } finally {
       inFlight.current = false;
     }
-  }, [enabled, context.groupId, context.topicId, isRunning, newest.mutate, store]);
+  }, [enabled, context.groupId, context.topicId, newest.mutate, store]);
 
   return {
     hasOlder,

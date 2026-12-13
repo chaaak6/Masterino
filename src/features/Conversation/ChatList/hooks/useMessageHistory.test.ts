@@ -53,7 +53,7 @@ describe('chat history pages', () => {
     const current = { ...row('overlap', 2, 7), content: 'Current content' };
     const result = mergeHistoryPage(
       [current, row('recent', 4)],
-      { messages: [row('older', 1), row('overlap', 2)] },
+      { messages: [row('older', 1), row('overlap', 2, 7)] },
       new Set(),
       false,
     );

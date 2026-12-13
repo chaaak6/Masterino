@@ -7,7 +7,7 @@ import {
   DEFAULT_TOOL_OPERATION_STATE,
 } from '@/features/Conversation/types/operation';
 import { useChatStore } from '@/store/chat';
-import { operationSelectors } from '@/store/chat/selectors';
+import { aiChatSelectors, operationSelectors } from '@/store/chat/selectors';
 import { AI_RUNTIME_OPERATION_TYPES } from '@/store/chat/slices/operation/types';
 import { messageMapKey } from '@/store/chat/utils/messageMapKey';
 
@@ -24,15 +24,13 @@ export const useOperationState = (context: ConversationContext): OperationState 
   const contextKey = messageMapKey(context);
 
   // Subscribe to the relevant parts of ChatStore for reactivity
-  const { operations, operationsByContext, operationsByMessage, toolCallingStreamIds } =
-    useChatStore(
-      useShallow((s) => ({
-        operations: s.operations,
-        operationsByContext: s.operationsByContext,
-        operationsByMessage: s.operationsByMessage,
-        toolCallingStreamIds: s.toolCallingStreamIds,
-      })),
-    );
+  const { operations, operationsByMessage, toolCallingStreamIds } = useChatStore(
+    useShallow((s) => ({
+      operations: s.operations,
+      operationsByMessage: s.operationsByMessage,
+      toolCallingStreamIds: s.toolCallingStreamIds,
+    })),
+  );
 
   // Check if AI is generating in this context
   const isAIGenerating = useChatStore((s) =>
@@ -45,19 +43,7 @@ export const useOperationState = (context: ConversationContext): OperationState 
   );
 
   // Get send message error for this context
-  const sendMessageError = useMemo(() => {
-    const operationIds = operationsByContext[contextKey] || [];
-
-    // Find the latest sendMessage operation with error
-    for (const opId of [...operationIds].reverse()) {
-      const op = operations[opId];
-      if (op && op.type === 'sendMessage' && op.metadata.inputSendErrorMsg) {
-        return op.metadata.inputSendErrorMsg as string;
-      }
-    }
-
-    return undefined;
-  }, [operationsByContext, contextKey, operations]);
+  const sendMessageError = useChatStore(aiChatSelectors.sendMessageErrorForContext(contextKey));
 
   // Build the OperationState object
   const operationState = useMemo<OperationState>(() => {

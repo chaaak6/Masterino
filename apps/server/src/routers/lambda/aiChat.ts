@@ -28,6 +28,7 @@ import {
 import { AiChatService } from '@/server/services/aiChat';
 import { AiGenerationService } from '@/server/services/aiGeneration';
 import { FileService } from '@/server/services/file';
+import { getLLMGenerationTracingService } from '@/server/services/llmGenerationTracing';
 import { DatabaseTopicWorkspaceBindingStore } from '@/server/services/projectWorkspace';
 import { resolveServiceModel } from '@/server/services/serviceModels';
 import { archiveToolResultIfNeeded } from '@/server/services/toolExecution/archiveToolResult';
@@ -179,7 +180,9 @@ export const aiChatRouter = router({
     }
 
     log('generateObject completed, result: %O', data);
-    return { data, tracingId };
+    // A correlation ID exists even when no tracing rows are stored. Do not
+    // invite feedback against a row that will never be created.
+    return { data, feedbackEnabled: getLLMGenerationTracingService().isEnabled(), tracingId };
   }),
 
   sendMessageInServer: aiChatWriteProcedure

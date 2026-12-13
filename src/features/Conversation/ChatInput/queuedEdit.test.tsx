@@ -64,7 +64,7 @@ vi.mock('./QueueTray', () => ({
           forceRuntime: 'gateway',
           id: 'queued',
           interruptMode: 'soft',
-          metadata,
+          metadata: { ...metadata, localSystemToolSnapshots: [] },
           parentId: 'selected-parent',
         });
       }}
@@ -142,6 +142,7 @@ it('preserves the selected parent and runtime when the queued draft is edited', 
   fireEvent.click(screen.getByRole('button', { name: 'Submit draft' }));
 
   await waitFor(() => expect(send).toHaveBeenCalledOnce());
+  expect(send.mock.calls[0][0]).not.toHaveProperty('metadata.localSystemToolSnapshots');
   expect(send.mock.calls[0][0]).toMatchObject({
     forceRuntime: 'gateway',
     message: 'Queued insertion with an edit',
