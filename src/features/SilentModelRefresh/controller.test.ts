@@ -176,3 +176,25 @@ describe('silent refresh scheduling and races', () => {
     expect(check).toHaveBeenCalledTimes(3);
   });
 });
+
+it('applies function model updates even when the model catalog is unchanged or disabled', async () => {
+  const first = { assignments: {}, revision: '1:0' };
+  const second = { assignments: {}, revision: '2:0' };
+  const applyServiceModels = vi.fn();
+  const apply = vi.fn();
+  const controller = new SilentModelRefreshController({
+    apply,
+    applyServiceModels,
+    check: vi
+      .fn()
+      .mockResolvedValueOnce({ revision: 'catalog', status: 'unchanged', serviceModels: first })
+      .mockResolvedValueOnce({ status: 'disabled', serviceModels: second }),
+    clear: () => {},
+  });
+  stop = controller.start();
+  await vi.advanceTimersByTimeAsync(1001);
+  controller.requestCheck('retry');
+  await vi.advanceTimersByTimeAsync(1);
+  expect(applyServiceModels.mock.calls.map(([value]) => value)).toEqual([first, second]);
+  expect(apply).not.toHaveBeenCalled();
+});

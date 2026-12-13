@@ -160,7 +160,7 @@ const HINT_KEYS = {
   detachAttachments: 'contextBudget.hint.detachAttachments',
   forkTopic: 'contextBudget.hint.forkTopic',
   shortenMessage: 'contextBudget.hint.shortenMessage',
-  switchCompressionModel: 'contextBudget.hint.switchCompressionModel',
+  managedCompression: 'contextBudget.hint.managedCompression',
   switchModel: 'contextBudget.hint.switchModel',
   truncateToolResults: 'contextBudget.hint.truncateToolResults',
 } as const;
@@ -433,7 +433,7 @@ const getHintKeys = (
       ];
     }
     case 'SUMMARY_FAILED': {
-      return [HINT_KEYS.switchCompressionModel, HINT_KEYS.switchModel, HINT_KEYS.forkTopic];
+      return [HINT_KEYS.managedCompression, HINT_KEYS.switchModel, HINT_KEYS.forkTopic];
     }
     case 'RETRY_EXHAUSTED': {
       return [HINT_KEYS.switchModel, HINT_KEYS.forkTopic];

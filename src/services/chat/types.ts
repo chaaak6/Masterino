@@ -47,7 +47,9 @@ export interface FetchOptions extends FetchSSEOptions {
   historySummary?: string;
   /** Initial context for page editor (captured at operation start) */
   initialContext?: RuntimeInitialContext;
+  managedServiceTask?: 'historyCompress' | 'promptRewrite';
   metadata?: ChatRequestMetadata;
+  serviceModelsRevision?: string;
   signal?: AbortSignal | undefined;
   /** Step context for page editor (updated each step) */
   stepContext?: RuntimeStepContext;

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { resolveServiceModel } from '@/server/services/serviceModels';
 import { getServerDB } from '@/database/server';
 import { isPersonalMemoryEnabled } from '@/server/services/memory/userMemory/access';
 import {
@@ -36,8 +37,10 @@ export const personaUpdateHandler = async (
           return { skipped: true, userId };
         }
 
-        const jobInput = await buildUserPersonaJobInput(db, userId);
-        const result = await service.composeWriting({ ...jobInput, userId });
+        const selected = await resolveServiceModel(db, userId, 'userMemoryPersonaWriter');
+        if (selected === undefined) throw new Error('Persona writer model is unavailable');
+        const jobInput = await buildUserPersonaJobInput(db, userId, selected);
+        const result = await service.composeWriting({ ...jobInput, userId }, selected);
         return {
           diffId: result.diff?.id,
           documentId: result.document.id,

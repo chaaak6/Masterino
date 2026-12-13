@@ -1,3 +1,4 @@
+import type { ManagedServiceModelProjection } from './managedServiceModels';
 import type { EnabledAiModel } from 'model-bank';
 import { z } from 'zod';
 
@@ -87,7 +88,7 @@ export interface ManagedModelAvailability {
   updatedBy: string;
   version: number;
 }
-export type SilentModelCatalogResponse =
+export type SilentModelCatalogResponse = (
   | { status: 'disabled' | 'unavailable' }
   | { status: 'unchanged'; revision: string; stale: boolean }
   | {
@@ -96,7 +97,8 @@ export type SilentModelCatalogResponse =
       revision: string;
       stale: boolean;
       models: EnabledAiModel[];
-    };
+    }
+) & { serviceModels?: ManagedServiceModelProjection };
 
 export const createEmptyModelDescription = (modelId: string): ManagedModelDescription =>
   ManagedModelDescriptionSchema.parse({

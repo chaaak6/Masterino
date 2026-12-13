@@ -262,6 +262,7 @@ const InputEditor = memo<{
       try {
         envelope = (await aiChatService.generateJSON(
           {
+            managedServiceTask: 'inputCompletion',
             messages,
             model: config.model,
             provider: config.provider,

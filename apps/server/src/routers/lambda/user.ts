@@ -10,6 +10,7 @@ import {
   type UserSettings,
 } from '@lobechat/types';
 import {
+  managedServiceModelKeys,
   Plans,
   SaveUserQuestionInputSchema,
   UserAgentOnboardingSchema,
@@ -38,6 +39,7 @@ import { KeyVaultsGateKeeper } from '@/server/modules/KeyVaultsEncrypt';
 import { FileS3 } from '@/server/modules/S3';
 import { AgentDocumentsService } from '@/server/services/agentDocuments';
 import { FileService } from '@/server/services/file';
+import { ServiceModelAssignments } from '@/server/services/serviceModels';
 import { OnboardingService } from '@/server/services/onboarding';
 
 const usernameSchema = z
@@ -517,7 +519,16 @@ export const userRouter = router({
     if (res.systemAgent && typeof res.systemAgent === 'object' && !Array.isArray(res.systemAgent)) {
       const systemAgent = { ...res.systemAgent };
       Reflect.deleteProperty(systemAgent, 'userMemoryEmbedding');
-      res.systemAgent = systemAgent;
+      if (
+        managedServiceModelKeys.some((key) => key in systemAgent) &&
+        (await new ServiceModelAssignments(ctx.serverDB).read(ctx.userId)).active
+      ) {
+        for (const key of managedServiceModelKeys) Reflect.deleteProperty(systemAgent, key);
+        if (Object.keys(systemAgent).length === 0) delete res.systemAgent;
+        else res.systemAgent = systemAgent;
+      } else {
+        res.systemAgent = systemAgent;
+      }
     }
 
     // User execution env has its own service/router boundary, which validates

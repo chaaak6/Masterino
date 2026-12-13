@@ -1,9 +1,10 @@
 import { DEFAULT_SETTINGS } from '@lobechat/config';
-import { type UserSettings } from '@lobechat/types';
+import { type ManagedServiceModelProjection, type UserSettings } from '@lobechat/types';
 import { type PartialDeep } from 'type-fest';
 
 export interface UserSettingsState {
   defaultSettings: UserSettings;
+  managedServiceModels?: ManagedServiceModelProjection & { userId: string };
   settings: PartialDeep<UserSettings>;
   updateSettingsSignal?: AbortController;
 }

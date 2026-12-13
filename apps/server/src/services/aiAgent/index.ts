@@ -136,6 +136,7 @@ import { HeterogeneousAgentService } from '@/server/services/heterogeneousAgent'
 import type { ConversationHistoryEntry } from '@/server/services/heterogeneousAgent/cloudHeteroContext';
 import { MarketService } from '@/server/services/market';
 import { MessageService } from '@/server/services/message';
+import { resolveServiceModel } from '@/server/services/serviceModels';
 import { createEffectiveModelCatalog } from '@/server/services/modelCatalog';
 import { ProjectWorkspaceService } from '@/server/services/projectWorkspace';
 import {
@@ -1883,19 +1884,35 @@ export class AiAgentService {
       provider,
       requireChatEligibility: !isHeteroAgent,
     });
-    const compressionModel = agentConfig.chatConfig?.compressionModelId
-      ? { model: agentConfig.chatConfig.compressionModelId, provider }
-      : { model, provider };
-    const compressionModelCatalogSnapshot =
-      compressionModel.model === model
-        ? modelCatalogSnapshot
-        : await this.resolveFrozenModelCatalog({
-            builtinModels,
-            model: compressionModel.model,
-            operationId,
-            provider: compressionModel.provider,
-            requireChatEligibility: !isHeteroAgent,
-          });
+    const managedCompression = await resolveServiceModel(
+      this.db,
+      this.userId,
+      'historyCompress',
+    ).catch((error) => {
+      log('Unable to resolve managed compression model: %O', error);
+      return undefined;
+    });
+    const compressionModel =
+      managedCompression === null
+        ? { model: agentConfig.chatConfig?.compressionModelId ?? model, provider }
+        : managedCompression;
+    let compressionModelCatalogSnapshot: ModelCatalogSnapshot | undefined;
+    if (compressionModel) {
+      try {
+        compressionModelCatalogSnapshot =
+          compressionModel.model === model && compressionModel.provider === provider
+            ? modelCatalogSnapshot
+            : await this.resolveFrozenModelCatalog({
+                builtinModels,
+                model: compressionModel.model,
+                operationId,
+                provider: compressionModel.provider,
+                requireChatEligibility: !isHeteroAgent,
+              });
+      } catch (error) {
+        log('Unable to load compression model capabilities: %O', error);
+      }
+    }
     const skillRegistryResult = await this.resolveFrozenSkillRegistry({
       activeDeviceId: planDeviceId,
       agentConfig,
@@ -3501,7 +3518,12 @@ export class AiAgentService {
         initialStepCount,
         maxSteps,
         compressionModelCatalogSnapshot,
-        modelRuntimeConfig: { compressionModel, model, provider },
+        modelRuntimeConfig: {
+          compressionModel,
+          compressionModelUnavailable: !compressionModel,
+          model,
+          provider,
+        },
         modelCatalogSnapshot,
         hooks,
         operationId,

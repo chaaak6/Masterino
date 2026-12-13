@@ -1,3 +1,5 @@
+import { initModelRuntimeFromDB } from '@/server/modules/ModelRuntime';
+import { resolveServiceModel } from '@/server/services/serviceModels';
 import { DEFAULT_USER_MEMORY_EMBEDDING_MODEL_ITEM } from '@lobechat/const';
 import { messages, topics } from '@lobechat/database/schemas';
 import {
@@ -1555,16 +1557,12 @@ export class MemoryExtractionExecutor {
             userModel.getUserState(KeyVaultsGateKeeper.getUserKeyVaults),
             this.getAiProviderRuntimeState(job.userId, job.workspaceId),
           ]);
-          const memoryServiceConfig = this.resolveUserMemoryServiceConfig(
+          const { config: memoryServiceConfig, runtimes } = await this.prepareUserMemoryRun(
+            job.userId,
             userState.settings?.systemAgent as Partial<UserServiceModelConfig> | undefined,
-          );
-          const keyVaults = await this.resolveRuntimeKeyVaults(
             aiProviderRuntimeState,
-            memoryServiceConfig,
           );
           const language = userState.settings?.general?.responseLanguage;
-
-          const runtimes = await this.getRuntime(job.userId, memoryServiceConfig, keyVaults);
 
           const conversations = await this.listConversationsForTopic(
             job.userId,
@@ -2353,6 +2351,28 @@ export class MemoryExtractionExecutor {
     return aiInfraRepos.getAiProviderRuntimeState(KeyVaultsGateKeeper.getUserKeyVaults);
   }
 
+  private async prepareUserMemoryRun(
+    userId: string,
+    userSettings: Partial<UserServiceModelConfig> | undefined,
+    runtimeState: AiProviderRuntimeState,
+  ) {
+    const db = await this.db;
+    const selected = await resolveServiceModel(db, userId, 'memoryAnalysisAgentConfig');
+    if (selected === undefined) throw new Error('Memory analysis model is unavailable');
+    if (selected) {
+      const config = this.resolveUserMemoryServiceConfig({ memoryAnalysisAgentConfig: selected });
+      const runtime = await initModelRuntimeFromDB(db, userId, selected.provider);
+      const embeddings =
+        config.agents.embedding.provider === selected.provider
+          ? runtime
+          : await initModelRuntimeFromDB(db, userId, config.agents.embedding.provider!);
+      return { config, runtimes: { embeddings, gatekeeper: runtime, layerExtractor: runtime } };
+    }
+    const config = this.resolveUserMemoryServiceConfig(userSettings);
+    const keyVaults = await this.resolveRuntimeKeyVaults(runtimeState, config);
+    return { config, runtimes: await this.getRuntime(userId, config, keyVaults) };
+  }
+
   private async resolveRuntimeKeyVaults(
     runtimeState: AiProviderRuntimeState,
     memoryServiceConfig: ResolvedMemoryServiceConfig,
@@ -2534,16 +2554,12 @@ export class MemoryExtractionExecutor {
             userModel.getUserState(KeyVaultsGateKeeper.getUserKeyVaults),
             this.getAiProviderRuntimeState(params.userId),
           ]);
-          const memoryServiceConfig = this.resolveUserMemoryServiceConfig(
+          const { config: memoryServiceConfig, runtimes } = await this.prepareUserMemoryRun(
+            params.userId,
             userState.settings?.systemAgent as Partial<UserServiceModelConfig> | undefined,
-          );
-          const keyVaults = await this.resolveRuntimeKeyVaults(
             aiProviderRuntimeState,
-            memoryServiceConfig,
           );
           const language = params.language || userState.settings?.general?.responseLanguage;
-
-          const runtimes = await this.getRuntime(params.userId, memoryServiceConfig, keyVaults);
           const contextProvider =
             params.contextProvider ||
             new BenchmarkLocomoContextProvider({

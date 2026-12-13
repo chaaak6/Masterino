@@ -8,6 +8,7 @@ import { AgentModel } from '@/database/models/agent';
 import { MessageModel } from '@/database/models/message';
 import { ThreadModel } from '@/database/models/thread';
 import { TopicModel } from '@/database/models/topic';
+import { resolveServiceModel } from '@/server/services/serviceModels';
 import { AiChatService } from '@/server/services/aiChat';
 
 import { aiChatRouter } from '../aiChat';
@@ -38,6 +39,9 @@ vi.mock('@/database/models/projectWorkspace', () => ({
 vi.mock('@/database/models/thread');
 vi.mock('@/database/models/topic');
 vi.mock('@/server/services/aiChat');
+vi.mock('@/server/services/serviceModels', () => ({
+  resolveServiceModel: vi.fn(async () => null),
+}));
 vi.mock('@/server/services/projectWorkspace', () => ({
   DatabaseTopicWorkspaceBindingStore: vi.fn(() => ({
     captureTargetIfAbsent: workspaceMocks.captureTargetIfAbsent,

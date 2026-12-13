@@ -9,6 +9,7 @@ import { checkAuth } from '@/app/(backend)/middleware/auth';
 import { AiModelModel } from '@/database/models/aiModel';
 import { getLangfuseConfig } from '@/envs/langfuse';
 import { createTraceOptions, initModelRuntimeFromDB } from '@/server/modules/ModelRuntime';
+import { resolveServiceModel } from '@/server/services/serviceModels';
 import { type ChatStreamPayload } from '@/types/openai/chat';
 import { createErrorResponse } from '@/utils/errorResponse';
 import { getTracePayload } from '@/utils/trace';
@@ -27,7 +28,7 @@ import {
 export const maxDuration = 300;
 
 export const POST = checkAuth(async (req: Request, { params, userId, serverDB }) => {
-  const provider = (await params)!.provider!;
+  let provider = (await params)!.provider!;
   const inboundTracePayload = getTracePayload(req);
   const requestId = randomUUID();
   const operationId = inboundTracePayload?.traceId || requestId;
@@ -58,12 +59,39 @@ export const POST = checkAuth(async (req: Request, { params, userId, serverDB })
   try {
     const workspaceId = await resolveValidWorkspaceIdFromRequest({ req, serverDB, userId });
 
-    // ============  1. init chat model   ============ //
+    const data = (await req.json()) as ChatStreamPayload & {
+      apiMode?: 'chatCompletion' | 'responses';
+    };
+    const task = req.headers.get('X-Masterino-Service-Task');
+    if (task === 'historyCompress' || task === 'promptRewrite') {
+      const selected = await resolveServiceModel(serverDB, userId, task);
+      if (selected === undefined)
+        return createErrorResponse(ChatErrorType.BadRequest, {
+          error: 'Service model unavailable',
+        });
+      const expectedRevision = req.headers.get('X-Masterino-Service-Revision');
+      if (
+        expectedRevision &&
+        (selected?.revision !== expectedRevision || data.model !== selected.model)
+      ) {
+        return createErrorResponse(ChatErrorType.BadRequest, {
+          error: 'Service model changed. Retry the task.',
+        });
+      }
+      if (selected) {
+        console.info('[managed-service-model]', {
+          task,
+          model: selected.model,
+          revision: selected.revision,
+          requestId,
+        });
+        provider = selected.provider;
+        data.model = selected.model;
+        data.apiMode = 'chatCompletion';
+        delete data.deploymentName;
+      }
+    }
     const modelRuntime = await initModelRuntimeFromDB(serverDB, userId, provider, workspaceId);
-
-    // ============  2. create chat completion   ============ //
-
-    const data = (await req.json()) as ChatStreamPayload;
     requestedModel = data.model;
 
     const { ENABLE_LANGFUSE } = getLangfuseConfig();

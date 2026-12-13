@@ -1,9 +1,7 @@
 'use client';
 
 import type { FormGroupItemType, FormItemProps } from '@lobehub/ui';
-import { Flexbox, Form, Icon, InputNumber, Skeleton, Tooltip } from '@lobehub/ui';
-import { Switch } from '@lobehub/ui/base-ui';
-import { ConfigProvider } from 'antd';
+import { Flexbox, Form, Icon, Skeleton, Tooltip } from '@lobehub/ui';
 import isEqual from 'fast-deep-equal';
 import { Loader2Icon } from 'lucide-react';
 import { memo, useEffect, useState } from 'react';
@@ -17,7 +15,6 @@ import { settingsSelectors } from '@/store/user/selectors';
 import type { SystemAgentItem, UserServiceModelConfigKey } from '@/types/user/settings';
 
 interface SystemAgentModelItem {
-  contextLimit?: boolean;
   key: UserServiceModelConfigKey;
 }
 
@@ -27,19 +24,7 @@ const SYSTEM_AGENT_MODEL_ITEMS: SystemAgentModelItem[] = [
   { key: 'topic' },
   { key: 'generationTopic' },
   { key: 'translation' },
-  { key: 'historyCompress' },
   { key: 'agentMeta' },
-];
-
-const OPTIONAL_FEATURE_ITEMS: SystemAgentModelItem[] = [
-  { key: 'followUpAction' },
-  { key: 'inputCompletion' },
-  { key: 'promptRewrite' },
-];
-
-const MEMORY_MODEL_ITEMS: SystemAgentModelItem[] = [
-  { contextLimit: true, key: 'memoryAnalysisAgentConfig' },
-  { contextLimit: true, key: 'userMemoryPersonaWriter' },
 ];
 
 const ModelAssignmentsForm = memo(() => {
@@ -143,121 +128,16 @@ const ModelAssignmentsForm = memo(() => {
     } satisfies FormItemProps;
   });
 
-  const memoryModelItems: FormItemProps[] = MEMORY_MODEL_ITEMS.map(({ contextLimit, key }) => {
-    const value = systemAgentSettings[key];
-
-    return {
-      children: (
-        <Flexbox direction="vertical" gap={8} style={{ width: 448 }}>
-          <ModelSelect
-            modelType="chat"
-            showAbility={false}
-            style={{ minWidth: 0, width: '100%' }}
-            value={value}
-            onChange={(props) => updateSystemAgentModel(key, props)}
-          />
-          {contextLimit && (
-            <ConfigProvider theme={{ token: { controlHeight: 32 } }}>
-              <InputNumber
-                min={1}
-                placeholder={t('serviceModel.contextLimit.placeholder')}
-                style={{ alignSelf: 'flex-end', width: 180 }}
-                value={value.contextLimit}
-                onChange={(contextLimit) =>
-                  updateSystemAgentModel(key, {
-                    contextLimit: typeof contextLimit === 'number' ? contextLimit : undefined,
-                  })
-                }
-              />
-            </ConfigProvider>
-          )}
-        </Flexbox>
-      ),
-      desc: t(`systemAgent.${key}.modelDesc`),
-      label: t(`systemAgent.${key}.title`),
-    } satisfies FormItemProps;
-  });
-
-  const optionalFeatureItems: FormItemProps[] = OPTIONAL_FEATURE_ITEMS.map(({ key }) => {
-    const value = systemAgentSettings[key];
-    const featureDisabled = value.enabled === false;
-
-    return {
-      children: (
-        <Tooltip title={reason}>
-          <Flexbox
-            align="center"
-            direction="horizontal"
-            gap={12}
-            style={{ width: 'min(100%, 448px)' }}
-          >
-            <ModelSelect
-              disabled={!canManageServiceModel}
-              showAbility={false}
-              style={{ minWidth: 0, width: '100%' }}
-              value={value}
-              onChange={(props) => updateSystemAgentModel(key, props)}
-            />
-            <Flexbox align="center" direction="horizontal" gap={8}>
-              <Switch
-                aria-label={t(`systemAgent.${key}.title`)}
-                checked={value.enabled}
-                disabled={!canManageServiceModel}
-                loading={loadingKey === key}
-                onChange={(enabled) => updateSystemAgentModel(key, { enabled })}
-              />
-            </Flexbox>
-          </Flexbox>
-        </Tooltip>
-      ),
-      desc: t(`systemAgent.${key}.modelDesc`),
-      label: (
-        <span
-          style={{
-            opacity: featureDisabled || !canManageServiceModel ? 0.45 : 1,
-          }}
-        >
-          {t(`systemAgent.${key}.title`)}
-        </span>
-      ),
-    } satisfies FormItemProps;
-  });
-
-  const isOptionalFeatureLoading =
-    loadingKey === 'followUpAction' ||
-    loadingKey === 'inputCompletion' ||
-    loadingKey === 'promptRewrite';
-  const isMemoryModelLoading = MEMORY_MODEL_ITEMS.some(({ key }) => loadingKey === key);
-  const isModelAssignmentLoading = loadingKey && !isOptionalFeatureLoading && !isMemoryModelLoading;
-
   const modelAssignments: FormGroupItemType = {
     children: [defaultAgentItem, ...systemModelItems],
-    extra: isModelAssignmentLoading && (
-      <Icon spin icon={Loader2Icon} size={16} style={{ opacity: 0.5 }} />
-    ),
+    extra: loadingKey && <Icon spin icon={Loader2Icon} size={16} style={{ opacity: 0.5 }} />,
     title: t('serviceModel.modelAssignments.title'),
-  };
-
-  const optionalFeatures: FormGroupItemType = {
-    children: optionalFeatureItems,
-    extra: isOptionalFeatureLoading && (
-      <Icon spin icon={Loader2Icon} size={16} style={{ opacity: 0.5 }} />
-    ),
-    title: t('serviceModel.optionalFeatures.title'),
-  };
-
-  const memoryModels: FormGroupItemType = {
-    children: memoryModelItems,
-    extra: isMemoryModelLoading && (
-      <Icon spin icon={Loader2Icon} size={16} style={{ opacity: 0.5 }} />
-    ),
-    title: t('serviceModel.memoryModels.title'),
   };
 
   return (
     <Form
       collapsible={false}
-      items={[modelAssignments, memoryModels, optionalFeatures]}
+      items={[modelAssignments]}
       itemsType={'group'}
       variant={'filled'}
       {...FORM_STYLE}

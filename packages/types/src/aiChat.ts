@@ -215,6 +215,7 @@ export const StructureSchema = z.object({
 });
 
 export const StructureOutputSchema = z.object({
+  managedServiceTask: z.literal('inputCompletion').optional(),
   /**
    * Free-form context forwarded to non-tracing hooks (e.g. billing). Use
    * `tracing` for `llm_generation_tracing` config.
@@ -254,6 +255,7 @@ interface IStructureSchema {
 }
 
 export interface StructureOutputParams {
+  managedServiceTask?: 'inputCompletion';
   messages: OpenAIChatMessage[];
   /**
    * Free-form context forwarded to non-tracing hooks (e.g. billing). Use

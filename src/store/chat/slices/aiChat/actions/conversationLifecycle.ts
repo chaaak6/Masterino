@@ -42,6 +42,7 @@ import { resolveClientSkillRegistry } from '@/services/chat/mecha/clientSkillReg
 import { resolveSelectedSkillsWithContent } from '@/services/chat/mecha/skillPreload';
 import { resolveSelectedToolsWithContent } from '@/services/chat/mecha/toolPreload';
 import { bindLocalAttachmentMessage } from '@/services/electron/localAttachmentService';
+import { lambdaClient } from '@/libs/trpc/client';
 import { messageService } from '@/services/message';
 import { type ProjectWorkspaceItem, projectWorkspaceService } from '@/services/projectWorkspace';
 import { getAgentStoreState, useAgentStore } from '@/store/agent';
@@ -1783,9 +1784,9 @@ export class ConversationLifecycleActionImpl {
   executeCompression = async (
     context: Record<string, any>,
     parentOperationId: string,
-  ): Promise<void> => {
+  ): Promise<boolean> => {
     const { agentId, topicId } = context;
-    if (!topicId) return;
+    if (!topicId) return false;
 
     const usesPagedHistory =
       !context.groupId && !context.threadId && (!context.scope || context.scope === 'main');
@@ -1801,7 +1802,7 @@ export class ConversationLifecycleActionImpl {
           ns: 'error',
         }),
       );
-      return;
+      return false;
     }
 
     const tempId = 'tmp_compress_' + nanoid();
@@ -1848,7 +1849,7 @@ export class ConversationLifecycleActionImpl {
               ns: 'error',
             }),
           );
-          return;
+          return false;
         }
         messageIds = candidates.map(({ id }) => id);
       }
@@ -1865,13 +1866,30 @@ export class ConversationLifecycleActionImpl {
 
       // 2. Generate summary via LLM
       const agentConfig = agentSelectors.getAgentConfigById(agentId)(getAgentStoreState());
-      const model = agentConfig.chatConfig?.compressionModelId ?? agentConfig.model;
-      const { provider } = agentConfig;
+      const assigned = await lambdaClient.modelCatalog.resolveServiceModel.query(
+        'historyCompress',
+        {
+          signal: abortController.signal,
+        },
+      );
+      const model =
+        assigned?.model ?? agentConfig.chatConfig?.compressionModelId ?? agentConfig.model;
+      const provider = assigned?.provider ?? agentConfig.provider;
       const compressionPayload = chainCompressContext(messagesToSummarize);
       let summaryContent = '';
+      let completeSummary = '';
+      let summaryError: Error | undefined;
 
       await chatService.fetchPresetTaskResult({
         abortController,
+        managedServiceTask: 'historyCompress',
+        serviceModelsRevision: assigned?.revision,
+        onError: (error) => {
+          summaryError = error;
+        },
+        onFinish: async (content, { type }) => {
+          if (type === 'done') completeSummary = content.trim();
+        },
         onMessageHandle: (chunk) => {
           if (chunk.type === 'text') {
             summaryContent += chunk.text || '';
@@ -1887,11 +1905,13 @@ export class ConversationLifecycleActionImpl {
       });
 
       if (abortController.signal.aborted) throw createAbortError();
+      if (summaryError) throw summaryError;
+      if (!completeSummary) throw new Error('The compression model returned no complete summary');
 
       // 3. Finalize compression
       const finalResult = await messageService.finalizeCompression({
         agentId,
-        content: summaryContent,
+        content: completeSummary,
         ...(usesPagedHistory && { includeTimelineSnapshot: false }),
         messageGroupId,
         topicId,
@@ -1916,6 +1936,7 @@ export class ConversationLifecycleActionImpl {
       }
 
       this.#get().completeOperation(operationId);
+      return true;
     } catch (error) {
       if (isAbortError(error, abortController)) {
         if (persistedCompressionGroupId) {
@@ -1930,7 +1951,7 @@ export class ConversationLifecycleActionImpl {
           { type: 'deleteMessages', ids: [tempId] },
           { operationId },
         );
-        return;
+        return false;
       }
 
       console.error('[/compact] Compression failed:', error);
@@ -1954,6 +1975,8 @@ export class ConversationLifecycleActionImpl {
         message: error instanceof Error ? error.message : String(error),
         type: 'compression_failed',
       });
+      antdMessage.error(t('contextBudget.title.SUMMARY_FAILED', { ns: 'error' }));
+      return false;
     }
   };
 }

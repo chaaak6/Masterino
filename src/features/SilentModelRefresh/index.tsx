@@ -13,12 +13,26 @@ const SilentModelRefresh = memo(() => {
   const loggedIn = useUserStore(authSelectors.isLogin);
   const initialized = useAiInfraStore((s) => s.isInitAiProviderRuntimeState);
   const binding = useNewApiBindingStatus();
-  const ready = loggedIn && initialized && binding.data?.status === 'active';
+  const includeCatalog = initialized && binding.data?.status === 'active';
   useEffect(() => {
-    if (!ready || !userId) return;
+    if (!loggedIn || !userId) return;
+    let serviceModelsRevision: string | undefined;
     const controller = new SilentModelRefreshController({
       check: (knownRevision, signal) =>
-        lambdaClient.modelCatalog.check.query({ knownRevision }, { signal }),
+        lambdaClient.modelCatalog.check.query(
+          {
+            includeCatalog,
+            includeServiceModels: true,
+            knownRevision,
+            knownServiceModelsRevision: serviceModelsRevision,
+          },
+          { signal },
+        ),
+      applyServiceModels: (response) => {
+        if (useUserStore.getState().user?.id !== userId) return;
+        serviceModelsRevision = response.revision;
+        useUserStore.setState({ managedServiceModels: { ...response, userId } });
+      },
       apply: (response, signal) =>
         useAiInfraStore
           .getState()
@@ -36,7 +50,7 @@ const SilentModelRefresh = memo(() => {
       controller.stop();
       useAiInfraStore.getState().clearSilentModelCatalog();
     };
-  }, [ready, userId]);
+  }, [includeCatalog, loggedIn, userId]);
   return null;
 });
 export default SilentModelRefresh;

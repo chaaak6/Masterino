@@ -1386,7 +1386,7 @@ export class NewApiService {
     }));
   }
 
-  async assertCurrentModelAccess(modelId: string, credential?: string) {
+  private async getCurrentModelAccess() {
     const binding = await this.getBindingOrThrow({ autoBind: false });
     if (!binding.managedTokenId)
       throw new TRPCError({ code: 'FORBIDDEN', message: 'No bound Aihub token' });
@@ -1398,13 +1398,22 @@ export class NewApiService {
       user_id: binding.newApiUserId,
       name: getManagedTokenName(),
     });
+    return { binding, bridge, ids, managedTokenId: binding.managedTokenId };
+  }
+
+  async listCurrentAuthorizedModelIds() {
+    return (await this.getCurrentModelAccess()).ids;
+  }
+
+  async assertCurrentModelAccess(modelId: string, credential?: string) {
+    const { binding, bridge, ids, managedTokenId } = await this.getCurrentModelAccess();
     if (!ids.includes(modelId) || getAihubHiddenModelIds().includes(modelId))
       throw new TRPCError({
         code: 'FORBIDDEN',
         message: 'Aihub model is no longer available to this user',
       });
     if (credential) {
-      const token = await bridge.findManagedTokenById(binding.newApiUserId, binding.managedTokenId);
+      const token = await bridge.findManagedTokenById(binding.newApiUserId, managedTokenId);
       const normalize = (key: string) => (key.startsWith('sk-') ? key.slice(3) : key);
       if (!token?.key || normalize(token.key) !== normalize(credential))
         throw new TRPCError({
