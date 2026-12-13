@@ -201,7 +201,13 @@ const ChatInput = memo<ChatInputProps>(
     }>(undefined);
     const editQueuedMessage = useCallback(
       ({ forceRuntime, metadata, parentId }: QueuedMessage) => {
-        queuedDraft.current = { draftKey, routing: { forceRuntime, metadata, parentId } };
+        // Re-read local references from the edited draft, including removals.
+        const routingMetadata = metadata && { ...metadata };
+        if (routingMetadata) delete routingMetadata.localSystemToolSnapshots;
+        queuedDraft.current = {
+          draftKey,
+          routing: { forceRuntime, metadata: routingMetadata, parentId },
+        };
       },
       [draftKey],
     );
@@ -432,8 +438,12 @@ const ChatInput = memo<ChatInputProps>(
             <Flexbox paddingBlock={'0 6px'} paddingInline={12}>
               <Alert
                 closable
-                title={t('input.errorMsg', { errorMsg: sendMessageErrorMsg })}
                 type={'secondary'}
+                title={
+                  /unexpected token.*<|<html|<!doctype/i.test(sendMessageErrorMsg)
+                    ? t('input.invalidResponse')
+                    : t('input.errorMsg', { errorMsg: sendMessageErrorMsg })
+                }
                 onClose={clearSendMessageError}
               />
             </Flexbox>

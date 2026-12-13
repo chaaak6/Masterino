@@ -329,11 +329,13 @@ export default {
   'input.costEstimate.tooltip':
     'Estimated from current context, tools, and model pricing. Actual cost may vary.',
   'input.disclaimer': 'Agents can make mistakes. Use your judgment for critical info.',
+  'input.invalidResponse':
+    'The server returned an unexpected response. Check the conversation before retrying.',
   'input.errorMsg': 'Send failed: {{errorMsg}}. Retry, or send again later.',
   'input.uploadingFiles':
     'Files are still uploading or being analyzed. Send after processing finishes.',
   'input.inputCompletionError.desc':
-    'Input suggestions stopped after an error. Retry, or adjust the suggestion model in Settings.',
+    'Input suggestions are paused. Retry or send your message without suggestions.',
   'input.inputCompletionError.retry': 'Retry',
   'input.inputCompletionError.settings': 'Settings',
   'input.inputCompletionError.title': 'Input suggestions paused',

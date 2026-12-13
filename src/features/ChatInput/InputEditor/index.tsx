@@ -207,9 +207,35 @@ const InputEditor = memo<{
   const inputCompletionConfig = useUserStore(systemAgentSelectors.inputCompletion);
   const isAutoCompleteEnabled = isInputCompletionEnabled && inputCompletionConfig.enabled;
 
+  // Map each in-flight suggestion to its tracing row so the Tab/Esc/typing
+  // callbacks below can report `recordFeedback` against the correct id.
+  // Keyed by editor-provided `suggestionId`; entries are dropped on
+  // accept/reject (the plugin guarantees one of those eventually fires).
+  const tracingIdBySuggestionRef = useRef<Map<string, string | undefined>>(new Map());
+
+  const completionSession = useRef<AbortSignal | null>(null);
   useEffect(() => {
+    const session = new AbortController();
+    completionSession.current = session.signal;
+    const suggestions = tracingIdBySuggestionRef.current;
     storeApi.getState().clearInputCompletionError();
-  }, [inputCompletionConfig.model, inputCompletionConfig.provider, storeApi]);
+    return () => {
+      session.abort();
+      if (isAutoCompleteEnabled && suggestions.size) {
+        suggestions.clear();
+        editor?.dispatchCommand(
+          KEY_ESCAPE_COMMAND,
+          new KeyboardEvent('keydown', { key: 'Escape' }),
+        );
+      }
+    };
+  }, [
+    editor,
+    isAutoCompleteEnabled,
+    inputCompletionConfig.model,
+    inputCompletionConfig.provider,
+    storeApi,
+  ]);
 
   const getMessagesRef = useRef(storeApi.getState().getMessages);
   useEffect(() => {
@@ -217,12 +243,6 @@ const InputEditor = memo<{
       getMessagesRef.current = s.getMessages;
     });
   }, [storeApi]);
-
-  // Map each in-flight suggestion to its tracing row so the Tab/Esc/typing
-  // callbacks below can report `recordFeedback` against the correct id.
-  // Keyed by editor-provided `suggestionId`; entries are dropped on
-  // accept/reject (the plugin guarantees one of those eventually fires).
-  const tracingIdBySuggestionRef = useRef<Map<string, string>>(new Map());
 
   const handleAutoComplete = useCallback(
     async ({
@@ -250,15 +270,25 @@ const InputEditor = memo<{
       if (afterText.trim()) return null;
 
       const config = systemAgentSelectors.inputCompletion(useUserStore.getState());
+      // The editor registers its plugins once, before managed settings may arrive.
+      if (!config.enabled || storeApi.getState().feature?.inputCompletion === false) return null;
+      const session = completionSession.current;
+      if (!session || abortSignal.aborted || session.aborted) return null;
       const context = getMessagesRef.current?.();
       const { messages, schema } = chainInputCompletion(input, afterText, context);
 
       const abortController = new AbortController();
-      abortSignal.addEventListener('abort', () => abortController.abort());
+      const cancel = () => abortController.abort();
+      session.addEventListener('abort', cancel);
+      abortSignal.addEventListener('abort', cancel);
 
       const currentTopicId = useChatStore.getState().activeTopicId;
 
-      let envelope: { data?: { completion?: string } | null; tracingId?: string } | null;
+      let envelope: {
+        data?: { completion?: string } | null;
+        feedbackEnabled?: boolean;
+        tracingId?: string;
+      } | null;
       try {
         envelope = (await aiChatService.generateJSON(
           {
@@ -280,15 +310,22 @@ const InputEditor = memo<{
             },
           },
           abortController,
-        )) as { data?: { completion?: string } | null; tracingId?: string } | null;
+        )) as {
+          data?: { completion?: string } | null;
+          feedbackEnabled?: boolean;
+          tracingId?: string;
+        } | null;
       } catch (error) {
-        if (!isInputCompletionAbortError(error)) {
+        if (!abortController.signal.aborted && !isInputCompletionAbortError(error)) {
           storeApi.getState().pauseInputCompletion(createInputCompletionError(error));
         }
         return null;
+      } finally {
+        session.removeEventListener('abort', cancel);
+        abortSignal.removeEventListener('abort', cancel);
       }
 
-      if (abortSignal.aborted) return null;
+      if (abortController.signal.aborted) return null;
 
       // Another in-flight request may have failed while this one was waiting.
       // Keep the breaker active and drop this stale suggestion in that race.
@@ -297,8 +334,11 @@ const InputEditor = memo<{
       const completion = envelope?.data?.completion?.trimEnd();
       if (!completion) return null;
 
-      if (suggestionId && envelope?.tracingId) {
-        tracingIdBySuggestionRef.current.set(suggestionId, envelope.tracingId);
+      if (suggestionId) {
+        tracingIdBySuggestionRef.current.set(
+          suggestionId,
+          envelope?.feedbackEnabled === false ? undefined : envelope?.tracingId,
+        );
       }
       return completion;
     },
@@ -316,8 +356,8 @@ const InputEditor = memo<{
       visibleMs: number;
     }) => {
       const tracingId = tracingIdBySuggestionRef.current.get(suggestionId);
-      if (!tracingId) return;
       tracingIdBySuggestionRef.current.delete(suggestionId);
+      if (!tracingId) return;
       aiChatService
         .recordTracingFeedback({
           data: { acceptedText, visibleMs },
@@ -343,8 +383,8 @@ const InputEditor = memo<{
       visibleMs: number;
     }) => {
       const tracingId = tracingIdBySuggestionRef.current.get(suggestionId);
-      if (!tracingId) return;
       tracingIdBySuggestionRef.current.delete(suggestionId);
+      if (!tracingId) return;
       // IME composition starts by dispatching KEY_ESCAPE_COMMAND from this
       // component (see onCompositionStart below); that arrives here with
       // reason='esc' but it isn't a real reject — recode as neutral so the
@@ -369,7 +409,7 @@ const InputEditor = memo<{
 
   const autoCompletePlugin = useMemo(
     () =>
-      isAutoCompleteEnabled
+      isInputCompletionEnabled
         ? Editor.withProps(ReactAutoCompletePlugin, {
             delay: 600,
             onAutoComplete: handleAutoComplete,
@@ -377,7 +417,12 @@ const InputEditor = memo<{
             onSuggestionRejected: handleSuggestionRejected,
           })
         : null,
-    [isAutoCompleteEnabled, handleAutoComplete, handleSuggestionAccepted, handleSuggestionRejected],
+    [
+      isInputCompletionEnabled,
+      handleAutoComplete,
+      handleSuggestionAccepted,
+      handleSuggestionRejected,
+    ],
   );
 
   // --- Stable mentionOption & slashOption to prevent infinite re-render on paste ---
