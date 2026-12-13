@@ -1,10 +1,21 @@
 import { DEFAULT_MANAGED_SERVICE_MODELS } from '@lobechat/types';
-import { MotionProvider } from '@lobehub/ui';
-import { motion } from 'motion/react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import ServiceModelsPanel from './ServiceModelsPanel';
+
+vi.mock('@lobehub/ui/base-ui', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@lobehub/ui/base-ui')>();
+  return {
+    ...actual,
+    Button: ({ children, disabled, onClick }: React.ComponentProps<'button'>) => (
+      <button disabled={disabled} onClick={onClick}>
+        {children}
+      </button>
+    ),
+    Switch: () => <input type="checkbox" />,
+  };
+});
 
 const publish = vi.hoisted(() => vi.fn());
 vi.mock('@admin/lib/trpc', () => ({
@@ -35,7 +46,7 @@ afterEach(() => {
 });
 
 it('publishes the six assignments with an audit reason and the loaded revision', () => {
-  render(<MotionProvider motion={motion}><ServiceModelsPanel /></MotionProvider>);
+  render(<ServiceModelsPanel />);
   expect(screen.getByText('会话历史压缩')).toBeTruthy();
   expect(screen.getByText('记忆画像写入')).toBeTruthy();
   expect(screen.getByText('输入建议')).toBeTruthy();
