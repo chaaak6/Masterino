@@ -1,8 +1,9 @@
 import { ActionIcon, Flexbox } from '@lobehub/ui';
 import { createStaticStyles } from 'antd-style';
 import { PanelRightCloseIcon } from 'lucide-react';
-import { lazy, memo } from 'react';
+import { lazy, memo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { SWRConfig } from 'swr';
 
 import { DESKTOP_HEADER_ICON_SMALL_SIZE } from '@/const/layoutTokens';
 import { isDesktop } from '@/const/version';
@@ -17,6 +18,9 @@ import Files from './Files';
 import ProgressSection from './ProgressSection';
 import ResourcesSection from './ResourcesSection';
 import Review from './Review';
+
+// Release the tree and its Git overlay together when leaving a directory.
+const fileCache = { provider: () => new Map() };
 
 const ParamsSection = lazy(() => import('./ParamsSection'));
 
@@ -71,10 +75,37 @@ const styles = createStaticStyles(({ css, cssVar }) => ({
 
 type Tab = 'files' | 'params' | 'review' | 'resources';
 
+// Keep only the current directory's expansion state while the files tab is closed.
+const FilesPane = ({
+  active,
+  deviceId,
+  workingDirectory,
+}: {
+  active: boolean;
+  deviceId?: string;
+  workingDirectory: string;
+}) => {
+  const [expandedIds, setExpandedIds] = useState<string[]>();
+  if (!active) return null;
+  return (
+    <Flexbox className={styles.pane}>
+      <SWRConfig value={fileCache}>
+        <Files
+          deviceId={deviceId}
+          expandedIds={expandedIds}
+          workingDirectory={workingDirectory}
+          onExpandedChange={setExpandedIds}
+        />
+      </SWRConfig>
+    </Flexbox>
+  );
+};
+
 const AgentWorkingSidebar = memo(() => {
   const { t } = useTranslation(['chat', 'setting']);
   const toggleRightPanel = useGlobalStore((s) => s.toggleRightPanel);
   const setWorkingSidebarTab = useGlobalStore((s) => s.setWorkingSidebarTab);
+  const expanded = useGlobalStore((s) => !!s.status.showRightPanel);
   const storedTab = useGlobalStore((s) => s.status.workingSidebarTab);
   const activeAgentId = useAgentStore((s) => s.activeAgentId);
   const isLocalSystemEnabled = useAgentStore((s) =>
@@ -102,7 +133,6 @@ const AgentWorkingSidebar = memo(() => {
     if (storedTab === 'resources') return 'resources';
     if (isHetero) return 'resources';
     if (reviewAvailable) return 'review';
-    if (filesAvailable) return 'files';
     return 'resources';
   };
   const activeTab: Tab = resolveActiveTab();
@@ -172,9 +202,12 @@ const AgentWorkingSidebar = memo(() => {
             </Flexbox>
           )}
           {filesAvailable && (
-            <Flexbox className={activeTab === 'files' ? styles.pane : styles.paneHidden}>
-              <Files deviceId={remoteDeviceId} workingDirectory={workingDirectory} />
-            </Flexbox>
+            <FilesPane
+              active={expanded && activeTab === 'files'}
+              deviceId={remoteDeviceId}
+              key={JSON.stringify([remoteDeviceId, workingDirectory])}
+              workingDirectory={workingDirectory}
+            />
           )}
           <Flexbox
             className={activeTab === 'resources' ? styles.pane : styles.paneHidden}

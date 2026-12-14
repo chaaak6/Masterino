@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { access, readFile, realpath, stat } from 'node:fs/promises';
+import { access, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 
 import {
@@ -38,7 +38,6 @@ import {
   type PickFileResult,
   type PrepareSkillDirectoryParams,
   type PrepareSkillDirectoryResult,
-  type ProjectFileIndexEntry,
   type ProjectFileIndexParams,
   type ProjectFileIndexResult,
   type RenameLocalFileResult,
@@ -64,8 +63,8 @@ import {
   writeLocalFile,
 } from '@lobechat/local-file-shell';
 import { clipboard, dialog, nativeImage, shell } from 'electron';
-import { execa } from 'execa';
 
+import { getDesktopProjectIndex } from '@/modules/projectIndex/client';
 import ContentSearchService from '@/services/contentSearchSrv';
 import FileSearchService from '@/services/fileSearchSrv';
 import GatewayConnectionService from '@/services/gatewayConnectionSrv';
@@ -77,7 +76,6 @@ import { ControllerModule, IpcMethod } from './index';
 // Create logger
 const logger = createLogger('controllers:LocalFileCtr');
 
-const PROJECT_STAT_BATCH_SIZE = 32;
 const SAFE_PATH_PREFIXES = ['/tmp', '/var/tmp'] as const;
 
 const TEXT_PREVIEW_MIME_TYPES = new Set([
@@ -116,8 +114,6 @@ const resolveNearestExistingRealPath = async (targetPath: string): Promise<strin
     }
   }
 };
-
-const toPosixRelativePath = (filePath: string) => filePath.split(path.sep).join('/');
 
 const normalizeContentType = (contentType: string): string =>
   contentType.split(';')[0].trim().toLowerCase();
@@ -163,48 +159,6 @@ const serializePreviewFile = ({
   }
 
   return { contentType: normalizedContentType, type: 'binary' };
-};
-
-const createProjectFileEntry = (
-  root: string,
-  absolutePath: string,
-  isDirectory: boolean,
-): ProjectFileIndexEntry => {
-  const relativePath = toPosixRelativePath(path.relative(root, absolutePath));
-
-  return {
-    isDirectory,
-    name: path.basename(absolutePath),
-    path: absolutePath,
-    relativePath: isDirectory ? `${relativePath}/` : relativePath,
-  };
-};
-
-const collectProjectDirectories = (files: string[], root: string): ProjectFileIndexEntry[] => {
-  const directories = new Set<string>();
-
-  for (const filePath of files) {
-    let current = path.dirname(filePath);
-    while (current && current !== root && current.startsWith(`${root}${path.sep}`)) {
-      if (directories.has(current)) break;
-      directories.add(current);
-      current = path.dirname(current);
-    }
-  }
-
-  return [...directories].map((directory) => createProjectFileEntry(root, directory, true));
-};
-
-const createDetectedProjectFileEntry = async (
-  root: string,
-  absolutePath: string,
-): Promise<ProjectFileIndexEntry> => {
-  try {
-    const stats = await stat(absolutePath);
-    return createProjectFileEntry(root, absolutePath, stats.isDirectory());
-  } catch {
-    return createProjectFileEntry(root, absolutePath, false);
-  }
 };
 
 const resolveSafePathRealPrefixes = async (): Promise<string[]> => {
@@ -768,117 +722,9 @@ export default class LocalFileCtr extends ControllerModule {
 
   @IpcMethod()
   async getProjectFileIndex(params: ProjectFileIndexParams = {}): Promise<ProjectFileIndexResult> {
-    const requestedScope = params.scope || process.cwd();
-    const startedAt = Date.now();
-
-    try {
-      const rootResult = await execa(
-        'git',
-        ['-C', requestedScope, 'rev-parse', '--show-toplevel'],
-        {
-          reject: false,
-          timeout: 5000,
-        },
-      );
-      const root = rootResult.exitCode === 0 ? rootResult.stdout.trim() : requestedScope;
-
-      if (rootResult.exitCode === 0) {
-        const [trackedResult, untrackedResult] = await Promise.all([
-          execa(
-            'git',
-            ['-C', root, '-c', 'core.quotepath=false', 'ls-files', '--recurse-submodules'],
-            {
-              reject: false,
-              timeout: 10_000,
-            },
-          ),
-          execa(
-            'git',
-            [
-              '-C',
-              root,
-              '-c',
-              'core.quotepath=false',
-              'ls-files',
-              '--others',
-              '--exclude-standard',
-            ],
-            { reject: false, timeout: 10_000 },
-          ),
-        ]);
-
-        if (trackedResult.exitCode !== 0) {
-          throw new Error(trackedResult.stderr || 'git ls-files failed');
-        }
-
-        const files = [
-          ...trackedResult.stdout.split('\n'),
-          ...(untrackedResult.exitCode === 0 ? untrackedResult.stdout.split('\n') : []),
-        ]
-          .map((item) => item.trim())
-          .filter(Boolean)
-          .map((relativePath) => path.resolve(root, relativePath));
-
-        const seen = new Set<string>();
-        const fileEntries = files
-          .filter((filePath) => {
-            if (seen.has(filePath)) return false;
-            seen.add(filePath);
-            return true;
-          })
-          .map((filePath) => createProjectFileEntry(root, filePath, false));
-
-        const entries = [...collectProjectDirectories(files, root), ...fileEntries];
-        logger.debug('Project file index built from git', {
-          duration: Date.now() - startedAt,
-          entries: entries.length,
-          files: fileEntries.length,
-          requestedScope,
-          root,
-        });
-        await this.approveProjectRootForPreview(root);
-
-        return {
-          entries,
-          indexedAt: new Date().toISOString(),
-          root,
-          source: 'git',
-          totalCount: entries.length,
-        };
-      }
-    } catch (error) {
-      logger.debug('Git project file index failed, falling back to glob', {
-        error,
-        requestedScope,
-      });
-    }
-
-    const fallback = await this.searchService.glob({ pattern: '**/*', scope: requestedScope });
-    // Keep pending filesystem requests bounded even for a large non-Git directory.
-    const entries: ProjectFileIndexEntry[] = [];
-    for (let i = 0; i < fallback.files.length; i += PROJECT_STAT_BATCH_SIZE) {
-      const batch = fallback.files.slice(i, i + PROJECT_STAT_BATCH_SIZE);
-      const detected = await Promise.all(
-        batch.map((file) => createDetectedProjectFileEntry(requestedScope, path.resolve(file))),
-      );
-      entries.push(...detected);
-    }
-
-    logger.debug('Project file index built from glob', {
-      duration: Date.now() - startedAt,
-      entries: entries.length,
-      engine: fallback.engine,
-      requestedScope,
-    });
-    await this.approveProjectRootForPreview(requestedScope);
-
-    return {
-      entries,
-      indexedAt: new Date().toISOString(),
-      root: requestedScope,
-      source: 'glob',
-      totalCount: entries.length,
-    };
+    const result = await getDesktopProjectIndex(params.scope || process.cwd(), params.query);
+    await this.approveProjectRootForPreview(result.root);
+    return result;
   }
 
   /**

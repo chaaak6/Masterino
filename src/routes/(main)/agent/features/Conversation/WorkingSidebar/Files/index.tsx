@@ -6,7 +6,7 @@ import type { MenuProps } from 'antd';
 import { message } from 'antd';
 import { createStaticStyles } from 'antd-style';
 import { FileIcon, RefreshCwIcon } from 'lucide-react';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import NeuralNetworkLoading from '@/components/NeuralNetworkLoading';
@@ -33,6 +33,8 @@ interface FilesProps {
    * hidden for remote — there's no local filesystem to act on.
    */
   deviceId?: string;
+  expandedIds?: string[];
+  onExpandedChange?: (ids: string[]) => void;
   workingDirectory: string;
 }
 
@@ -111,10 +113,13 @@ const getAncestorIds = (filePath: string): string[] => {
   return ancestors;
 };
 
-const Files = memo<FilesProps>(({ deviceId, workingDirectory }) => {
+const Files = memo<FilesProps>(({ deviceId, expandedIds, onExpandedChange, workingDirectory }) => {
   const { t } = useTranslation('chat');
   const isRemote = !!deviceId;
-  const { data, isLoading, isValidating, mutate } = useProjectFiles(deviceId, workingDirectory);
+  const { data, error, isLoading, isValidating, mutate } = useProjectFiles(
+    deviceId,
+    workingDirectory,
+  );
   const { data: gitFiles } = useGitWorkingTreeFiles(
     deviceId,
     workingDirectory,
@@ -137,18 +142,6 @@ const Files = memo<FilesProps>(({ deviceId, workingDirectory }) => {
     [nodes],
   );
 
-  const [expandedIds, setExpandedIds] = useState<string[]>([]);
-
-  // Skip resyncs when defaultExpandedIds is structurally unchanged so the user's expansions survive re-renders.
-  const prevDefaultRef = useRef<string[]>([]);
-  useEffect(() => {
-    const next = defaultExpandedIds.join('\0');
-    const prev = prevDefaultRef.current.join('\0');
-    if (next === prev) return;
-    prevDefaultRef.current = defaultExpandedIds;
-    setExpandedIds(defaultExpandedIds);
-  }, [defaultExpandedIds]);
-
   const treeRef = useRef<ExplorerTreeHandle>(null);
 
   const revealRequest = useGlobalStore((s) => s.status.workingSidebarRevealRequest);
@@ -162,7 +155,9 @@ const Files = memo<FilesProps>(({ deviceId, workingDirectory }) => {
     if (!nodeIds.has(path)) return;
 
     const ancestors = getAncestorIds(path);
-    const nextExpanded = Array.from(new Set([...expandedIds, ...ancestors]));
+    const nextExpanded = Array.from(
+      new Set([...(expandedIds ?? defaultExpandedIds), ...ancestors]),
+    );
     treeRef.current?.setExpanded(nextExpanded);
     treeRef.current?.select(path);
     treeRef.current?.focus(path);
@@ -255,7 +250,7 @@ const Files = memo<FilesProps>(({ deviceId, workingDirectory }) => {
     [dirtyFilePaths, isRemote, openNode, setWorkingSidebarTab, t],
   );
 
-  const fileCount = data?.totalCount ?? entries.filter((e) => !e.isDirectory).length;
+  const fileCount = useMemo(() => entries.filter((e) => !e.isDirectory).length, [entries]);
   const isEmpty = nodes.length === 0;
 
   if (!data && isLoading) {
@@ -278,15 +273,23 @@ const Files = memo<FilesProps>(({ deviceId, workingDirectory }) => {
           onClick={() => void mutate()}
         />
       </div>
+      {data?.truncated && (
+        <div role="status" style={{ padding: '4px 14px' }}>
+          {t('workingPanel.files.partial')}
+        </div>
+      )}
       {isEmpty ? (
         <Center flex={1} gap={8} paddingBlock={24}>
-          <Empty description={t('workingPanel.files.empty')} icon={FileIcon} />
+          <Empty
+            description={error ? t('workingPanel.files.failed') : t('workingPanel.files.empty')}
+            icon={FileIcon}
+          />
         </Center>
       ) : (
         <div className={styles.tree} style={treeStyleVars}>
           <ExplorerTree<ProjectFileIndexEntry>
             iconsColored
-            defaultExpandedIds={defaultExpandedIds}
+            defaultExpandedIds={expandedIds ?? defaultExpandedIds}
             getContextMenuItems={getContextMenuItems}
             gitStatus={gitStatus}
             iconSet="complete"
@@ -294,7 +297,7 @@ const Files = memo<FilesProps>(({ deviceId, workingDirectory }) => {
             ref={treeRef}
             style={{ height: '100%' }}
             unsafeCSS={FILE_TREE_UNSAFE_CSS}
-            onExpandedChange={setExpandedIds}
+            onExpandedChange={onExpandedChange}
             onNodeClick={handleNodeClick}
           />
         </div>

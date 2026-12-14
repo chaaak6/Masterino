@@ -19,8 +19,7 @@ export const useProjectFiles = (deviceId: string | undefined, dirPath: string | 
     key,
     () => projectFileService.getProjectFileIndex({ deviceId, scope: dirPath! }),
     {
-      focusThrottleInterval: 30 * 1000,
-      revalidateOnFocus: true,
+      revalidateOnFocus: false,
       shouldRetryOnError: false,
     },
   );

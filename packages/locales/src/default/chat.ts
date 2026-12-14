@@ -1307,6 +1307,8 @@ export default {
   'workingPanel.files.copyAbsolutePath': 'Copy Path',
   'workingPanel.files.copyRelativePath': 'Copy Relative Path',
   'workingPanel.files.empty': 'No files in this workspace',
+  'workingPanel.files.failed': 'Could not load files. Refresh to retry.',
+  'workingPanel.files.partial': 'Some files could not be indexed and are missing from this list.',
   'workingPanel.files.open': 'Open File',
   'workingPanel.files.refresh': 'Refresh',
   'workingPanel.files.showInReview': 'Show in Review',

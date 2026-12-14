@@ -9,7 +9,12 @@ const workspace = vi.hoisted(() => ({
   target: 'none',
   targetDeviceId: undefined as string | undefined,
 }));
-const runtime = vi.hoisted(() => ({ agentDevice: undefined as string | undefined, local: false }));
+const runtime = vi.hoisted(() => ({
+  agentDevice: undefined as string | undefined,
+  local: false,
+  open: true,
+  tab: 'files',
+}));
 
 vi.mock('@/hooks/useEffectiveWorkspace', () => ({
   useEffectiveWorkspace: () => workspace,
@@ -37,7 +42,10 @@ vi.mock('@/store/electron', () => ({
 }));
 vi.mock('@/store/global', () => ({
   useGlobalStore: (select: (state: unknown) => unknown) =>
-    select({ setWorkingSidebarTab: vi.fn(), status: { workingSidebarTab: 'files' } }),
+    select({
+      setWorkingSidebarTab: vi.fn(),
+      status: { showRightPanel: runtime.open, workingSidebarTab: runtime.tab },
+    }),
 }));
 vi.mock('@/features/ChatInput/ControlBar/useRepoType', () => ({
   useRepoType: (_cwd: string, deviceId?: string) => (deviceId === 'device-b' ? 'git' : undefined),
@@ -70,7 +78,28 @@ describe('Agent workspace file panel', () => {
   beforeEach(() => {
     Object.assign(workspace, { cwd: undefined, target: 'none', targetDeviceId: undefined });
     runtime.local = false;
+    runtime.open = true;
+    runtime.tab = 'files';
     runtime.agentDevice = undefined;
+  });
+
+  it('does not start the file tree when collapsed or on another tab', () => {
+    runtime.local = true;
+    runtime.open = false;
+    Object.assign(workspace, { cwd: '/project', target: 'local' });
+    const { unmount } = render(<WorkingSidebar />);
+    expect(screen.queryByRole('status', { hidden: true })).toBeNull();
+    runtime.open = true;
+    runtime.tab = 'resources';
+    workspace.cwd = '/next';
+    unmount();
+    const next = render(<WorkingSidebar />);
+    expect(screen.queryByRole('status', { hidden: true })).toBeNull();
+    runtime.tab = 'files';
+    workspace.cwd = '/visible';
+    next.unmount();
+    render(<WorkingSidebar />);
+    expect(screen.getByRole('status')).toHaveTextContent('local: /visible');
   });
 
   it('opens files on the device associated with the active topic instead of the agent default', () => {

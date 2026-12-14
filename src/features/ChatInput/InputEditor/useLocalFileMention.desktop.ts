@@ -1,22 +1,20 @@
 import type { ISlashMenuOption } from '@lobehub/editor';
-import debug from 'debug';
-import { createElement, useCallback } from 'react';
+import { createElement, useCallback, useLayoutEffect, useRef } from 'react';
 
 import { useEffectiveWorkspace } from '@/hooks/useEffectiveWorkspace';
+import { localFileService } from '@/services/electron/localFileService';
 import { useAgentStore } from '@/store/agent';
 import { agentByIdSelectors, chatConfigByIdSelectors } from '@/store/agent/selectors';
 import { useElectronStore } from '@/store/electron';
 
 import { useAgentId } from '../hooks/useAgentId';
-import { searchProjectFileMentionIndex } from './localFileMentionIndex';
 import LocalFileIcon from './MentionMenu/LocalFileIcon';
-
-const MAX_LOCAL_FILE_MENTION_ITEMS = 20;
-const log = debug('chat-input:local-file-mention');
 
 export interface UseLocalFileMentionResult {
   enableLocalFileMention: boolean;
-  searchLocalFiles: (matchingString: string) => Promise<ISlashMenuOption[]>;
+  searchLocalFiles: (
+    matchingString: string,
+  ) => Promise<{ items: ISlashMenuOption[]; truncated?: boolean }>;
 }
 
 export const useLocalFileMention = (): UseLocalFileMentionResult => {
@@ -39,43 +37,26 @@ export const useLocalFileMention = (): UseLocalFileMentionResult => {
   const enableLocalFileMention =
     !!workingDirectory && (!!heterogeneousType || isLocalSystemEnabled);
 
-  // Build the index only when the user actually searches for a file.
+  const request = useRef(0);
+  useLayoutEffect(
+    () => () => {
+      request.current++;
+    },
+    [enableLocalFileMention, workingDirectory],
+  );
+
   const searchLocalFiles = useCallback(
-    async (matchingString: string): Promise<ISlashMenuOption[]> => {
-      const keywords = matchingString.trim();
-      if (!enableLocalFileMention || !keywords) {
-        log('Skip search', {
-          enableLocalFileMention,
-          hasKeywords: !!keywords,
-          matchingString,
-          workingDirectory,
-        });
-        return [];
-      }
-
+    async (matchingString: string) => {
+      const id = ++request.current;
+      const query = matchingString.trim();
+      if (!enableLocalFileMention || !workingDirectory || !query) return { items: [] };
       try {
-        log('Search indexed local files', {
-          keywords,
-          limit: MAX_LOCAL_FILE_MENTION_ITEMS,
-          workingDirectory,
+        const { entries, truncated } = await localFileService.getProjectFileIndex({
+          query,
+          scope: workingDirectory,
         });
-        const files = await searchProjectFileMentionIndex(
-          workingDirectory,
-          keywords,
-          MAX_LOCAL_FILE_MENTION_ITEMS,
-        );
-
-        log('Search indexed local files completed', {
-          count: files.length,
-          results: files.slice(0, 5).map((file) => ({
-            isDirectory: file.isDirectory,
-            name: file.name,
-            path: file.path,
-          })),
-          workingDirectory,
-        });
-
-        return files.map((file) => ({
+        if (id !== request.current) return { items: [] };
+        const items = entries.map((file) => ({
           icon: createElement(LocalFileIcon, {
             isDirectory: file.isDirectory,
             name: file.name,
@@ -91,9 +72,10 @@ export const useLocalFileMention = (): UseLocalFileMentionResult => {
             type: 'localFile' as const,
           },
         }));
+        return { items, truncated };
       } catch (error) {
         console.error('[useLocalFileMention] Failed to search local files:', error);
-        return [];
+        return { items: [] };
       }
     },
     [enableLocalFileMention, workingDirectory],
