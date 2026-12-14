@@ -806,6 +806,14 @@ describe('LocalFileCtr', () => {
     });
   });
 
+  it('never falls back to the process directory or a tree listing for a mention', async () => {
+    await expect(localFileCtr.getProjectFileIndex({ query: 'file' })).rejects.toThrow('workspace');
+    await expect(
+      localFileCtr.getProjectFileIndex({ query: ' ', scope: '/project' }),
+    ).rejects.toThrow('query');
+    expect(indexMock).not.toHaveBeenCalled();
+  });
+
   it('uses the worker result root for preview and forwards the file mention query', async () => {
     const result = { entries: [], root: '/project', source: 'git', totalCount: 0 };
     indexMock.mockResolvedValueOnce(result);

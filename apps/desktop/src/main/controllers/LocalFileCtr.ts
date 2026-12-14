@@ -722,6 +722,9 @@ export default class LocalFileCtr extends ControllerModule {
 
   @IpcMethod()
   async getProjectFileIndex(params: ProjectFileIndexParams = {}): Promise<ProjectFileIndexResult> {
+    if (params.query !== undefined && (!params.scope?.trim() || !params.query.trim())) {
+      throw new Error('File mention search requires an explicit workspace and a non-empty query');
+    }
     const result = await getDesktopProjectIndex(params.scope || process.cwd(), params.query);
     await this.approveProjectRootForPreview(result.root);
     return result;

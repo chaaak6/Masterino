@@ -121,7 +121,14 @@ export async function scanProject(scope: string, limit = MAX_ENTRIES) {
     }).trimEnd();
     const list = new Listing(root, limit);
     await readGitFiles(list, ['--recurse-submodules']);
-    if (!list.truncated) await readGitFiles(list, ['--others', '--exclude-standard']);
+    if (!list.truncated) {
+      try {
+        await readGitFiles(list, ['--others', '--exclude-standard']);
+      } catch {
+        // Keep tracked results and Git's ignore rules if untracked enumeration times out.
+        list.truncated = true;
+      }
+    }
     return list.result('git');
   } catch {
     const list = new Listing(requested, limit);
