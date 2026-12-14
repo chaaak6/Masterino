@@ -1,5 +1,5 @@
 import type { ISlashMenuOption } from '@lobehub/editor';
-import { createElement, useCallback, useLayoutEffect, useRef } from 'react';
+import { createElement, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 
 import { useEffectiveWorkspace } from '@/hooks/useEffectiveWorkspace';
 import { localFileService } from '@/services/electron/localFileService';
@@ -26,7 +26,7 @@ export const useLocalFileMention = (): UseLocalFileMentionResult => {
     chatConfigByIdSelectors.isLocalSystemEnabledById(agentId),
   );
   const currentDeviceId = useElectronStore((s) => s.gatewayDeviceInfo?.deviceId);
-  const { cwd, target, targetDeviceId } = useEffectiveWorkspace(agentId);
+  const { cwd, state, target, targetDeviceId } = useEffectiveWorkspace(agentId);
   // The mention index uses local Electron IPC. Only use the accepted workspace
   // (including a draft selection), never a suggested directory or a remote path.
   const isLocal =
@@ -36,6 +36,17 @@ export const useLocalFileMention = (): UseLocalFileMentionResult => {
 
   const enableLocalFileMention =
     !!workingDirectory && (!!heterogeneousType || isLocalSystemEnabled);
+
+  // Scratch directories remain searchable on demand. Only warm a project
+  // explicitly bound to this device, never an inferred directory.
+  useEffect(() => {
+    if (!enableLocalFileMention || state !== 'bound' || !workingDirectory) return;
+    void localFileService
+      .getProjectFileIndex({ mode: 'prewarm', scope: workingDirectory })
+      .catch((error) => {
+        console.warn('[useLocalFileMention] Project prewarm failed:', error);
+      });
+  }, [enableLocalFileMention, state, workingDirectory]);
 
   const request = useRef(0);
   useLayoutEffect(

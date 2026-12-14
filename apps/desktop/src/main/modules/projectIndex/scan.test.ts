@@ -59,3 +59,64 @@ it('keeps the most recent two indexes and returns only the top 20 matches', asyn
   await index.read('b', 'a');
   expect(scan.mock.calls.map(([scope]) => scope)).toEqual(['a', 'b', 'c', 'b']);
 });
+
+it('ranks exact names before prefixes and typos and matches pasted project paths', async () => {
+  for (const file of ['note.ts', 'note.ts.bak', 'my-note.ts', 'nate.ts']) {
+    writeFileSync(path.join(root, 'src', file), '');
+  }
+  const index = new ProjectIndex();
+  const results = await index.read(root, 'note.ts');
+  expect(results.entries.map((e) => e.name)).toEqual([
+    'note.ts',
+    'note.ts.bak',
+    'my-note.ts',
+    'nate.ts',
+  ]);
+  const file = path.join(root, 'src', 'note.ts');
+  expect((await index.read(root, file)).entries[0].path).toBe(file);
+  expect((await index.read(root, path.join(root, '..', 'note.ts'))).entries).toEqual([]);
+});
+
+it('shares a compact prewarm with the tree and mentions, then replaces it on explicit refresh', async () => {
+  const scan = vi.fn((scope: string) => scanProject(scope));
+  const index = new ProjectIndex(scan);
+  expect((await index.read(root, undefined, 'prewarm')).entries).toEqual([]);
+  const tree = await index.read(root);
+  expect(tree.entries.some((e) => e.path === path.join(root, 'src', '测试 name.ts'))).toBe(true);
+  expect((await index.read(root, 'src/测试 name.ts')).entries[0].name).toBe('测试 name.ts');
+  expect(scan).toHaveBeenCalledTimes(1);
+  writeFileSync(path.join(root, 'new-file.txt'), '');
+  await index.read(root, undefined, 'refresh');
+  expect((await index.read(root, 'new-file.txt')).entries[0].name).toBe('new-file.txt');
+  expect(scan).toHaveBeenCalledTimes(2);
+});
+
+it('serves stale search results while one background refresh is running', async () => {
+  const initial = await scanProject(root);
+  writeFileSync(path.join(root, 'new-file.txt'), '');
+  const updated = await scanProject(root);
+  let finish!: () => void;
+  const scan = vi
+    .fn()
+    .mockResolvedValueOnce(initial)
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve(updated);
+        }),
+    );
+  const index = new ProjectIndex(scan);
+  await index.read(root);
+  const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31000);
+  try {
+    expect((await index.read(root, 'new-file.txt')).entries).toEqual([]);
+    await index.read(root, '测试');
+    expect(scan).toHaveBeenCalledTimes(2);
+    finish();
+    await vi.waitFor(async () =>
+      expect((await index.read(root, 'new-file.txt')).entries[0]?.name).toBe('new-file.txt'),
+    );
+  } finally {
+    now.mockRestore();
+  }
+});

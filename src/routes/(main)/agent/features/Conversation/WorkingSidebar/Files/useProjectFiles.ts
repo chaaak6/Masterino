@@ -1,5 +1,6 @@
 import { isDesktop } from '@lobechat/const';
 import type { ProjectFileIndexResult } from '@lobechat/electron-client-ipc';
+import { useRef } from 'react';
 
 import { useClientDataSWR } from '@/libs/swr';
 import { localFileKeys } from '@/libs/swr/keys';
@@ -15,12 +16,29 @@ export const useProjectFiles = (deviceId: string | undefined, dirPath: string | 
   const enabled = Boolean(dirPath) && (!!deviceId || isDesktop);
   const key = enabled ? localFileKeys.projectIndex(deviceId, dirPath!) : null;
 
-  return useClientDataSWR<ProjectFileIndexResult | undefined>(
+  const refreshing = useRef(false);
+  const result = useClientDataSWR<ProjectFileIndexResult | undefined>(
     key,
-    () => projectFileService.getProjectFileIndex({ deviceId, scope: dirPath! }),
+    () =>
+      projectFileService.getProjectFileIndex({
+        deviceId,
+        scope: dirPath!,
+        refresh: refreshing.current,
+      }),
     {
       revalidateOnFocus: false,
       shouldRetryOnError: false,
     },
   );
+  return {
+    ...result,
+    mutate: async () => {
+      refreshing.current = true;
+      try {
+        await result.mutate();
+      } finally {
+        refreshing.current = false;
+      }
+    },
+  };
 };

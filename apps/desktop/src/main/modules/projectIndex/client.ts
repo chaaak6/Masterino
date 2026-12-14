@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 
-import type { ProjectFileIndexResult } from '@lobechat/electron-client-ipc';
+import type { ProjectFileIndexParams, ProjectFileIndexResult } from '@lobechat/electron-client-ipc';
 
 let worker: Worker | undefined;
 let idle: ReturnType<typeof setTimeout> | undefined;
@@ -27,7 +27,7 @@ function createWorker() {
   return current;
 }
 
-async function request(scope: string, query?: string) {
+async function request(scope: string, query?: string, mode?: ProjectFileIndexParams['mode']) {
   clearTimeout(idle);
   let cleanup: (() => void) | undefined;
   const current = (worker ??= createWorker());
@@ -47,7 +47,7 @@ async function request(scope: string, query?: string) {
         current.off('exit', onExit);
         current.off('message', onMessage);
       };
-      current.postMessage({ query, scope });
+      current.postMessage({ query, scope, mode });
     });
   } catch (error) {
     stop(current);
@@ -59,11 +59,15 @@ async function request(scope: string, query?: string) {
 }
 
 // One worker per desktop process, even if several editors and windows open at once.
-export function getDesktopProjectIndex(scope: string, query?: string) {
-  const key = JSON.stringify([scope, query]);
+export function getDesktopProjectIndex(
+  scope: string,
+  query?: string,
+  mode?: ProjectFileIndexParams['mode'],
+) {
+  const key = JSON.stringify([scope, query, mode]);
   const existing = pending.get(key);
   if (existing) return existing;
-  const job = tail.then(() => request(scope, query)).finally(() => pending.delete(key));
+  const job = tail.then(() => request(scope, query, mode)).finally(() => pending.delete(key));
   pending.set(key, job);
   tail = job.then(
     () => {},

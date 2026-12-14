@@ -725,8 +725,13 @@ export default class LocalFileCtr extends ControllerModule {
     if (params.query !== undefined && (!params.scope?.trim() || !params.query.trim())) {
       throw new Error('File mention search requires an explicit workspace and a non-empty query');
     }
-    const result = await getDesktopProjectIndex(params.scope || process.cwd(), params.query);
-    await this.approveProjectRootForPreview(result.root);
+    if (params.mode && !params.scope?.trim()) throw new Error('Expected a project directory');
+    const result = await getDesktopProjectIndex(
+      params.scope || process.cwd(),
+      params.query,
+      params.mode,
+    );
+    if (params.mode !== 'prewarm') await this.approveProjectRootForPreview(result.root);
     return result;
   }
 

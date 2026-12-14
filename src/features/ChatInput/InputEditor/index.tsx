@@ -136,14 +136,19 @@ const InputEditor = memo<{
       search: { leadOffset: number; matchingString: string; replaceableString: string } | null,
     ) => {
       if (search?.matchingString) {
-        const state: MentionMenuState = { isSearch: true, matchingString: search.matchingString };
+        const state: MentionMenuState = {
+          isSearch: true,
+          matchingString: search.matchingString,
+          partialFiles: stateRef.current.partialFiles,
+        };
         stateRef.current = state;
         const [localFiles, mentionItems] = await Promise.all([
           searchLocalFiles(search.matchingString),
           Promise.resolve(fuse.search(search.matchingString).map((r) => r.item)),
         ]);
 
-        state.partialFiles = localFiles.truncated;
+        if (stateRef.current !== state) return [];
+        stateRef.current = { ...state, partialFiles: localFiles.truncated };
         return [...localFiles.items, ...mentionItems];
       }
       stateRef.current = { isSearch: false, matchingString: '' };

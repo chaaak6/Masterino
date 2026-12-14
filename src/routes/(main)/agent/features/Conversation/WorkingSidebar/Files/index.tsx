@@ -273,6 +273,11 @@ const Files = memo<FilesProps>(({ deviceId, expandedIds, onExpandedChange, worki
           onClick={() => void mutate()}
         />
       </div>
+      {error && !isEmpty && (
+        <div role="alert" style={{ padding: '4px 14px' }}>
+          {t('workingPanel.files.failed')}
+        </div>
+      )}
       {data?.truncated && (
         <div role="status" style={{ padding: '4px 14px' }}>
           {t('workingPanel.files.partial')}

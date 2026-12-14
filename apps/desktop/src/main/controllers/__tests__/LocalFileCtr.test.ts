@@ -820,7 +820,7 @@ describe('LocalFileCtr', () => {
     expect(await localFileCtr.getProjectFileIndex({ scope: '/project/src', query: 'file' })).toBe(
       result,
     );
-    expect(indexMock).toHaveBeenCalledWith('/project/src', 'file');
+    expect(indexMock).toHaveBeenCalledWith('/project/src', 'file', undefined);
     expect(mockLocalFileProtocolManager.approveIndexedProjectRoot).toHaveBeenCalledWith('/project');
   });
 

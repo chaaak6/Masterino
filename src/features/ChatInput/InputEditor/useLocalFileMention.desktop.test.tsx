@@ -3,7 +3,11 @@ import { expect, it, vi } from 'vitest';
 
 import { useLocalFileMention } from './useLocalFileMention.desktop';
 
-const workspace = vi.hoisted(() => ({ cwd: undefined as string | undefined, target: 'local' }));
+const workspace = vi.hoisted(() => ({
+  cwd: undefined as string | undefined,
+  state: 'unbound',
+  target: 'local',
+}));
 const index = vi.hoisted(() => vi.fn());
 vi.mock('@/services/electron/localFileService', () => ({
   localFileService: { getProjectFileIndex: index },
@@ -23,10 +27,17 @@ vi.mock('./MentionMenu/LocalFileIcon', () => ({ default: () => null }));
 it('never searches an implicit root and uses only the current draft selection, including after a slow reply', async () => {
   const { result, rerender } = renderHook(() => useLocalFileMention());
   await result.current.searchLocalFiles('a');
+  workspace.cwd = '/scratch';
+  workspace.state = 'scratch';
+  rerender();
+  expect(index).not.toHaveBeenCalled();
+  workspace.state = 'bound';
   workspace.cwd = '/project-a';
+  index.mockResolvedValue({ entries: [] });
   rerender();
   await result.current.searchLocalFiles('  ');
-  expect(index).not.toHaveBeenCalled();
+  expect(index).toHaveBeenCalledTimes(1);
+  expect(index).toHaveBeenCalledWith({ scope: '/project-a', mode: 'prewarm' });
 
   const entry = { name: 'sample.ts', relativePath: 'sample.ts', isDirectory: false };
   let finish!: () => void;
