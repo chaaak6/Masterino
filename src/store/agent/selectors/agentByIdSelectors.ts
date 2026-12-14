@@ -124,7 +124,7 @@ const getAgentRuntimeEnvConfigById =
  *
  *   agent's per-device choice (`agencyConfig.workingDirByDevice[targetDeviceId]`)
  *     > legacy per-agent localStorage value (pre-migration fallback)
- *     > desktop path > home path
+ *     > desktop path > home path (unless allowSystemFallback is false)
  *
  * `currentDeviceId` is passed in (not read cross-store) so hook callers stay
  * reactive to device changes. The target device is resolved from it via
@@ -132,20 +132,21 @@ const getAgentRuntimeEnvConfigById =
  * choice rather than the local machine's.
  */
 const getAgentWorkingDirectoryById =
-  (agentId: string, currentDeviceId?: string) =>
+  (agentId: string, currentDeviceId?: string, options?: { allowSystemFallback?: boolean }) =>
   (s: AgentStoreState): string | undefined => {
     if (!isDesktop) return;
 
-    const ctx = globalAgentContextManager.getContext();
     const agencyConfig = agentSelectors.getAgentConfigById(agentId)(s)?.agencyConfig;
     const targetDeviceId = resolveTargetDeviceId(agencyConfig, currentDeviceId);
     const agentChoice = targetDeviceId
       ? agencyConfig?.workingDirByDevice?.[targetDeviceId]
       : undefined;
 
-    return (
-      agentChoice ?? s.localAgentWorkingDirectoryMap[agentId] ?? ctx.desktopPath ?? ctx.homePath
-    );
+    const configured = agentChoice ?? s.localAgentWorkingDirectoryMap[agentId];
+    if (configured != null || options?.allowSystemFallback === false) return configured;
+
+    const ctx = globalAgentContextManager.getContext();
+    return ctx.desktopPath ?? ctx.homePath;
   };
 
 /**

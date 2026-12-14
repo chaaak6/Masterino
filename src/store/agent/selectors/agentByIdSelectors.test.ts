@@ -162,6 +162,22 @@ describe('agentByIdSelectors', () => {
       );
     });
 
+    it('allows file mentions to skip implicit roots while retaining configured directories', () => {
+      vi.spyOn(globalAgentContextManager, 'getContext').mockReturnValue({
+        desktopPath: '/home/me/Desktop',
+        homePath: '/home/me',
+      });
+      const configured = agentByIdSelectors.getAgentWorkingDirectoryById('agent-1', 'device-A', {
+        allowSystemFallback: false,
+      });
+
+      expect(configured(stateWith({}))).toBeUndefined();
+      expect(configured(stateWith({}, { 'agent-1': '/repos/legacy' }))).toBe('/repos/legacy');
+      expect(
+        configured(stateWith({ agencyConfig: { workingDirByDevice: { 'device-A': '/repo' } } })),
+      ).toBe('/repo');
+    });
+
     it('falls back to desktop/home path when nothing is set', () => {
       vi.spyOn(globalAgentContextManager, 'getContext').mockReturnValue({
         desktopPath: '/home/me/Desktop',

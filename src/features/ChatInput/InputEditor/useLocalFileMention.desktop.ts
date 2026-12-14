@@ -29,15 +29,19 @@ export const useLocalFileMention = (): UseLocalFileMentionResult => {
     chatConfigByIdSelectors.isLocalSystemEnabledById(agentId),
   );
   const currentDeviceId = useElectronStore((s) => s.gatewayDeviceInfo?.deviceId);
-  const agentWorkingDirectory = useAgentStore((s) =>
-    agentByIdSelectors.getAgentWorkingDirectoryById(agentId, currentDeviceId)(s),
+  // A topic can still be loading when the first @ query arrives. Never recursively
+  // index the implicit Desktop or home directory in place of a project.
+  const agentWorkingDirectory = useAgentStore(
+    agentByIdSelectors.getAgentWorkingDirectoryById(agentId, currentDeviceId, {
+      allowSystemFallback: false,
+    }),
   );
   const topicWorkingDirectory = useChatStore(topicSelectors.currentTopicWorkingDirectory);
   const workingDirectory = topicWorkingDirectory || agentWorkingDirectory;
 
-  const enableLocalFileMention = !!heterogeneousType || isLocalSystemEnabled;
+  const enableLocalFileMention =
+    !!workingDirectory && (!!heterogeneousType || isLocalSystemEnabled);
 
-  // Before the topic loads, the scope can be the entire Desktop or home directory.
   // Build the index only when the user actually searches for a file.
   const searchLocalFiles = useCallback(
     async (matchingString: string): Promise<ISlashMenuOption[]> => {
