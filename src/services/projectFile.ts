@@ -51,14 +51,19 @@ class ProjectFileService {
   /** Project file index (tree) for a working directory. */
   async getProjectFileIndex({
     deviceId,
+    refresh,
     scope,
   }: {
     deviceId?: string;
+    refresh?: boolean;
     scope: string;
   }): Promise<ProjectFileIndexResult | undefined> {
     return deviceId
       ? ((await lambdaClient.device.getProjectFileIndex.query({ deviceId, scope })) ?? undefined)
-      : localFileService.getProjectFileIndex({ scope });
+      : localFileService.getProjectFileIndex({
+          mode: refresh ? 'refresh' : undefined,
+          scope,
+        });
   }
 
   /** File preview payload for a file in a project working directory. */

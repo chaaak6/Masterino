@@ -240,6 +240,10 @@ export interface ProjectFileIndexEntry {
 }
 
 export interface ProjectFileIndexParams {
+  /** Warm a confirmed local project without transferring its tree, or force a fresh tree. */
+  mode?: 'prewarm' | 'refresh';
+  /** Search inside the worker and send only matching file mentions back to the editor. */
+  query?: string;
   /** Working directory used to resolve the project root. Defaults to Electron process cwd. */
   scope?: string;
 }
@@ -250,6 +254,8 @@ export interface ProjectFileIndexResult {
   root: string;
   source: 'git' | 'glob';
   totalCount: number;
+  /** A safety limit or an unreadable subtree prevented a complete listing. */
+  truncated?: boolean;
 }
 
 export interface OpenLocalFileParams {

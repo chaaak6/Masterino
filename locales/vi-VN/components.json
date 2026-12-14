@@ -296,6 +296,7 @@
   "mention.localFile": "Tệp",
   "mention.member": "Thành viên",
   "mention.noResults": "Không có kết quả",
+  "mention.partialFiles": "Một số tệp chưa được lập chỉ mục nên kết quả tìm kiếm có thể không đầy đủ.",
   "mention.skill": "Kỹ năng",
   "mention.tool": "Công cụ",
   "mention.topic": "Chủ đề",

@@ -286,6 +286,7 @@
   "mention.localFile": "File",
   "mention.member": "Member",
   "mention.noResults": "No results",
+  "mention.partialFiles": "Search results only include indexed files. Some files were skipped.",
   "mention.skill": "Skill",
   "mention.tool": "Tool",
   "mention.topic": "Topic",

@@ -286,6 +286,7 @@
   "mention.localFile": "文件",
   "mention.member": "成员",
   "mention.noResults": "无搜索结果",
+  "mention.partialFiles": "部分文件未编入索引，搜索结果可能不完整。",
   "mention.skill": "技能",
   "mention.tool": "工具",
   "mention.topic": "话题",
