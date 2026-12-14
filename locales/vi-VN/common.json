@@ -405,6 +405,7 @@
   "promptTransform.action": "Tinh chỉnh ý tưởng",
   "promptTransform.actions.rewrite": "Mở rộng chi tiết",
   "promptTransform.actions.translate": "Dịch",
+  "promptTransform.failed": "Không thể cập nhật câu lệnh. Nội dung gốc vẫn được giữ nguyên. Vui lòng thử lại sau.",
   "promptTransform.status.rewrite": "Đang mở rộng chi tiết...",
   "promptTransform.status.translate": "Đang dịch...",
   "recents": "Gần đây",

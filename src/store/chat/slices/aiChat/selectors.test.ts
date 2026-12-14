@@ -211,6 +211,14 @@ describe('aiChatSelectors', () => {
 
       // Should return the latest (second) error
       expect(aiChatSelectors.isCurrentSendMessageError(result.current)).toBe('Second error');
+
+      act(() => {
+        result.current.startOperation({
+          type: 'sendMessage',
+          context: { agentId: 'session1', topicId: 'topic1' },
+        });
+      });
+      expect(aiChatSelectors.isCurrentSendMessageError(result.current)).toBeUndefined();
     });
   });
 

@@ -4,10 +4,17 @@ import os from 'node:os';
 import path from 'node:path';
 
 import type { RemoteHeterogeneousAgentType } from '@lobechat/heterogeneous-agents';
+import {
+  createRecentPlatformTaskProcesses,
+  signalDetachedPlatformTask,
+} from '@lobechat/local-file-shell';
 
 import { getTrpcClient } from '../api/client';
 import { getTask, listTasks, removeTask, saveTask } from '../daemon/taskRegistry';
 import { log } from '../utils/logger';
+
+const recentlyClosedTasks = createRecentPlatformTaskProcesses();
+const tasksStartedByDaemon = new Map<string, number>();
 
 // ─── Hermes session persistence ───
 // Maps topicId → hermes session_id so multi-turn conversations can resume
@@ -195,6 +202,7 @@ export async function runHeteroTask(params: RunHeteroTaskParams): Promise<string
     }
     child.unref();
 
+    tasksStartedByDaemon.set(taskId, pid);
     saveTask({
       agentId,
       agentType,
@@ -211,6 +219,8 @@ export async function runHeteroTask(params: RunHeteroTaskParams): Promise<string
     // - Clean exit (code=0, no signal): openclaw already sent its final message via
     //   `lh notify`; just send a done signal to publish `agent_runtime_end`.
     child.on('close', (code, signal) => {
+      tasksStartedByDaemon.delete(taskId);
+      recentlyClosedTasks.remember(taskId, pid);
       removeTask(taskId);
       if (code !== 0 || signal !== null) {
         const text = signal
@@ -263,6 +273,7 @@ export async function runHeteroTask(params: RunHeteroTaskParams): Promise<string
     if (pid === undefined) throw new Error('Failed to get PID for hermes process');
     child.unref();
 
+    tasksStartedByDaemon.set(taskId, pid);
     saveTask({
       agentId,
       agentType,
@@ -280,6 +291,8 @@ export async function runHeteroTask(params: RunHeteroTaskParams): Promise<string
     });
 
     child.on('close', (code, signal) => {
+      tasksStartedByDaemon.delete(taskId);
+      recentlyClosedTasks.remember(taskId, pid);
       removeTask(taskId);
 
       if (code !== 0 || signal !== null) {
@@ -314,6 +327,23 @@ export async function runHeteroTask(params: RunHeteroTaskParams): Promise<string
   throw new Error(`Unsupported agentType: ${agentType as string}`);
 }
 
+export async function getHeteroTaskStatus({
+  pid,
+  taskId,
+  waitMs,
+}: {
+  pid?: number;
+  taskId: string;
+  waitMs?: number;
+}) {
+  const status = await recentlyClosedTasks.getStatus(taskId, {
+    activePid: getTask(taskId)?.pid,
+    fallbackPid: pid,
+    waitMs,
+  });
+  return { status, taskId };
+}
+
 export async function cancelHeteroTask(params: CancelHeteroTaskParams): Promise<string> {
   const { signal = 'SIGINT', taskId } = params;
   const entry = getTask(taskId);
@@ -322,10 +352,16 @@ export async function cancelHeteroTask(params: CancelHeteroTaskParams): Promise<
     return JSON.stringify({ message: `No task found with taskId: ${taskId}`, success: false });
   }
 
-  // Both openclaw and hermes: kill by PID and let the child's close handler send the notify.
+  // The task owns a detached process group. Ask its descendants to stop too.
   try {
-    process.kill(entry.pid, signal);
+    if (tasksStartedByDaemon.get(taskId) === entry.pid) {
+      signalDetachedPlatformTask(entry.pid, signal);
+    } else {
+      // A daemon restart can leave a registry entry for an older process.
+      process.kill(entry.pid, signal);
+    }
   } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ESRCH') throw err;
     // Process already exited — exit handler won't fire; clean up manually.
     log.warn(
       `Failed to send ${signal} to pid ${entry.pid}: ${err instanceof Error ? err.message : String(err)}`,

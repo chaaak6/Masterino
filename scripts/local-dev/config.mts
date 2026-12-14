@@ -149,6 +149,32 @@ export function systemEnvironment(
     keys.filter((k) => input[k] !== undefined).map((k) => [k, input[k]]),
   ) as NodeJS.ProcessEnv;
 }
+
+export function testDesktopEnvironment(runtimeConfigPath: string): NodeJS.ProcessEnv {
+  const cloudServer = 'https://mlai-test.bielcrystal.com';
+  const marketBaseUrl = `${cloudServer}/market`;
+  writeFileSync(
+    runtimeConfigPath,
+    JSON.stringify({ cloudServer, cloudServerAliases: [], marketBaseUrl }),
+    { mode: 0o600 },
+  );
+
+  return {
+    ...systemEnvironment(),
+    DEVICE_GATEWAY_URL: `${cloudServer}/device-gateway`,
+    DISABLE_APP_UPDATE: '1',
+    MASTERINO_DESKTOP_PROFILE: 'test-server',
+    MASTERINO_DEV_ENV: 'test',
+    MASTERION_DESKTOP_CONFIG: runtimeConfigPath,
+    NEXT_PUBLIC_DESKTOP_CLOUD_SERVER: cloudServer,
+    NEXT_PUBLIC_MARKET_BASE_URL: marketBaseUrl,
+    NODE_ENV: 'development',
+    NODE_OPTIONS: '--max-old-space-size=2048',
+    OFFICIAL_CLOUD_SERVER: cloudServer,
+    RAYON_NUM_THREADS: '2',
+  };
+}
+
 export function localEnvironment(config: LocalConfig): NodeJS.ProcessEnv {
   const { c, instance: i, origin } = config;
   return {

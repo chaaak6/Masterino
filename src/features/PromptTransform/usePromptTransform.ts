@@ -1,9 +1,15 @@
 import { chainRewriteGenerationPrompt, chainTranslate } from '@lobechat/prompts';
+import { DEFAULT_MANAGED_SERVICE_MODELS } from '@lobechat/types';
+import { toast } from '@lobehub/ui/base-ui';
 import { useCallback, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 
+import { useChatEligibleModelList } from '@/components/ModelSelect/hooks';
+import { DEFAULT_SYSTEM_AGENT_CONFIG } from '@/const/settings';
 import { chatService } from '@/services/chat';
 import { useUserStore } from '@/store/user';
 import { systemAgentSelectors } from '@/store/user/selectors';
+import { managedServiceModelProjection } from '@/store/user/slices/settings/selectors/systemAgent';
 import { merge } from '@/utils/merge';
 
 interface UsePromptTransformParams {
@@ -18,6 +24,9 @@ export const usePromptTransform = ({ mode, prompt, onPromptChange }: UsePromptTr
   const [isTransforming, setIsTransforming] = useState(false);
   const [transformAction, setTransformAction] = useState<PromptTransformAction>('rewrite');
 
+  const { t } = useTranslation('common');
+  const managed = useUserStore(managedServiceModelProjection);
+  const chatModels = useChatEligibleModelList();
   const rewriteConfig = useUserStore(systemAgentSelectors.promptRewrite);
   const translateConfig = useUserStore(systemAgentSelectors.translation);
   const isRewriteActionEnabled = rewriteConfig?.enabled ?? false;
@@ -27,9 +36,26 @@ export const usePromptTransform = ({ mode, prompt, onPromptChange }: UsePromptTr
       // Strip config-only fields (enabled, customPrompt); strict upstreams reject unknown OpenAI params.
       const config = action === 'rewrite' ? rewriteConfig : translateConfig;
       if (!config) return {};
+      // After a policy rollback the bundled legacy default can be retired.
+      // Only use a replacement from this account's enabled Aihub chat models.
+      const defaults = DEFAULT_MANAGED_SERVICE_MODELS.promptRewrite;
+      if (
+        action === 'rewrite' &&
+        !managed &&
+        config.provider === defaults.provider &&
+        config.model === DEFAULT_SYSTEM_AGENT_CONFIG.promptRewrite.model
+      ) {
+        const available = chatModels.find(({ id }) => id === config.provider)?.children;
+        if (available?.length && !available.some(({ id }) => id === config.model)) {
+          const model = [defaults.model, defaults.fallbackModel].find((candidate) =>
+            available.some(({ id }) => id === candidate),
+          );
+          if (model) return { model, provider: config.provider };
+        }
+      }
       return { model: config.model, provider: config.provider };
     },
-    [rewriteConfig, translateConfig],
+    [chatModels, managed, rewriteConfig, translateConfig],
   );
 
   const runTransform = useCallback(
@@ -42,10 +68,12 @@ export const usePromptTransform = ({ mode, prompt, onPromptChange }: UsePromptTr
 
       try {
         await chatService.fetchPresetTaskResult({
+          ...(action === 'rewrite' && { managedServiceTask: 'promptRewrite' }),
           onError: () => {
-            setIsTransforming(false);
+            toast.error(t('promptTransform.failed'));
           },
-          onFinish: async (text) => {
+          onFinish: async (text, { type }) => {
+            if (type !== 'done') return;
             const nextPrompt = text.trim() || transformedPrompt.trim();
             if (nextPrompt) onPromptChange(nextPrompt);
           },
@@ -68,7 +96,7 @@ export const usePromptTransform = ({ mode, prompt, onPromptChange }: UsePromptTr
         setTransformAction('rewrite');
       }
     },
-    [getConfigByAction, isRewriteActionEnabled, isTransforming, mode, onPromptChange, prompt],
+    [getConfigByAction, isRewriteActionEnabled, isTransforming, mode, onPromptChange, prompt, t],
   );
 
   const rewritePrompt = useCallback(async () => {

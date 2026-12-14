@@ -160,6 +160,7 @@ export const AiSendMessageServerSchema = z.object({
     })
     .optional(),
   preloadMessages: z.array(SendPreloadMessageSchema).optional(),
+  returnMessagePair: z.boolean().optional(),
   newUserMessage: z.object({
     attachments: MessageAttachmentsSchema.nullable().optional(),
     content: z.string(),
@@ -184,6 +185,7 @@ export const AiSendMessageServerSchema = z.object({
 });
 
 export interface SendMessageServerResponse {
+  __isPartialMessages?: boolean;
   assistantMessageId: string;
   /**
    * If a new thread was created, this will be the thread ID
@@ -213,6 +215,7 @@ export const StructureSchema = z.object({
 });
 
 export const StructureOutputSchema = z.object({
+  managedServiceTask: z.literal('inputCompletion').optional(),
   /**
    * Free-form context forwarded to non-tracing hooks (e.g. billing). Use
    * `tracing` for `llm_generation_tracing` config.
@@ -252,6 +255,7 @@ interface IStructureSchema {
 }
 
 export interface StructureOutputParams {
+  managedServiceTask?: 'inputCompletion';
   messages: OpenAIChatMessage[];
   /**
    * Free-form context forwarded to non-tracing hooks (e.g. billing). Use

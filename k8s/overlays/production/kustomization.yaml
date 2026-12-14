@@ -40,6 +40,12 @@ patches:
             secretKeyRef:
               name: masterino-device-gateway-secret
               key: SERVICE_TOKEN
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: KEEP_ALIVE_TIMEOUT
+          # Node.js uses milliseconds. Keep this above the production ingress's 900s idle timeout.
+          value: '905000'
   - target:
       kind: StatefulSet
     patch: |-

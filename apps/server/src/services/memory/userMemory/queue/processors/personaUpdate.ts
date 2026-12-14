@@ -6,6 +6,7 @@ import {
   buildUserPersonaJobInput,
   UserPersonaService,
 } from '@/server/services/memory/userMemory/persona/service';
+import { resolveServiceModel } from '@/server/services/serviceModels';
 
 import { type MemoryQueueContext } from '../context';
 import { type MemoryPersonaQueuePayload } from '../types';
@@ -36,8 +37,10 @@ export const personaUpdateHandler = async (
           return { skipped: true, userId };
         }
 
-        const jobInput = await buildUserPersonaJobInput(db, userId);
-        const result = await service.composeWriting({ ...jobInput, userId });
+        const selected = await resolveServiceModel(db, userId, 'userMemoryPersonaWriter');
+        if (selected === undefined) throw new Error('Persona writer model is unavailable');
+        const jobInput = await buildUserPersonaJobInput(db, userId, selected);
+        const result = await service.composeWriting({ ...jobInput, userId }, selected);
         return {
           diffId: result.diff?.id,
           documentId: result.document.id,

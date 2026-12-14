@@ -41,6 +41,8 @@ const {
     show: vi.fn(),
     unmaximize: vi.fn(),
     webContents: {
+      capturePage: vi.fn().mockResolvedValue(undefined),
+      invalidate: vi.fn(),
       openDevTools: vi.fn(),
       send: vi.fn(),
       session: {
@@ -794,6 +796,29 @@ describe('Browser', () => {
 
       expect(mockEvent.preventDefault).not.toHaveBeenCalled();
     });
+  });
+
+  it('requests a fresh compositor frame when the macOS main window loads', () => {
+    mockEnv.isMac = true;
+    new Browser({ ...defaultOptions, identifier: 'app' }, mockApp);
+    const didFinishLoad = mockBrowserWindow.webContents.on.mock.calls.find(
+      ([name]) => name === 'did-finish-load',
+    )?.[1];
+
+    expect(didFinishLoad).toBeTypeOf('function');
+    didFinishLoad();
+    expect(mockBrowserWindow.webContents.invalidate).toHaveBeenCalledTimes(1);
+    expect(mockBrowserWindow.webContents.capturePage).toHaveBeenCalledExactlyOnceWith({
+      height: 1,
+      width: 1,
+      x: 0,
+      y: 0,
+    });
+
+    mockBrowserWindow.isVisible.mockReturnValue(false);
+    didFinishLoad();
+    expect(mockBrowserWindow.webContents.invalidate).toHaveBeenCalledTimes(1);
+    expect(mockBrowserWindow.webContents.capturePage).toHaveBeenCalledTimes(1);
   });
 
   describe('top-level navigation handling', () => {

@@ -84,10 +84,11 @@ describe('TaskService', () => {
     update: vi.fn(),
     updateContext: vi.fn(),
     updateStatus: vi.fn(),
+    updateUserStatus: vi.fn(),
   };
 
   const mockTaskTopicModel = {
-    cancelIfRunning: vi.fn(),
+    finishIfRunning: vi.fn(),
     findByTaskId: vi.fn(),
     findByTopicId: vi.fn(),
     findWithHandoff: vi.fn(),
@@ -1045,6 +1046,7 @@ describe('TaskService', () => {
     });
 
     it('should include heartbeat info when heartbeatTimeout or lastHeartbeatAt is set', async () => {
+      const lastHeartbeatAt = new Date();
       const task = {
         assigneeAgentId: null,
         assigneeUserId: null,
@@ -1056,7 +1058,7 @@ describe('TaskService', () => {
         id: 'task_001',
         identifier: 'TASK-1',
         instruction: null,
-        lastHeartbeatAt: new Date('2024-01-01T12:00:00Z'),
+        lastHeartbeatAt,
         name: 'Task 1',
         parentTaskId: null,
         priority: 'normal',
@@ -1080,7 +1082,7 @@ describe('TaskService', () => {
 
       expect(result?.heartbeat).toEqual({
         interval: 30,
-        lastAt: '2024-01-01T12:00:00.000Z',
+        lastAt: lastHeartbeatAt.toISOString(),
         timeout: 60,
       });
     });
@@ -1495,7 +1497,7 @@ describe('TaskService', () => {
       const prev = baseTask({ status: 'backlog', automationMode: 'schedule' });
       const next = baseTask({ status: 'scheduled', automationMode: 'schedule' });
       mockTaskModel.resolve.mockResolvedValue(prev);
-      mockTaskModel.updateStatus.mockResolvedValue(next);
+      mockTaskModel.updateUserStatus.mockResolvedValue({ previousStatus: prev.status, task: next });
 
       const service = new TaskService(db, userId);
       await service.updateStatus({ id: 'T-1', status: 'scheduled' as any });
@@ -1517,7 +1519,7 @@ describe('TaskService', () => {
       const prev = baseTask({ status: 'running', automationMode: 'schedule' });
       const next = baseTask({ status: 'scheduled', automationMode: 'schedule' });
       mockTaskModel.resolve.mockResolvedValue(prev);
-      mockTaskModel.updateStatus.mockResolvedValue(next);
+      mockTaskModel.updateUserStatus.mockResolvedValue({ previousStatus: prev.status, task: next });
       mockTaskTopicModel.findByTaskId.mockResolvedValue([]);
 
       const service = new TaskService(db, userId);
@@ -1530,7 +1532,7 @@ describe('TaskService', () => {
       const prev = baseTask({ status: 'backlog', automationMode: 'heartbeat' });
       const next = baseTask({ status: 'scheduled', automationMode: 'heartbeat' });
       mockTaskModel.resolve.mockResolvedValue(prev);
-      mockTaskModel.updateStatus.mockResolvedValue(next);
+      mockTaskModel.updateUserStatus.mockResolvedValue({ previousStatus: prev.status, task: next });
 
       const service = new TaskService(db, userId);
       await service.updateStatus({ id: 'T-1', status: 'scheduled' as any });
@@ -1542,7 +1544,7 @@ describe('TaskService', () => {
       const prev = baseTask({ status: 'backlog' });
       const next = baseTask({ status: 'paused' });
       mockTaskModel.resolve.mockResolvedValue(prev);
-      mockTaskModel.updateStatus.mockResolvedValue(next);
+      mockTaskModel.updateUserStatus.mockResolvedValue({ previousStatus: prev.status, task: next });
 
       const service = new TaskService(db, userId);
       await service.updateStatus({ id: 'T-1', status: 'paused' as any });
@@ -1554,7 +1556,7 @@ describe('TaskService', () => {
       const prev = baseTask({ status: 'paused', automationMode: 'schedule' });
       const next = baseTask({ status: 'scheduled', automationMode: 'schedule' });
       mockTaskModel.resolve.mockResolvedValue(prev);
-      mockTaskModel.updateStatus.mockResolvedValue(next);
+      mockTaskModel.updateUserStatus.mockResolvedValue({ previousStatus: prev.status, task: next });
 
       const service = new TaskService(db, userId);
       await service.updateStatus({ id: 'T-1', status: 'scheduled' as any });

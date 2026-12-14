@@ -121,7 +121,7 @@ describe('TaskTopicModel', () => {
     });
   });
 
-  describe('cancelIfRunning', () => {
+  describe('finishIfRunning', () => {
     it('should cancel + stamp completedAt when topic was running', async () => {
       const taskModel = new TaskModel(serverDB, userId);
       const topicModel = new TaskTopicModel(serverDB, userId);
@@ -129,7 +129,7 @@ describe('TaskTopicModel', () => {
       await createTopic('tpc_cancel');
 
       await topicModel.add(task.id, 'tpc_cancel', { seq: 1 });
-      const updated = await topicModel.cancelIfRunning(task.id, 'tpc_cancel');
+      const updated = await topicModel.finishIfRunning(task.id, 'tpc_cancel');
 
       expect(updated).toBe(true);
       const topic = await getTopic('tpc_cancel');
@@ -149,7 +149,7 @@ describe('TaskTopicModel', () => {
 
       // sleep one tick so a re-stamp would be detectable
       await new Promise((r) => setTimeout(r, 5));
-      const updated = await topicModel.cancelIfRunning(task.id, 'tpc_already_done');
+      const updated = await topicModel.finishIfRunning(task.id, 'tpc_already_done');
 
       expect(updated).toBe(false);
       const topic = await getTopic('tpc_already_done');

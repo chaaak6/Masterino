@@ -38,6 +38,9 @@ vi.mock('@/database/models/projectWorkspace', () => ({
 vi.mock('@/database/models/thread');
 vi.mock('@/database/models/topic');
 vi.mock('@/server/services/aiChat');
+vi.mock('@/server/services/serviceModels', () => ({
+  resolveServiceModel: vi.fn(async () => null),
+}));
 vi.mock('@/server/services/projectWorkspace', () => ({
   DatabaseTopicWorkspaceBindingStore: vi.fn(() => ({
     captureTargetIfAbsent: workspaceMocks.captureTargetIfAbsent,
@@ -84,6 +87,26 @@ describe('aiChatRouter', () => {
 
     return mockCreateUserAndAssistantMessages;
   };
+
+  it('acknowledges only the persisted pair for paged desktop history', async () => {
+    const pair = [{ id: 'new-user' }, { id: 'new-assistant' }];
+    mockMessageModel(vi.fn().mockResolvedValueOnce(pair[0]).mockResolvedValueOnce(pair[1]));
+    const read = vi.fn().mockResolvedValue({ messages: pair });
+    vi.mocked(AiChatService).mockImplementation(() => ({ getMessagesAndTopics: read }) as any);
+    const result = await aiChatRouter.createCaller(mockCtx as any).sendMessageInServer({
+      newAssistantMessage: { model: 'gpt-4o', provider: 'openai' },
+      newUserMessage: { content: 'continue' },
+      returnMessagePair: true,
+      sessionId: 's1',
+      topicId: 'long-topic',
+    });
+    expect(read).toHaveBeenCalledWith(
+      expect.objectContaining({
+        messageIds: ['new-user', 'new-assistant'],
+      }),
+    );
+    expect(result).toMatchObject({ __isPartialMessages: true, messages: pair });
+  });
 
   it('should create topic optionally, create user/assistant messages, and return payload', async () => {
     const mockCreateTopic = vi.fn().mockResolvedValue({ id: 't1' });

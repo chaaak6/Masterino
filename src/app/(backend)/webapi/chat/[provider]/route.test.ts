@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { auth } from '@/auth';
 import { initModelRuntimeFromDB } from '@/server/modules/ModelRuntime';
+import { resolveServiceModel } from '@/server/services/serviceModels';
 
 import { resetProviderCircuitForTest } from './resilience';
 import { POST } from './route';
@@ -26,6 +27,8 @@ vi.mock('@/server/modules/ModelRuntime', () => ({
   initModelRuntimeFromDB: vi.fn(),
   createTraceOptions: vi.fn().mockReturnValue({}),
 }));
+
+vi.mock('@/server/services/serviceModels', () => ({ resolveServiceModel: vi.fn() }));
 
 vi.mock('@/auth', () => ({
   auth: {
@@ -56,6 +59,57 @@ afterEach(() => {
 });
 
 describe('POST handler', () => {
+  it('routes a managed rewrite through the published model even with a stale client choice', async () => {
+    vi.mocked(resolveServiceModel).mockResolvedValueOnce({
+      model: 'published-id',
+      provider: 'newapi',
+      revision: '2:0',
+    });
+    const chat = vi.fn().mockResolvedValue(new Response('rewritten'));
+    vi.mocked(initModelRuntimeFromDB).mockResolvedValue(
+      new ModelRuntime({ chat } as unknown as LobeRuntimeAI),
+    );
+
+    const req = new Request('https://test.com', {
+      body: JSON.stringify({ model: 'retired-model' }),
+      headers: { 'X-Masterino-Service-Task': 'promptRewrite' },
+      method: 'POST',
+    });
+    await POST(req, { params: Promise.resolve({ provider: 'old-provider' }) });
+
+    expect(initModelRuntimeFromDB).toHaveBeenCalledWith(
+      expect.anything(),
+      'test-user-id',
+      'newapi',
+      undefined,
+    );
+    expect(chat).toHaveBeenCalledWith(
+      expect.objectContaining({ model: 'published-id' }),
+      expect.anything(),
+    );
+  });
+
+  it('does not generate a summary for a stale operation revision', async () => {
+    vi.mocked(resolveServiceModel).mockResolvedValueOnce({
+      model: 'published-id',
+      provider: 'newapi',
+      revision: '2:0',
+    });
+    const req = new Request('https://test.com', {
+      body: JSON.stringify({ model: 'old-id' }),
+      headers: {
+        'X-Masterino-Service-Revision': '1:0',
+        'X-Masterino-Service-Task': 'historyCompress',
+      },
+      method: 'POST',
+    });
+
+    const response = await POST(req, { params: Promise.resolve({ provider: 'newapi' }) });
+
+    expect(response.status).toBe(400);
+    expect(initModelRuntimeFromDB).not.toHaveBeenCalled();
+  });
+
   describe('init chat model', () => {
     it('should initialize ModelRuntime correctly with valid session', async () => {
       const mockParams = Promise.resolve({ provider: 'test-provider' });

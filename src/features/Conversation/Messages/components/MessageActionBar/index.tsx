@@ -19,11 +19,7 @@ const stripHandleClick = (item: MessageActionItemOrDivider): ActionIconGroupItem
   if (children) {
     return {
       ...baseItem,
-      children: children.map((child) => {
-        const nextChild = { ...child } as MessageActionItem;
-        delete (nextChild as { handleClick?: unknown }).handleClick;
-        return nextChild;
-      }),
+      children: children.map(({ handleClick, ...child }) => ({ ...child, onClick: handleClick })),
     } as ActionIconGroupItemType;
   }
   return baseItem as ActionIconGroupItemType;
@@ -34,13 +30,6 @@ const buildActionsMap = (items: MessageActionItemOrDivider[]): Map<string, Messa
   for (const item of items) {
     if ('key' in item && item.key) {
       map.set(String(item.key), item as MessageActionItem);
-      if ('children' in item && item.children) {
-        for (const child of item.children) {
-          if (child.key) {
-            map.set(`${item.key}.${child.key}`, child as unknown as MessageActionItem);
-          }
-        }
-      }
     }
   }
   return map;
@@ -101,16 +90,6 @@ export const MessageActionBar = memo<MessageActionBarProps>(({ ctx, bar, menu })
 
   const handleAction = useCallback(
     (event: ActionIconGroupEvent) => {
-      if (event.keyPath && event.keyPath.length > 1) {
-        const parentKey = event.keyPath.at(-1);
-        const childKey = event.keyPath[0];
-        const parent = allActions.get(parentKey!);
-        if (parent && 'children' in parent && parent.children) {
-          const child = parent.children.find((c) => c.key === childKey);
-          child?.handleClick?.();
-          return;
-        }
-      }
       const action = allActions.get(event.key);
       action?.handleClick?.();
     },

@@ -7,7 +7,11 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { aiAgentService } from '@/services/aiAgent';
 
-import { createExecSubAgentsInstruction } from './fixtures';
+import {
+  createAssistantMessage,
+  createExecSubAgentsInstruction,
+  createToolMessage,
+} from './fixtures';
 import { createMockStore } from './fixtures/mockStore';
 import { createInitialState, createTestContext, executeWithMockContext } from './helpers';
 
@@ -76,6 +80,71 @@ describe('exec_sub_agents executor', () => {
       expect(payload.results[0].threadId).toBe('thread_1');
       expect(payload.results[0].taskMessageId).toBe('task_msg_1');
     });
+
+    it.each([
+      'without the task row',
+      'with an empty task row',
+      'without the assistant',
+      'without the tool call',
+    ] as const)(
+      'carries confirmed tool output and completed tasks across a stale snapshot %s',
+      async (snapshot) => {
+        const context = createTestContext();
+        const call = {
+          apiName: 'search',
+          arguments: '{}',
+          id: 'call-before-task',
+          identifier: 'search',
+          type: 'default' as const,
+        };
+        const assistant = createAssistantMessage({ id: 'parent-assistant', tools: [call] });
+        const committedTool = createToolMessage({
+          content: 'confirmed tool output',
+          parentId: assistant.id,
+          toolResultAcknowledged: true,
+          tool_call_id: call.id,
+        });
+        const task = { ...assistant, content: 'child result', id: 'task-1', role: 'task' as const };
+        const store = createMockStore();
+        const snapshots = {
+          'with an empty task row': [assistant, { ...task, content: '' }],
+          'without the assistant': [committedTool],
+          'without the task row': [assistant],
+          'without the tool call': [{ ...assistant, tools: [] }, committedTool],
+        };
+        store.dbMessagesMap[context.messageKey] = snapshots[snapshot];
+        vi.mocked(store.optimisticCreateMessage).mockResolvedValue({
+          id: task.id,
+          messages: [assistant, task],
+        });
+        mockExecSubAgentTask.mockResolvedValueOnce({ success: true, threadId: 'thread-1' });
+        mockGetSubAgentTaskStatus.mockResolvedValueOnce({
+          result: task.content,
+          status: 'completed',
+        });
+
+        const result = await executeWithMockContext({
+          context,
+          executor: 'exec_sub_agents',
+          instruction: createExecSubAgentsInstruction(
+            [{ description: 'Summarize an invoice', instruction: 'Return the status' }],
+            assistant.id,
+          ),
+          mockStore: store,
+          state: createInitialState({
+            messages: [assistant, committedTool],
+            operationId: 'test-op',
+          }),
+        });
+
+        expect(result.nextContext?.phase).toBe('sub_agents_batch_result');
+        expect(result.newState.messages).toEqual([
+          assistant,
+          committedTool,
+          expect.objectContaining(task),
+        ]);
+      },
+    );
 
     it('should execute multiple tasks in parallel', async () => {
       // Given
@@ -501,7 +570,10 @@ describe('exec_sub_agents executor', () => {
       });
 
       // Then
-      expect(result.newState.messages).toEqual(updatedMessages);
+      expect(result.newState.messages).toEqual([
+        ...updatedMessages,
+        expect.objectContaining({ content: 'Done', id: 'task_msg_1', role: 'task' }),
+      ]);
     });
   });
 

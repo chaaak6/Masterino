@@ -173,8 +173,12 @@ export interface ChatTopicMetadata {
       delivery?: 'fetch' | 'qstash';
       url: string;
     };
+    deviceId?: string;
+    deviceProcessId?: number;
+    heteroType?: string;
     operationId: string;
     scope?: string;
+    startedAt?: string;
     threadId?: string | null;
   } | null;
   userMemoryExtractRunState?: TopicUserMemoryExtractRunState;

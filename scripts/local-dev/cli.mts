@@ -10,6 +10,7 @@ import {
   root,
   stateDir,
   systemEnvironment,
+  testDesktopEnvironment,
 } from './config.mjs';
 import { migrateLocal, seedLocal } from './database.mjs';
 import {
@@ -71,20 +72,7 @@ async function main() {
   }
   if (command === 'desktop-test') {
     initialize();
-    const env: NodeJS.ProcessEnv = {
-      ...systemEnvironment(),
-      NODE_ENV: 'development',
-      MASTERINO_DEV_ENV: 'test',
-      MASTERINO_DESKTOP_PROFILE: 'test-server',
-      OFFICIAL_CLOUD_SERVER: 'https://mlai-test.bielcrystal.com',
-      NEXT_PUBLIC_DESKTOP_CLOUD_SERVER: 'https://mlai-test.bielcrystal.com',
-      NEXT_PUBLIC_MARKET_BASE_URL: 'https://mlai-test.bielcrystal.com/market',
-      DEVICE_GATEWAY_URL: 'https://mlai-test.bielcrystal.com/device-gateway',
-      DISABLE_APP_UPDATE: '1',
-      RAYON_NUM_THREADS: '2',
-      NODE_OPTIONS: '--max-old-space-size=2048',
-    };
-    await desktop(env);
+    await desktop(testDesktopEnvironment(path.join(stateDir, 'desktop-config.test.json')));
     return;
   }
   if (command === 'help') {

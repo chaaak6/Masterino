@@ -804,17 +804,24 @@ export class OperationActionsImpl {
   };
 
   /**
-   * Drain all queued messages for a context (atomic take-all).
+   * Atomically take the queue, or the next batch that can share one send.
    */
-  drainQueuedMessages = (contextKey: string): QueuedMessage[] => {
+  drainQueuedMessages = (
+    contextKey: string,
+    options?: { mergeCompatibleOnly?: boolean },
+  ): QueuedMessage[] => {
     const queue = this.#get().queuedMessages[contextKey];
     if (!queue || queue.length === 0) return [];
 
-    const messages = [...queue];
+    const nextInsertion = options?.mergeCompatibleOnly
+      ? queue.findIndex((message) => message.parentId)
+      : -1;
+    const count = nextInsertion === -1 ? queue.length : Math.max(1, nextInsertion);
+    const messages = queue.slice(0, count);
 
     this.#set(
       produce((state: ChatStore) => {
-        state.queuedMessages[contextKey] = [];
+        state.queuedMessages[contextKey] = queue.slice(count);
       }),
       false,
       n(`drainQueuedMessages/${contextKey}`),

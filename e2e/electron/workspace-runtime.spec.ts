@@ -187,14 +187,15 @@ test('AC-C08 production terminal cards expose bounded actions and dispatch click
 
   await expect(tail.getByRole('group').getByRole('button')).toHaveCount(4);
   await expect(noCandidates.getByRole('group').getByRole('button')).toHaveCount(5);
-  await expect(summary.getByRole('group').getByRole('button')).toHaveCount(4);
+  await expect(summary.getByRole('group').getByRole('button')).toHaveCount(3);
   await expect(exhausted.getByRole('group').getByRole('button')).toHaveCount(2);
   await expect(exhausted.getByRole('button', { name: 'Retry summary' })).toHaveCount(0);
 
-  await summary.getByRole('button', { name: 'Change compression model' }).click();
+  await expect(summary.getByRole('button', { name: 'Change compression model' })).toHaveCount(0);
+  await summary.getByRole('button', { name: 'Retry summary' }).click();
   await expect(page.getByTestId('context-budget-cards')).toHaveAttribute(
     'data-last-action',
-    'switch_compression_model',
+    'retry_compression',
   );
 });
 

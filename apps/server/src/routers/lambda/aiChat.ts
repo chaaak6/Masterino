@@ -28,7 +28,9 @@ import {
 import { AiChatService } from '@/server/services/aiChat';
 import { AiGenerationService } from '@/server/services/aiGeneration';
 import { FileService } from '@/server/services/file';
+import { getLLMGenerationTracingService } from '@/server/services/llmGenerationTracing';
 import { DatabaseTopicWorkspaceBindingStore } from '@/server/services/projectWorkspace';
+import { resolveServiceModel } from '@/server/services/serviceModels';
 import { archiveToolResultIfNeeded } from '@/server/services/toolExecution/archiveToolResult';
 
 const log = debug('lobe-lambda-router:ai-chat');
@@ -147,13 +149,19 @@ export const aiChatRouter = router({
     // routing) and the tracing registry have a fallback when the caller
     // forgets to set one. `tracing` carries the structured tracing config
     // (scenario / promptVersion / schemaName / inputHint / ...).
+    const selected =
+      input.managedServiceTask === 'inputCompletion' ||
+      input.tracing?.scenario === TRACING_SCENARIOS.InputCompletion
+        ? await resolveServiceModel(ctx.serverDB, ctx.userId, 'inputCompletion')
+        : null;
+    if (selected === undefined) return { data: null, tracingId };
     let data: unknown;
     try {
       data = await ctx.aiGenerationService.generateObject(
         {
           messages: input.messages,
-          model: input.model,
-          provider: input.provider,
+          model: selected?.model ?? input.model,
+          provider: selected?.provider ?? input.provider,
           schema: input.schema,
           tools: input.tools,
         },
@@ -172,7 +180,9 @@ export const aiChatRouter = router({
     }
 
     log('generateObject completed, result: %O', data);
-    return { data, tracingId };
+    // A correlation ID exists even when no tracing rows are stored. Do not
+    // invite feedback against a row that will never be created.
+    return { data, feedbackEnabled: getLLMGenerationTracingService().isEnabled(), tracingId };
   }),
 
   sendMessageInServer: aiChatWriteProcedure
@@ -423,6 +433,12 @@ export const aiChatRouter = router({
 
       // retrieve latest messages and topic with
       log('retrieving messages and topics');
+      const returnMessagePair =
+        input.returnMessagePair &&
+        !isCreateNewTopic &&
+        !threadId &&
+        !input.groupId &&
+        !input.preloadMessages?.length;
       const { messages, topics } = await runTimedStage(
         timingContext,
         'lambda.aiChat.messagesAndTopics.query',
@@ -431,6 +447,7 @@ export const aiChatRouter = router({
             agentId: input.agentId,
             groupId: input.groupId,
             includeTopic: isCreateNewTopic,
+            ...(returnMessagePair && { messageIds: [userMessageItem.id, assistantMessageItem.id] }),
             sessionId,
             threadId,
             topicFilter: input.topicFilter,
@@ -454,6 +471,7 @@ export const aiChatRouter = router({
       });
 
       return {
+        ...(returnMessagePair && { __isPartialMessages: true }),
         assistantMessageId: assistantMessageItem.id,
         createdThreadId,
         isCreateNewTopic,

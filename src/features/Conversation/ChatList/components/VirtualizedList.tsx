@@ -1,8 +1,8 @@
 'use client';
 
 import isEqual from 'fast-deep-equal';
-import type { KeyboardEvent, PointerEvent, ReactElement, ReactNode } from 'react';
-import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
+import type { KeyboardEvent, PointerEvent, ReactElement, ReactNode, WheelEvent } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import type { VListHandle } from 'virtua';
 import { VList } from 'virtua';
 import { useShallow } from 'zustand/react/shallow';
@@ -31,6 +31,27 @@ import BackBottom from './BackBottom';
 
 const CONVERSATION_FOOTER_ID = '__conversation_footer__';
 const CONVERSATION_HEADER_ID = '__conversation_header__';
+const HISTORY_TOP_THRESHOLD = 160;
+
+const isLocalListGesture = (target: EventTarget | null, wrapper: HTMLElement) => {
+  const viewport = wrapper.querySelector('.conversation-history-viewport');
+  if (!(target instanceof Element) || !viewport?.contains(target)) return false;
+  if (target.closest('input, textarea, select, [role="textbox"], [contenteditable="true"]'))
+    return false;
+  for (
+    let element: Element | null = target;
+    element && element !== viewport;
+    element = element.parentElement
+  ) {
+    if (
+      /auto|scroll|overlay/.test(getComputedStyle(element).overflowY) &&
+      element.scrollHeight > element.clientHeight
+    )
+      return false;
+  }
+  return true;
+};
+
 const USER_SCROLL_INTENT_TTL_MS = 500;
 const SCROLL_KEYS = new Set(['ArrowDown', 'ArrowUp', 'End', 'Home', 'PageDown', 'PageUp', ' ']);
 
@@ -39,6 +60,7 @@ interface VirtualizedListProps {
   footerSlot?: ReactNode;
   headerSlot?: ReactNode;
   itemContent: (index: number, data: string) => ReactNode;
+  onReachTop?: () => void;
 }
 
 /**
@@ -47,10 +69,15 @@ interface VirtualizedListProps {
  * Based on ConversationStore data flow, no dependency on global ChatStore.
  */
 const VirtualizedList = memo<VirtualizedListProps>(
-  ({ dataSource, footerSlot, headerSlot, itemContent }) => {
+  ({ dataSource, footerSlot, headerSlot, itemContent, onReachTop }) => {
     const virtuaRef = useRef<VListHandle>(null);
     const scrollEndTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const lastUserScrollIntentAtRef = useRef(0);
+    const previousFirstId = useRef(dataSource[0]);
+    const prepended = !!previousFirstId.current && dataSource.indexOf(previousFirstId.current) > 0;
+    useLayoutEffect(() => {
+      previousFirstId.current = dataSource[0];
+    }, [dataSource]);
 
     // Per-topic scroll restoration. Provider does not remount on topic switch,
     // so we key the scroll snapshot by the message-map key derived from
@@ -108,8 +135,29 @@ const VirtualizedList = memo<VirtualizedListProps>(
         if (SCROLL_KEYS.has(event.key)) {
           markUserScrollIntent();
         }
+        if (
+          (event.key === 'Home' || event.key === 'ArrowUp' || event.key === 'PageUp') &&
+          isLocalListGesture(event.target, event.currentTarget) &&
+          (virtuaRef.current?.scrollOffset ?? Infinity) < HISTORY_TOP_THRESHOLD
+        ) {
+          onReachTop?.();
+        }
       },
-      [markUserScrollIntent],
+      [markUserScrollIntent, onReachTop],
+    );
+
+    const handleWheel = useCallback(
+      (event: WheelEvent<HTMLDivElement>) => {
+        markUserScrollIntent();
+        if (
+          event.deltaY < 0 &&
+          isLocalListGesture(event.target, event.currentTarget) &&
+          (virtuaRef.current?.scrollOffset ?? Infinity) < HISTORY_TOP_THRESHOLD
+        ) {
+          onReachTop?.();
+        }
+      },
+      [markUserScrollIntent, onReachTop],
     );
 
     // Check if at bottom based on scroll position
@@ -144,6 +192,7 @@ const VirtualizedList = memo<VirtualizedListProps>(
         const hasUserScrollIntent =
           Date.now() - lastUserScrollIntentAtRef.current <= USER_SCROLL_INTENT_TTL_MS;
         onScrollOffset(ref.scrollOffset, hasUserScrollIntent);
+        if (hasUserScrollIntent && ref.scrollOffset < HISTORY_TOP_THRESHOLD) onReachTop?.();
       }
 
       // Check if at bottom
@@ -163,7 +212,15 @@ const VirtualizedList = memo<VirtualizedListProps>(
       scrollEndTimerRef.current = setTimeout(() => {
         setScrollState({ isScrolling: false });
       }, 150);
-    }, [activeIndex, checkAtBottom, onScrollOffset, recordScroll, setActiveIndex, setScrollState]);
+    }, [
+      activeIndex,
+      checkAtBottom,
+      onReachTop,
+      onScrollOffset,
+      recordScroll,
+      setActiveIndex,
+      setScrollState,
+    ]);
 
     const handleScrollEnd = useCallback(() => {
       setScrollState({ isScrolling: false });
@@ -249,16 +306,11 @@ const VirtualizedList = memo<VirtualizedListProps>(
 
     const dataWithSlots = useMemo(
       () => [
-        ...(headerSlot ? [CONVERSATION_HEADER_ID] : []),
+        ...(headerSlot && !listData.length ? [CONVERSATION_HEADER_ID] : []),
         ...listData,
         ...(footerSlot ? [CONVERSATION_FOOTER_ID] : []),
       ],
       [footerSlot, headerSlot, listData],
-    );
-
-    const keepMountedIndicesWithSlots = useMemo(
-      () => (headerSlot ? keepMountedIndices.map((index) => index + 1) : keepMountedIndices),
-      [headerSlot, keepMountedIndices],
     );
 
     // Mirror the latest data length into a ref so the scroll-methods registered
@@ -274,15 +326,17 @@ const VirtualizedList = memo<VirtualizedListProps>(
         onPointerDownCapture={markUserScrollIntent}
         onPointerMoveCapture={handlePointerMove}
         onTouchMoveCapture={markUserScrollIntent}
-        onWheelCapture={markUserScrollIntent}
+        onWheelCapture={handleWheel}
       >
         {/* Debug Inspector - placed outside VList so it won't be recycled by the virtual list */}
         {OPEN_DEV_INSPECTOR && <DebugInspector />}
         <VList
           bufferSize={typeof window !== 'undefined' ? window.innerHeight : 0}
+          className="conversation-history-viewport"
           data={dataWithSlots}
-          keepMounted={keepMountedIndicesWithSlots}
+          keepMounted={keepMountedIndices}
           ref={virtuaRef}
+          shift={prepended}
           style={{ height: '100%', overflowAnchor: 'none', paddingBottom }}
           onScroll={handleScroll}
           onScrollEnd={handleScrollEnd}
@@ -328,14 +382,16 @@ const VirtualizedList = memo<VirtualizedListProps>(
             }
 
             const isAgentCouncil = messageId.includes('agentCouncil');
-            const messageIndex = headerSlot ? index - 1 : index;
-            const isLastItem = messageIndex === dataSource.length - 1;
-            const content = itemContent(messageIndex, messageId);
+            // Keep message indices identical for virtua, scroll restoration and the minimap.
+            const header = index === 0 ? headerSlot : null;
+            const isLastItem = index === dataSource.length - 1;
+            const content = itemContent(index, messageId);
 
             if (isAgentCouncil) {
               // AgentCouncil needs full width for horizontal scroll
               return (
                 <div key={messageId} style={{ position: 'relative', width: '100%' }}>
+                  {header && <WideScreenContainer>{header}</WideScreenContainer>}
                   {content}
                   {/* AutoScroll is placed inside the last Item so it only triggers when the last Item is visible */}
                   {isLastItem && isAutoScrollEnabled && !spacerActive && <AutoScroll />}
@@ -345,6 +401,7 @@ const VirtualizedList = memo<VirtualizedListProps>(
 
             return (
               <WideScreenContainer key={messageId} style={{ position: 'relative' }}>
+                {header}
                 {content}
                 {isLastItem && isAutoScrollEnabled && !spacerActive && <AutoScroll />}
               </WideScreenContainer>

@@ -8,7 +8,7 @@ import {
 import { log } from '../utils/logger';
 import { checkPlatformCapability } from './checkPlatformCapability';
 import { getAgentProfile } from './getAgentProfile';
-import { cancelHeteroTask, runHeteroTask } from './heteroTask';
+import { cancelHeteroTask, getHeteroTaskStatus, runHeteroTask } from './heteroTask';
 import { runLocalSystemTool } from './localSystemRuntime';
 
 /**
@@ -20,6 +20,7 @@ const methodMap: Record<string, (args: any) => Promise<unknown>> = {
   cancelHeteroTask,
   checkPlatformCapability,
   getAgentProfile,
+  getHeteroTaskStatus,
   runHeteroTask,
 };
 

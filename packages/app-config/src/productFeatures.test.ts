@@ -13,13 +13,13 @@ describe('product feature convergence config', () => {
     expect(isProductFeatureEnabled('community')).toBe(true);
     expect(isProductFeatureEnabled('generation')).toBe(true);
     expect(isProductFeatureEnabled('groupChat')).toBe(true);
+    expect(isProductFeatureEnabled('tasks')).toBe(true);
   });
 
   it('keeps complex non-core user features visible but disabled', () => {
     expect(getProductFeatureStatus('desktopApp')).toBe('enabled');
     expect(getProductFeatureStatus('resources')).toBe('disabled');
     expect(getProductFeatureStatus('pages')).toBe('disabled');
-    expect(getProductFeatureStatus('tasks')).toBe('disabled');
   });
 
   it('makes memory available for runtime rollout', () => {

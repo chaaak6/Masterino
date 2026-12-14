@@ -1,15 +1,42 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { localEnvironment, root, systemEnvironment, validateConfig } from './config.mjs';
-import { createGrantStore, validLocalRequest, localReturnPath } from './proxy.mjs';
+import {
+  localEnvironment,
+  root,
+  systemEnvironment,
+  testDesktopEnvironment,
+  validateConfig,
+} from './config.mjs';
 import { assertLocalDockerEndpoint } from './infrastructure.mjs';
+import { createGrantStore, localReturnPath, validLocalRequest } from './proxy.mjs';
 
 describe('isolated development configuration', () => {
+  it('pins the desktop main process and preload to the same test origin', () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), 'masterino-test-desktop-'));
+    try {
+      const runtimeConfigPath = path.join(directory, 'desktop-config.json');
+      const env = testDesktopEnvironment(runtimeConfigPath);
+      const cloudServer = 'https://mlai-test.bielcrystal.com';
+
+      expect(env.MASTERION_DESKTOP_CONFIG).toBe(runtimeConfigPath);
+      expect(env.OFFICIAL_CLOUD_SERVER).toBe(cloudServer);
+      expect(JSON.parse(readFileSync(runtimeConfigPath, 'utf8'))).toEqual({
+        cloudServer,
+        cloudServerAliases: [],
+        marketBaseUrl: `${cloudServer}/market`,
+      });
+      expect(env.DEVICE_GATEWAY_URL).toBe(`${cloudServer}/device-gateway`);
+      expect(env.DISABLE_APP_UPDATE).toBe('1');
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('rejects remote Docker daemons before creating services or migrating', () => {
     expect(() => assertLocalDockerEndpoint('unix:///var/run/docker.sock')).not.toThrow();
     expect(() => assertLocalDockerEndpoint('ssh://production')).toThrow('remote');

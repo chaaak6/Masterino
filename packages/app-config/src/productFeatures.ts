@@ -46,7 +46,7 @@ export const PRODUCT_FEATURES = {
   pages: { disabledReasonKey: DISABLED_REASON_KEY, key: 'pages', status: 'disabled' },
   resources: { disabledReasonKey: DISABLED_REASON_KEY, key: 'resources', status: 'disabled' },
   settings: { key: 'settings', status: 'enabled' },
-  tasks: { disabledReasonKey: DISABLED_REASON_KEY, key: 'tasks', status: 'disabled' },
+  tasks: { key: 'tasks', status: 'enabled' },
 } as const satisfies Record<ProductFeatureKey, ProductFeatureConfig>;
 
 export const getProductFeature = (key: ProductFeatureKey): ProductFeatureConfig =>

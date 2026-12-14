@@ -103,6 +103,7 @@ export interface TaskSchedulerContext {
 }
 
 export interface TaskContext {
+  pauseReason?: 'dependency-checkpoint';
   scheduler?: TaskSchedulerContext;
 }
 
@@ -320,6 +321,7 @@ export interface TaskDetailData {
   instruction: string;
   name?: string | null;
   parent?: { agentId?: string | null; identifier: string; name: string | null } | null;
+  pauseReason?: TaskContext['pauseReason'];
   priority?: number | null;
   review?: Record<string, any> | null;
   schedule?: {

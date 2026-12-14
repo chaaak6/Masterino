@@ -102,6 +102,22 @@ describe('AnalysisTrigger', () => {
     ).toBeInTheDocument();
   });
 
+  it('includes the entire selected final calendar day in the analysis request', async () => {
+    mocks.memoryEnabled = true;
+    const day = new Date(2026, 11, 13);
+    render(<AnalysisTrigger footerNote="" range={[day, day]} onRangeChange={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Request memory analysis' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Submit analysis' }));
+
+    await waitFor(() =>
+      expect(mocks.requestFromChatTopics).toHaveBeenCalledWith({
+        fromDate: new Date(2026, 11, 13),
+        toDate: new Date(2026, 11, 13, 23, 59, 59, 999),
+      }),
+    );
+  });
+
   it('submits extraction after explicit user consent', async () => {
     mocks.memoryEnabled = true;
     render(<AnalysisTrigger footerNote="" range={[null, null]} onRangeChange={vi.fn()} />);

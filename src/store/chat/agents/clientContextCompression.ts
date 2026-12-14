@@ -8,6 +8,7 @@ import type {
 } from '@lobechat/types/src/contextBudget';
 import type { ModelCatalogSnapshot } from '@lobechat/types/src/modelCatalog';
 
+import { lambdaClient } from '@/libs/trpc/client';
 import { chatService, collectClientProviderMediaTokenEstimates } from '@/services/chat';
 
 const createAbortError = () =>
@@ -46,6 +47,7 @@ export const summarizeClientCompressionRequest = async (params: {
   abortController?: AbortController;
   model: string;
   provider: string;
+  revision?: string;
   request: ReturnType<typeof chainCompressContext> & Record<string, unknown>;
 }) => {
   let summary = '';
@@ -60,6 +62,8 @@ export const summarizeClientCompressionRequest = async (params: {
       stream: true,
     },
     {
+      managedServiceTask: 'historyCompress',
+      serviceModelsRevision: params.revision,
       onErrorHandle: (error) => {
         summaryError = error;
       },
@@ -72,7 +76,7 @@ export const summarizeClientCompressionRequest = async (params: {
 
   if (params.abortController?.signal.aborted) throw createAbortError();
   if (summaryError) throw summaryError;
-  if (!summary) throw new Error('summary model returned empty output');
+  if (!summary.trim()) throw new Error('summary model returned empty output');
   return summary;
 };
 
@@ -80,7 +84,7 @@ interface ClientCompressionTransactionInput {
   abortController?: AbortController;
   candidateIds: readonly string[];
   compressionModel: { model: string; provider: string };
-  createGroup: () => Promise<{ messageGroupId: string }>;
+  createGroup: () => Promise<{ messageGroupId: string; messagesToSummarize?: UIChatMessage[] }>;
   failGroup: (messageGroupId: string) => Promise<unknown>;
   finalizeGroup: (
     messageGroupId: string,
@@ -134,8 +138,15 @@ export const runClientContextCompressionTransaction = async (
   let groupId: string | undefined;
 
   try {
+    // The first publication can arrive before this tab's next catalog check.
+    // Resolve once per compression, before splitting to fit the summary model.
+    const assigned = await lambdaClient.modelCatalog.resolveServiceModel.query('historyCompress', {
+      signal: input.abortController?.signal,
+    });
+    const compressionModel = assigned ?? input.compressionModel;
     const group = await input.createGroup();
     groupId = group.messageGroupId;
+    const sourceById = new Map(group.messagesToSummarize?.map((message) => [message.id, message]));
     let finalSummary = '';
     const hierarchy = await compressContextHierarchically<
       UIChatMessage,
@@ -182,18 +193,17 @@ export const runClientContextCompressionTransaction = async (
       measureRequest: (request) =>
         countContextTokens({ messages: (request.messages ?? []) as UIChatMessage[] }).adjustedTotal,
       messages: input.sourceMessages,
-      renderMessage: renderClientMessageForCompression,
+      renderMessage: (message) =>
+        renderClientMessageForCompression(sourceById.get(message.id) ?? message),
       summarize: (request) =>
         summarizeClientCompressionRequest({
           abortController: input.abortController,
-          model: input.compressionModel.model,
-          provider: input.compressionModel.provider,
+          model: compressionModel.model,
+          provider: compressionModel.provider,
+          revision: assigned?.revision,
           request: request as ReturnType<typeof chainCompressContext> & Record<string, unknown>,
         }),
-      summaryModelBudgetTokens: resolveClientCompressionBudget(
-        input.compressionModel,
-        input.metadata,
-      ),
+      summaryModelBudgetTokens: resolveClientCompressionBudget(compressionModel, input.metadata),
       trigger: input.trigger,
     });
 

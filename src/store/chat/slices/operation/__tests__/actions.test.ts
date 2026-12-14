@@ -15,6 +15,30 @@ describe('Operation Actions', () => {
   });
 
   describe('mergeQueuedMessages', () => {
+    it('drains the ordinary prefix separately and leaves explicit insertions in FIFO order', () => {
+      const chat = useChatStore.getState();
+      const contextKey = 'main_agent_topic';
+      const entries = [
+        { content: 'first', createdAt: 1, id: 'q1' },
+        { content: 'second', createdAt: 2, id: 'q2' },
+        { content: 'insert', createdAt: 3, id: 'q3', parentId: 'branch-parent' },
+        { content: 'again', createdAt: 4, id: 'q4' },
+      ];
+      for (const entry of entries)
+        chat.enqueueMessage(contextKey, { ...entry, interruptMode: 'soft' });
+
+      expect(
+        chat.drainQueuedMessages(contextKey, { mergeCompatibleOnly: true }).map(({ id }) => id),
+      ).toEqual(['q1', 'q2']);
+      const inserted = chat.drainQueuedMessages(contextKey, { mergeCompatibleOnly: true });
+      expect(mergeQueuedMessages(inserted)).toMatchObject({
+        content: 'insert',
+        parentId: 'branch-parent',
+      });
+      expect(
+        chat.drainQueuedMessages(contextKey, { mergeCompatibleOnly: true }).map(({ id }) => id),
+      ).toEqual(['q4']);
+    });
     it('should preserve merged editorData for queued rich text messages', () => {
       const firstParagraph = {
         children: [

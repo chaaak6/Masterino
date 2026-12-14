@@ -3,6 +3,7 @@ import type { AgentStreamEvent } from '@lobechat/heterogeneous-agents/spawn';
 export interface IngestSink {
   finish: (params: {
     error?: { message: string; type: string };
+    final?: true;
     result: 'cancelled' | 'error' | 'success';
     sessionId?: string;
   }) => Promise<void>;

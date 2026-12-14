@@ -128,6 +128,7 @@ type ChatStreamInputParams = Partial<Omit<ChatStreamPayload, 'messages'>> & {
 
 interface FetchAITaskResultParams extends FetchSSEOptions {
   abortController?: AbortController;
+  managedServiceTask?: FetchOptions['managedServiceTask'];
   onError?: (e: Error, rawError?: any) => void;
   /**
    * Loading state change handler function
@@ -138,6 +139,7 @@ interface FetchAITaskResultParams extends FetchSSEOptions {
    * Request object
    */
   params: ChatStreamInputParams;
+  serviceModelsRevision?: string;
   trace?: TracePayload;
 }
 
@@ -441,13 +443,18 @@ class ChatService {
     if (result.kind === 'success') return result.value;
 
     const evaluation = result.evaluations.at(-1);
+    const duplicate = result.decision.code === 'DUPLICATE_REQUEST';
     const error = {
       body: {
         contextBudget: { decision: result.decision, trace: evaluation?.trace },
         contextBudgetAttemptState: result.attemptState,
       },
-      message: `The final request exceeds the context window for model "${finalPayload.model}".`,
-      type: AgentRuntimeErrorType.ExceededContextWindow,
+      message: duplicate
+        ? 'The Agent stopped before sending a repeated request.'
+        : `The final request exceeds the context window for model "${finalPayload.model}".`,
+      type: duplicate
+        ? AgentRuntimeErrorType.AgentRuntimeError
+        : AgentRuntimeErrorType.ExceededContextWindow,
     };
     await providerOptions.onErrorHandle?.(error);
     await providerOptions.onFinish?.('', { type: 'error' });
@@ -550,7 +557,7 @@ class ChatService {
     /**
      * Use browser agent runtime
      */
-    const enableFetchOnClient = isEnableFetchOnClient(provider);
+    const enableFetchOnClient = !options?.managedServiceTask && isEnableFetchOnClient(provider);
 
     let fetcher: typeof fetch | undefined = undefined;
 
@@ -585,7 +592,13 @@ class ChatService {
     const headers = await createHeaderWithAuth({
       headers: {
         'Content-Type': 'application/json',
+        ...(options?.serviceModelsRevision && {
+          'X-Masterino-Service-Revision': options.serviceModelsRevision,
+        }),
         ...traceHeader,
+        ...(options?.managedServiceTask && {
+          'X-Masterino-Service-Task': options.managedServiceTask,
+        }),
         ...(agentId && { [REQUEST_AGENT_ID_HEADER]: agentId }),
         ...(requestTrigger && { [REQUEST_TRIGGER_HEADER]: requestTrigger }),
         ...(topicId && { [REQUEST_TOPIC_ID_HEADER]: topicId }),
@@ -632,6 +645,8 @@ class ChatService {
 
   fetchPresetTaskResult = async ({
     params,
+    managedServiceTask,
+    serviceModelsRevision,
     onMessageHandle,
     onFinish,
     onError,
@@ -669,6 +684,8 @@ class ChatService {
           onErrorHandle: (error) => {
             errorHandle(new Error(error.message), error);
           },
+          managedServiceTask,
+          serviceModelsRevision,
           onFinish,
           onMessageHandle,
           signal: abortController?.signal,

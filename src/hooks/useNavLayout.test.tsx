@@ -79,13 +79,13 @@ describe('useNavLayout', () => {
     expect(memoryItem?.hidden).toBe(true);
   });
 
-  it('enables generation while greying unavailable navigation entries', async () => {
+  it('enables tasks and generation while greying unavailable navigation entries', async () => {
     const { useNavLayout } = await import('./useNavLayout');
     const { result } = renderHook(() => useNavLayout());
 
     const entries = [...result.current.topNavItems, ...result.current.bottomMenuItems];
 
-    expect(entries.find((item) => item.key === 'tasks')).toMatchObject({ disabled: true });
+    expect(entries.find((item) => item.key === 'tasks')).toMatchObject({ disabled: false });
     expect(entries.find((item) => item.key === 'pages')).toMatchObject({ disabled: true });
     expect(entries.find((item) => item.key === 'image')).toMatchObject({ disabled: false });
     expect(entries.find((item) => item.key === 'community')).toMatchObject({ disabled: false });

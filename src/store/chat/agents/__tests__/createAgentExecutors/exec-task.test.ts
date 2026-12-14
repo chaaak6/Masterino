@@ -424,7 +424,10 @@ describe('exec_sub_agent executor', () => {
       });
 
       // Then
-      expect(result.newState.messages).toEqual(updatedMessages);
+      expect(result.newState.messages).toEqual([
+        ...updatedMessages,
+        expect.objectContaining({ content: 'Done', id: 'task_msg_1', role: 'task' }),
+      ]);
     });
   });
 

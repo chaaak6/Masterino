@@ -161,6 +161,7 @@ export default {
   'compression.inProgress': 'Compressing context…',
   'compression.inProgressHint':
     'Earlier messages are being summarized so the conversation can continue.',
+  'compression.marker': 'Messages compressed',
   'compression.summary': 'Summary',
   'confirmClearCurrentMessages':
     'You are about to clear the current conversation messages. Once cleared, they cannot be retrieved. Please confirm your action.',
@@ -328,11 +329,13 @@ export default {
   'input.costEstimate.tooltip':
     'Estimated from current context, tools, and model pricing. Actual cost may vary.',
   'input.disclaimer': 'Agents can make mistakes. Use your judgment for critical info.',
+  'input.invalidResponse':
+    'The server returned an unexpected response. Check the conversation before retrying.',
   'input.errorMsg': 'Send failed: {{errorMsg}}. Retry, or send again later.',
   'input.uploadingFiles':
     'Files are still uploading or being analyzed. Send after processing finishes.',
   'input.inputCompletionError.desc':
-    'Input suggestions stopped after an error. Retry, or adjust the suggestion model in Settings.',
+    'Input suggestions are paused. Retry or send your message without suggestions.',
   'input.inputCompletionError.retry': 'Retry',
   'input.inputCompletionError.settings': 'Settings',
   'input.inputCompletionError.title': 'Input suggestions paused',
@@ -345,6 +348,8 @@ export default {
   'input.warpWithKey': 'Press <key/> to insert a line break',
   'inputQueue.delete': 'Delete',
   'inputQueue.edit': 'Edit',
+  'inputQueue.loadBranchError':
+    'The message was saved, but its branch history could not be loaded. Refresh the conversation and retry the reply.',
   'inputQueue.sendNow': 'Send now (interrupts current run)',
   'intentUnderstanding.title': 'Understanding your intent...',
   'inviteMembers': 'Invite members',
@@ -888,8 +893,11 @@ export default {
   'taskDetail.cancelSchedule': 'Cancel schedule',
   'taskDetail.nextRunCountdown': 'Next run in {{countdown}}',
   'taskDetail.pauseTask': 'Pause task',
+  'taskDetail.pausedForDependencyCheckpoint':
+    'Waiting at a checkpoint. Run the task when you’re ready.',
   'taskDetail.rerunTask': 'Re-run task',
   'taskDetail.runNow': 'Run now',
+  'taskDetail.runPausedWithError': 'The task paused after an error. Try running it again.',
   'taskDetail.runTask': 'Run',
   'taskDetail.stopTask': 'Stop task',
   'taskDetail.navigation': 'Navigation',

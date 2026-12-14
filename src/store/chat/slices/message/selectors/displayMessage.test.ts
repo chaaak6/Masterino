@@ -10,7 +10,7 @@ import { messageMapKey } from '@/store/chat/utils/messageMapKey';
 import { createServerConfigStore } from '@/store/serverConfig/store';
 import { merge } from '@/utils/merge';
 
-import { displayMessageSelectors } from './displayMessage';
+import { displayMessageSelectors, getMainHistoryHeadId } from './displayMessage';
 
 vi.mock('i18next', () => ({
   t: vi.fn((key) => key), // Simplified mock return value
@@ -932,5 +932,26 @@ describe('displayMessageSelectors', () => {
       const result = displayMessageSelectors.findLastMessageId('mg_123456')(state as ChatStore);
       expect(result).toBe('msg-999');
     });
+  });
+});
+
+describe('selected history head', () => {
+  it('uses the final stored reply when an older detached tool appears last in the page', () => {
+    const tool: UIChatMessage = {
+      content: 'earlier file result',
+      createdAt: 1020,
+      id: 'tool-1020',
+      parentId: 'outside-the-page',
+      role: 'tool',
+      updatedAt: 1100,
+    };
+    const reply: UIChatMessage = {
+      content: 'latest confirmed reply',
+      createdAt: 1054,
+      id: 'reply-1054',
+      role: 'assistant',
+      updatedAt: 1054,
+    };
+    expect(getMainHistoryHeadId([reply, tool], [tool, reply])).toBe(reply.id);
   });
 });

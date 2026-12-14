@@ -19,8 +19,9 @@ const createHarness = () => {
       },
     },
     messages: {
-      commitResult: async () => {
+      commitResult: async ({ result }) => {
         calls.push('commit');
+        return { content: result.content ?? '' };
       },
       ensurePrepared: async ({ messageId }) => {
         calls.push('ensure');
@@ -288,10 +289,11 @@ describe('ToolCallLifecycle', () => {
     const { calls, dependencies } = createHarness();
     let commitAttempt = 0;
     const slept: number[] = [];
-    dependencies.messages.commitResult = async () => {
+    dependencies.messages.commitResult = async ({ result }) => {
       calls.push('commit');
       commitAttempt += 1;
       if (commitAttempt < 3) throw new Error('result gateway unavailable');
+      return { content: result.content ?? '' };
     };
     dependencies.retry = {
       attemptTimeoutMs: 10_000,

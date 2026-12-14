@@ -971,6 +971,21 @@ export class TopicModel {
       .returning();
   };
 
+  setRunningOperationDeviceProcess = async (id: string, operationId: string, pid: number) =>
+    this.db
+      .update(topics)
+      .set({
+        metadata: sql<ChatTopicMetadata>`jsonb_set(${topics.metadata}, '{runningOperation,deviceProcessId}', to_jsonb(${pid}::int))`,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(topics.id, id),
+          this.ownership(),
+          eq(sql<string>`${topics.metadata}->'runningOperation'->>'operationId'`, operationId),
+        ),
+      );
+
   /**
    * Finish one persisted runtime without racing a newer run on the same topic.
    *

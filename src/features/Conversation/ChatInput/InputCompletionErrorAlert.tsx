@@ -3,7 +3,6 @@
 import { Alert, Button, Flexbox } from '@lobehub/ui';
 import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
 
 import { useBusinessInputCompletionErrorAlert } from '@/business/client/hooks/useBusinessInputCompletionErrorAlert';
 import { selectors as chatInputSelectors, useChatInputStore } from '@/features/ChatInput/store';
@@ -20,14 +19,9 @@ const InputCompletionErrorAlertContent = memo<{
   });
 
   const action = businessAlert.action ?? (
-    <Flexbox horizontal align={'center'} gap={8} wrap={'wrap'}>
-      <Button size={'small'} type={'primary'} onClick={clearInputCompletionError}>
-        {t('input.inputCompletionError.retry')}
-      </Button>
-      <Link to={'/settings/service-model'}>
-        <Button size={'small'}>{t('input.inputCompletionError.settings')}</Button>
-      </Link>
-    </Flexbox>
+    <Button size={'small'} type={'primary'} onClick={clearInputCompletionError}>
+      {t('input.inputCompletionError.retry')}
+    </Button>
   );
 
   return (

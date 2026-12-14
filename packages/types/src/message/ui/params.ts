@@ -30,9 +30,12 @@ export interface CreateMessageParams extends Partial<
   fileChunks?: MessageSemanticSearchChunk[];
   files?: string[];
   groupId?: string;
+  /** Set false to return only the inserted row for a paged timeline. */
+  includeTimelineSnapshot?: boolean;
   model?: string;
   provider?: string;
   role: CreateMessageRoleType;
+  selectReply?: boolean;
   /**
    * @deprecated Use agentId instead
    */
@@ -71,6 +74,7 @@ export interface CreateNewMessageParams {
 
   // ========== Required fields ==========
   role: CreateMessageRoleType;
+  selectReply?: boolean;
   targetId?: string | null;
 
   threadId?: string;
@@ -156,8 +160,9 @@ export interface SendMessageParams {
    */
   pageSelections?: PageSelection[];
   /**
-   * Parent message ID for the new message.
-   * If not provided, will be calculated from messages list.
+   * Persisted parent row ID for the new message. Choose the last row of an
+   * assistant group to insert after the whole displayed turn.
+   * If omitted, the current conversation determines the parent.
    */
   parentId?: string;
 }
@@ -207,6 +212,8 @@ export const CreateNewMessageParamsSchema = z
     plugin: ChatPluginPayloadSchema.optional(),
     // Grouping
     parentId: z.string().optional(),
+    includeTimelineSnapshot: z.boolean().optional(),
+    selectReply: z.boolean().optional(),
     groupId: z.string().nullable().optional(),
     // Context
     topicId: z.string().nullable().optional(),

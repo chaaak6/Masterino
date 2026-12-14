@@ -242,7 +242,7 @@ const findLastBlockId = (block: AssistantContentBlock | undefined): string | und
  * Recursively finds the last message ID in a message tree
  * Resolves virtual task and compression groups to persisted messages.
  */
-const findLastMessageIdRecursive = (node: UIChatMessage | undefined): string | undefined => {
+export const getPersistedMessageTailId = (node: UIChatMessage | undefined): string | undefined => {
   if (!node) return undefined;
 
   // Batch task wrappers exist only in the display list.
@@ -257,7 +257,7 @@ const findLastMessageIdRecursive = (node: UIChatMessage | undefined): string | u
   // Priority 2: Check tools for result message ID
   if (node.tools && node.tools.length > 0) {
     const lastTool = node.tools.at(-1);
-    return lastTool?.result_msg_id;
+    return lastTool?.result_msg_id ?? node.id;
   }
 
   // Priority 3: For compressedGroup, return lastMessageId instead of group ID
@@ -270,12 +270,34 @@ const findLastMessageIdRecursive = (node: UIChatMessage | undefined): string | u
 };
 
 /**
+ * A partial page can show detached tool results in a different order from their
+ * creation. Resolve each selected block to its stored row and use the latest
+ * conversational block. A detached tool cannot serve as the next turn's parent.
+ */
+export const getMainHistoryHeadId = (
+  display: readonly UIChatMessage[],
+  persisted: readonly UIChatMessage[],
+): string | undefined => {
+  const byId = new Map(persisted.map((row) => [row.id, row]));
+  let latest: UIChatMessage | undefined;
+  for (const row of display) {
+    if (row.role === 'tool') continue;
+    const id = getPersistedMessageTailId(row);
+    const candidate = id && !id.startsWith('tmp_') ? byId.get(id) : undefined;
+    if (!candidate) continue;
+    const createdAt = new Date(candidate.createdAt).getTime();
+    if (!latest || createdAt >= new Date(latest.createdAt).getTime()) latest = candidate;
+  }
+  return latest?.id;
+};
+
+/**
  * Finds the last (deepest) message ID from a display message
  * Recursively traverses children and tools to find the actual last message
  */
 const findLastMessageId = (id: string) => (s: ChatStoreState) => {
   const message = getDisplayMessageById(id)(s);
-  return findLastMessageIdRecursive(message);
+  return getPersistedMessageTailId(message);
 };
 
 // ============= Inbox Selectors ========== //

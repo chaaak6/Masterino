@@ -1,4 +1,5 @@
 import { Button, DropdownMenu, Flexbox, Text } from '@lobehub/ui';
+import { toast } from '@lobehub/ui/base-ui';
 import { Space } from 'antd';
 import { CalendarOffIcon, ChevronDown, PlayIcon, RotateCcwIcon } from 'lucide-react';
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
@@ -24,10 +25,9 @@ const formatCountdown = (msRemaining: number): string => {
   return `${padTime(minutes)}:${padTime(seconds)}`;
 };
 
-const TaskDetailRunPauseAction = memo(() => {
+const TaskRunControls = memo(({ taskId }: { taskId?: string }) => {
   const { t } = useTranslation('chat');
   const { allowed: canEditTask, reason } = usePermission('create_content');
-  const taskId = useTaskStore(taskDetailSelectors.activeTaskId);
   const canRun = useTaskStore(taskDetailSelectors.canRunActiveTask);
   const canPause = useTaskStore(taskDetailSelectors.canPauseActiveTask);
   const status = useTaskStore(taskDetailSelectors.activeTaskStatus);
@@ -45,14 +45,22 @@ const TaskDetailRunPauseAction = memo(() => {
   const setAutomationMode = useTaskStore((s) => s.setAutomationMode);
 
   const [isStarting, setIsStarting] = useState(false);
+  const [isStopping, setIsStopping] = useState(false);
   const [isCancellingSchedule, setIsCancellingSchedule] = useState(false);
   const [isRunningNow, setIsRunningNow] = useState(false);
 
   const handleRunOrPause = useCallback(async () => {
-    if (!canEditTask) return;
+    if (!canEditTask || isStopping) return;
     if (!taskId) return;
     if (canPause) {
-      await updateTaskStatus(taskId, 'paused');
+      setIsStopping(true);
+      try {
+        await updateTaskStatus(taskId, 'paused');
+      } catch {
+        toast.error(t('taskDetail.updateFailed'));
+      } finally {
+        setIsStopping(false);
+      }
       return;
     }
     if (!canRun) return;
@@ -75,6 +83,8 @@ const TaskDetailRunPauseAction = memo(() => {
     updateTask,
     updateTaskStatus,
     canEditTask,
+    isStopping,
+    t,
   ]);
 
   const handleRunNow = useCallback(async () => {
@@ -133,6 +143,14 @@ const TaskDetailRunPauseAction = memo(() => {
     scheduleTimezone,
     nowMs,
   ]);
+
+  if (isStopping) {
+    return (
+      <Button disabled loading>
+        {t('taskDetail.stopTask')}
+      </Button>
+    );
+  }
 
   if (isScheduled) {
     return (
@@ -213,6 +231,11 @@ const TaskDetailRunPauseAction = memo(() => {
       {runLabel}
     </Button>
   );
+});
+
+const TaskDetailRunPauseAction = memo(() => {
+  const taskId = useTaskStore(taskDetailSelectors.activeTaskId);
+  return <TaskRunControls key={taskId} taskId={taskId} />;
 });
 
 export default TaskDetailRunPauseAction;

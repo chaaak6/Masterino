@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
-import { __testing, sharedModulePreload } from './sharedRendererConfig';
+import { __testing, sharedModulePreload, sharedOptimizeDeps } from './sharedRendererConfig';
+
+describe('sharedOptimizeDeps', () => {
+  it('prebundles both UI entry points so lazy routes share the same motion context', () => {
+    expect(sharedOptimizeDeps.include).toEqual(
+      expect.arrayContaining(['@lobehub/ui', '@lobehub/ui/base-ui']),
+    );
+  });
+});
 
 describe('sharedModulePreload', () => {
   it('keeps vendor modulepreload dependencies while excluding i18n chunks', () => {

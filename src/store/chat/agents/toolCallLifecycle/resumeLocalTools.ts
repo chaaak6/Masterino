@@ -1,4 +1,5 @@
 import { localSystemExecutor } from '@lobechat/builtin-tool-local-system/client/executor';
+import { parse } from '@lobechat/conversation-flow';
 import type { ChatMessageError, ConversationContext, UIChatMessage } from '@lobechat/types';
 import { t } from 'i18next';
 
@@ -23,8 +24,10 @@ export const resumeLocalTools = async (
   get: () => ChatStore,
   context: ConversationContext,
   messages: UIChatMessage[],
+  paged = false,
 ): Promise<void> => {
-  if (!context.topicId || !context.agentId) return;
+  const { topicId } = context;
+  if (!topicId || !context.agentId) return;
   const key = messageMapKey(context);
   const hasRunningOperation = (except?: string) =>
     Object.values(get().operations).some(
@@ -41,20 +44,64 @@ export const resumeLocalTools = async (
   );
   if (tickets.length === 0) return;
   const byId = new Map(tickets.map((ticket) => [ticket.messageId, ticket]));
-  const pending = messages.filter(
-    (message) =>
-      message.role === 'tool' &&
-      message.plugin?.identifier === 'lobe-local-system' &&
-      byId.get(message.id)?.trace.toolCallId === message.tool_call_id &&
-      Boolean(message.metadata?.toolLifecycle?.intentFingerprint),
-  );
-  const last = pending.at(-1);
-  const parent = messages.find((message) => message.id === last?.parentId);
-  if (!last || !parent) return;
+  const findPending = (rows: UIChatMessage[]) =>
+    rows.findLast(
+      (message) =>
+        message.role === 'tool' &&
+        message.plugin?.identifier === 'lobe-local-system' &&
+        byId.get(message.id)?.trace.toolCallId === message.tool_call_id &&
+        Boolean(message.metadata?.toolLifecycle?.intentFingerprint),
+    );
 
-  const siblings = messages.filter(
-    (message) => message.role === 'tool' && message.parentId === parent.id,
-  );
+  let historyPage = messages;
+  let last = findPending(historyPage);
+  if (paged && !last) {
+    recovering.add(key);
+    try {
+      // A cached first page can precede the execution ticket. Revalidate the
+      // selected branch before deciding the interrupted tool is absent.
+      historyPage = (await messageService.getHistoryPage({ groupId: context.groupId, topicId }))
+        .messages;
+      last = findPending(historyPage);
+    } catch {
+      return;
+    } finally {
+      recovering.delete(key);
+    }
+  }
+  if (!last?.parentId) return;
+
+  const parentId = last.parentId;
+  const getBatch = (rows: UIChatMessage[]) => {
+    const parent = rows.find(({ id }) => id === parentId);
+    const siblings = rows.filter((row) => row.role === 'tool' && row.parentId === parentId);
+    const missingSibling = parent?.tools?.some(
+      ({ id }) => !siblings.some(({ tool_call_id }) => tool_call_id === id),
+    );
+    return { missingSibling, parent, siblings };
+  };
+
+  let batch = getBatch(historyPage);
+  if (paged && (!batch.parent || batch.missingSibling)) {
+    recovering.add(key);
+    try {
+      // A large tool batch can straddle the first history page. Read the
+      // stored exchange without mounting older rows in the conversation.
+      const rows = await messageService.getAgentHistoryWithFallback({
+        historyHeadId: last.id,
+        topicId,
+      });
+      batch = getBatch(rows);
+    } catch {
+      // Keep execution tickets so a later fetch can still recover the batch.
+      return;
+    } finally {
+      recovering.delete(key);
+    }
+  }
+  const { missingSibling, parent, siblings } = batch;
+  if (!parent || hasRunningOperation()) return;
+
   const siblingIds = new Set(siblings.map(({ id }) => id));
   const forgetBatch = () => {
     for (const { id } of siblings) {
@@ -71,9 +118,6 @@ export const resumeLocalTools = async (
         (message.role === 'assistant' && message.parentId && siblingIds.has(message.parentId)),
     );
   };
-  const missingSibling = parent.tools?.some(
-    (call) => !siblings.some((message) => message.tool_call_id === call.id),
-  );
   const recovered = new Set(
     siblings
       .filter((message) => message.metadata?.toolLifecycle?.resultFingerprint)
@@ -144,9 +188,9 @@ export const resumeLocalTools = async (
       } catch (error) {
         // An acknowledgement can be lost with the old renderer. The server's
         // matching attempt takes precedence, including an already archived result.
-        const saved = (await messageService.getMessages(context)).find(
-          ({ id }) => id === message.id,
-        );
+        const saved = paged
+          ? await messageService.getMessageById(message.id)
+          : (await messageService.getMessages(context)).find(({ id }) => id === message.id);
         const receipt = saved?.metadata?.toolLifecycle;
         if (receipt?.executionAttemptId !== ticket.recoveryId || !receipt.resultFingerprint)
           throw error;
@@ -158,11 +202,13 @@ export const resumeLocalTools = async (
       return;
     }
     stage = 'refresh-messages';
-    const refreshed = await messageService.getMessages(context);
+    const refreshed = paged
+      ? (await messageService.getHistoryPage({ groupId: context.groupId, topicId })).messages
+      : await messageService.getMessages(context);
     signal.throwIfAborted();
     const anotherRun = hasRunningOperation(operationId);
     const superseded =
-      wasSuperseded(messages) ||
+      wasSuperseded(historyPage) ||
       wasSuperseded(refreshed) ||
       wasSuperseded(get().dbMessagesMap[key] ?? []);
     const stopped =
@@ -216,15 +262,25 @@ export const resumeLocalTools = async (
           refreshed.find((message) => message.id === id)?.metadata?.toolLifecycle
             ?.resultFingerprint,
       );
-    if (!anotherRun && !superseded) get().replaceMessages(refreshed, { context });
-    get().completeOperation(operationId);
+    if (!paged && !anotherRun && !superseded) get().replaceMessages(refreshed, { context });
     if (!anotherRun && !superseded && !stopped && completeBatch) {
       activeMessage = siblings.at(-1)!;
       stage = 'continue-model';
+      const history = paged
+        ? parse(
+            await messageService.getAgentHistoryWithFallback({
+              historyHeadId: activeMessage.id,
+              topicId,
+            }),
+          ).flatList
+        : (get().messagesMap[key] ?? refreshed);
+      signal.throwIfAborted();
+      get().completeOperation(operationId);
+      if (paged && hasRunningOperation(operationId)) return;
       logToolHandoff('renderer_recovery_continuing', correlate(activeMessage));
       await get().executeClientAgent({
         context,
-        messages: get().messagesMap[key] ?? refreshed,
+        messages: history,
         parentMessageId: activeMessage.id,
         parentMessageType: 'tool',
         workingModel:
@@ -232,6 +288,8 @@ export const resumeLocalTools = async (
             ? { model: parent.model, provider: parent.provider }
             : undefined,
       });
+    } else {
+      get().completeOperation(operationId);
     }
     if (completeBatch || superseded || stopped) forgetBatch();
   } catch (error) {

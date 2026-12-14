@@ -82,6 +82,7 @@ export interface AgentState {
    * Used as fallback when call_llm instruction doesn't specify model/provider
    */
   modelRuntimeConfig?: {
+    compressionModelUnavailable?: boolean;
     model: string;
     provider: string;
     /**

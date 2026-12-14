@@ -1,5 +1,6 @@
 export type ContextBudgetFailCode =
   | 'NO_CANDIDATES'
+  | 'DUPLICATE_REQUEST'
   | 'RETRY_EXHAUSTED'
   | 'SUMMARY_FAILED'
   | 'TAIL_TOO_LARGE';
@@ -92,6 +93,7 @@ export type ContextCompressionOutcome =
 /** Redacted observability record: it carries ids/counts, never message or attachment content. */
 export interface ContextBudgetTrace {
   attempt: CompressionAttempt;
+  budgetTokens?: number;
   decision: ContextBudgetDecision;
   effectiveWindowSource: string;
   effectiveWindowTokens: number;
@@ -100,10 +102,15 @@ export interface ContextBudgetTrace {
   operationId: string;
   payloadFingerprint: ContextPayloadFingerprint;
   providerId: string;
+  /** Full prompt capacity after reserving output, independent of the soft compression threshold. */
+  windowPromptTokens?: number;
 }
 
 const actionsForFailure = (code: ContextBudgetFailCode): ContextBudgetAction[] => {
   switch (code) {
+    case 'DUPLICATE_REQUEST': {
+      return [];
+    }
     case 'TAIL_TOO_LARGE': {
       return ['truncate_tool_results', 'detach_attachments', 'switch_model', 'fork_topic'];
     }
@@ -153,7 +160,7 @@ export const decideContextBudget = (input: DecideContextBudgetInput): ContextBud
 
   if (input.trigger !== 'manual' && input.promptTokens <= input.budgetTokens) {
     if (input.sentPayloadFingerprints?.includes(input.payloadFingerprint)) {
-      return fail('RETRY_EXHAUSTED', input.offending);
+      return fail('DUPLICATE_REQUEST', input.offending);
     }
     return {
       kind: 'send',

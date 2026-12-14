@@ -339,7 +339,7 @@ const cases: AcceptanceCase[] = [
           code: 'NO_CANDIDATES',
         },
         {
-          actions: ['retry_compression', 'switch_compression_model', 'switch_model', 'fork_topic'],
+          actions: ['retry_compression', 'switch_model', 'fork_topic'],
           code: 'SUMMARY_FAILED',
         },
         { actions: ['switch_model', 'fork_topic'], code: 'RETRY_EXHAUSTED' },
@@ -348,9 +348,7 @@ const cases: AcceptanceCase[] = [
         observed.cards.map(({ actions, code }) => [code, actions]),
       );
       expect(cardsByCode.NO_CANDIDATES).not.toContain('retry_compression');
-      expect(cardsByCode.SUMMARY_FAILED).toEqual(
-        expect.arrayContaining(['retry_compression', 'switch_compression_model']),
-      );
+      expect(cardsByCode.SUMMARY_FAILED).toContain('retry_compression');
       expect(cardsByCode.RETRY_EXHAUSTED).not.toContain('retry_compression');
       for (const secret of observed.secrets) expect(observed.diagnostics).not.toContain(secret);
     },

@@ -572,7 +572,11 @@ export function registerTaskCommand(program: Command) {
             log.error(`Invalid status "${options.status}". Must be one of: ${valid.join(', ')}`);
             return;
           }
-          const result = await client.task.updateStatus.mutate({ id, status: options.status });
+          const result = await client.task.updateStatus.mutate({
+            id,
+            status: options.status,
+            ...(options.status === 'running' && { trackManually: true }),
+          });
           log.info(`${pc.bold(result.data.identifier)} → ${options.status}`);
           return;
         }

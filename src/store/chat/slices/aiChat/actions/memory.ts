@@ -30,8 +30,9 @@ export class ChatMemoryActionImpl {
 
     let historySummary = '';
     await chatService.fetchPresetTaskResult({
-      onFinish: async (text) => {
-        historySummary = text;
+      managedServiceTask: 'historyCompress',
+      onFinish: async (text, { type }) => {
+        if (type === 'done') historySummary = text.trim();
       },
       params: { ...chainSummaryHistory(messages), model, provider, stream: false },
       trace: {
@@ -41,6 +42,7 @@ export class ChatMemoryActionImpl {
       },
     });
 
+    if (!historySummary) return;
     await topicService.updateTopic(topicId, {
       historySummary,
       metadata: { model, provider },

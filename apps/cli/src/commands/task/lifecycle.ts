@@ -30,24 +30,16 @@ export function registerLifecycleCommands(task: Command) {
       ) => {
         const client = await getTrpcClient();
 
-        // Check if already running
-        const taskDetail = await client.task.find.query({ id });
-
-        if (taskDetail.data.status === 'running') {
-          log.info(`Task ${pc.bold(taskDetail.data.identifier)} is already running.`);
+        if (options.run === false) {
+          const result = await client.task.updateStatus.mutate({
+            id,
+            status: 'running',
+            trackManually: true,
+          });
+          log.info(
+            `Task ${pc.bold(result.data.identifier)} marked in progress for manual tracking.`,
+          );
           return;
-        }
-
-        const statusResult = await client.task.updateStatus.mutate({ id, status: 'running' });
-        log.info(`Task ${pc.bold(statusResult.data.identifier)} started.`);
-
-        // Auto-run unless --no-run
-        if (options.run === false) return;
-
-        // Default agent to inbox if not assigned
-        if (!taskDetail.data.assigneeAgentId) {
-          await client.task.update.mutate({ assigneeAgentId: 'inbox', id });
-          log.info(`Assigned default agent: ${pc.dim('inbox')}`);
         }
 
         const result = (await client.task.run.mutate({
@@ -59,6 +51,7 @@ export function registerLifecycleCommands(task: Command) {
           log.error(`Failed to run task: ${result.error || result.message || 'Unknown error'}`);
           process.exit(1);
         }
+        log.info(`Task ${pc.bold(result.taskIdentifier)} started.`);
 
         log.info(
           `Operation: ${pc.dim(result.operationId)} · Topic: ${pc.dim(result.topicId || 'n/a')}`,
@@ -214,8 +207,8 @@ export function registerLifecycleCommands(task: Command) {
     .description('Resume a paused task')
     .action(async (id: string) => {
       const client = await getTrpcClient();
-      const result = await client.task.updateStatus.mutate({ id, status: 'running' });
-      log.info(`Task ${pc.bold(result.data.identifier)} resumed.`);
+      const result = await client.task.run.mutate({ id });
+      log.info(`Task ${pc.bold(result.taskIdentifier)} resumed.`);
     });
 
   // ── complete ──────────────────────────────────────────────

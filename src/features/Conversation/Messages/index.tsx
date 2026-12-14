@@ -48,6 +48,7 @@ export interface MessageItemProps {
   enableHistoryDivider?: boolean;
   endRender?: ReactNode;
   footerRender?: ReactNode;
+  hasOlderMessages?: boolean;
   id: string;
   index: number;
   inPortalThread?: boolean;
@@ -62,6 +63,7 @@ const MessageItem = memo<MessageItemProps>(
     id,
     endRender,
     footerRender,
+    hasOlderMessages,
     disableEditing,
     inPortalThread = false,
     index,
@@ -190,7 +192,14 @@ const MessageItem = memo<MessageItemProps>(
         }
 
         case 'tool': {
-          return <ToolMessage disableEditing={disableEditing} id={id} index={index} />;
+          return (
+            <ToolMessage
+              disableEditing={disableEditing}
+              hasOlderMessages={hasOlderMessages}
+              id={id}
+              index={index}
+            />
+          );
         }
 
         case 'verify': {
@@ -199,7 +208,16 @@ const MessageItem = memo<MessageItemProps>(
       }
 
       return null;
-    }, [role, defaultWorkflowExpandLevel, disableEditing, footerRender, id, index, isLatestItem]);
+    }, [
+      role,
+      defaultWorkflowExpandLevel,
+      disableEditing,
+      footerRender,
+      hasOlderMessages,
+      id,
+      index,
+      isLatestItem,
+    ]);
 
     if (!role) return;
 

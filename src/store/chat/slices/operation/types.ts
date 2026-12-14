@@ -250,6 +250,7 @@ export interface QueuedMessage {
   id: string;
   interruptMode: 'soft' | 'hard';
   metadata?: MessageMetadata;
+  parentId?: string;
 }
 
 /**
@@ -263,6 +264,7 @@ export interface MergedQueuedMessage {
   filesPreview: QueuedFile[];
   forceRuntime?: 'client' | 'gateway' | 'hetero';
   metadata?: MessageMetadata;
+  parentId?: string;
 }
 
 const createTextNode = (text: string) => ({
@@ -375,6 +377,7 @@ export const mergeQueuedMessages = (messages: QueuedMessage[]): MergedQueuedMess
     filesPreview: sorted.flatMap((m) => m.filesPreview ?? []),
     ...(forceRuntime ? { forceRuntime } : {}),
     metadata,
+    ...(sorted[0]?.parentId ? { parentId: sorted[0].parentId } : {}),
   };
 };
 

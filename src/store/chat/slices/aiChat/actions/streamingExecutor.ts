@@ -76,6 +76,7 @@ import { getTaskStoreState } from '@/store/task';
 import { pageAgentRuntime } from '@/store/tool/slices/builtin/executors/lobe-page-agent';
 import { type StoreSetter } from '@/store/types';
 import { toolInterventionSelectors } from '@/store/user/selectors';
+import { managedServiceModelProjection } from '@/store/user/slices/settings/selectors/systemAgent';
 import { getUserStoreState } from '@/store/user/store';
 
 import { topicSelectors } from '../../../selectors';
@@ -448,11 +449,11 @@ export class StreamingExecutorActionImpl {
     const userInterventionConfig = getClientInterventionConfig(executionContext.approvalMode);
 
     // Build modelRuntimeConfig for compression and other runtime features
-    const compressionModelId =
-      agentConfigData.chatConfig?.compressionModelId ?? agentConfigData.model;
+    const managedCompression =
+      managedServiceModelProjection(getUserStoreState())?.assignments.historyCompress;
     const modelRuntimeConfig = {
-      compressionModel: {
-        model: compressionModelId,
+      compressionModel: managedCompression ?? {
+        model: agentConfigData.chatConfig?.compressionModelId ?? agentConfigData.model,
         provider: agentConfigData.provider!,
       },
       model: agentConfigData.model,
@@ -488,7 +489,8 @@ export class StreamingExecutorActionImpl {
       | ModelCatalogSnapshot
       | undefined;
     const compressionModelCatalogSnapshot =
-      modelRuntimeConfig.compressionModel.model === modelRuntimeConfig.model
+      modelRuntimeConfig.compressionModel.model === modelRuntimeConfig.model &&
+      modelRuntimeConfig.compressionModel.provider === modelRuntimeConfig.provider
         ? modelCatalogSnapshot
         : existingCompressionSnapshot?.operationId === stateOperationId &&
             existingCompressionSnapshot.entry.modelId ===
@@ -645,7 +647,9 @@ export class StreamingExecutorActionImpl {
     parentMessageId: string;
     parentMessageType: 'user' | 'assistant' | 'tool';
     parentOperationId?: string;
+    preserveRunBranch?: boolean;
     skipCreateFirstMessage?: boolean;
+    selectReply?: boolean;
     skillContext?: SkillProviderContext;
     isSubAgent?: boolean;
     /** Model binding captured by the submitting conversation. */
@@ -1033,7 +1037,8 @@ export class StreamingExecutorActionImpl {
       const modelRuntimeConfig = {
         model,
         provider: provider!,
-        compressionModel: {
+        compressionModel: managedServiceModelProjection(getUserStoreState())?.assignments
+          .historyCompress ?? {
           model: agentConfigData.chatConfig?.compressionModelId ?? model,
           provider: provider!,
         },
@@ -1093,7 +1098,9 @@ export class StreamingExecutorActionImpl {
           operationId,
           operationSkills,
           parentId: params.parentMessageId,
+          preserveRunBranch: params.preserveRunBranch,
           skipCreateFirstMessage: params.skipCreateFirstMessage,
+          selectReply: params.selectReply,
           toolsEngine, // Pass toolsEngine for dynamic tool injection via activateTools
         }),
         getOperation: (opId: string) => {

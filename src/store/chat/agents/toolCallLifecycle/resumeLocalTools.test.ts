@@ -120,6 +120,62 @@ it('syncs a recovered receipt and starts the next model step once', async () => 
   );
 });
 
+it('recovers a native batch whose calling assistant is on an older history page', async () => {
+  vi.spyOn(gatewayConnectionService, 'executeLocalToolCall').mockResolvedValue({
+    content: 'local output',
+    success: true,
+  });
+  const confirmed = {
+    ...tool,
+    content: 'local output',
+    metadata: {
+      toolLifecycle: { executionAttemptId: 'attempt-qa', resultFingerprint: 'confirmed' },
+    },
+  };
+  vi.spyOn(messageService, 'getHistoryPage').mockResolvedValue({ messages: [confirmed] });
+  vi.spyOn(messageService, 'getAgentHistoryWithFallback')
+    .mockResolvedValueOnce([assistant, tool])
+    .mockResolvedValueOnce([assistant, confirmed]);
+  const store = createStore();
+  rememberTicket();
+
+  await resumeLocalTools(() => store, context, [tool], true);
+
+  expect(commitResult).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      messageId: tool.id,
+      result: expect.objectContaining({ content: 'local output' }),
+    }),
+  );
+  expect(store.executeClientAgent).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ parentMessageId: tool.id }),
+  );
+  expect(store.replaceMessages).not.toHaveBeenCalled();
+});
+
+it('revalidates a cached page that predates the pending native receipt', async () => {
+  vi.spyOn(gatewayConnectionService, 'executeLocalToolCall').mockResolvedValue({
+    content: 'local output',
+    success: true,
+  });
+  const history = vi.spyOn(messageService, 'getHistoryPage').mockResolvedValue({
+    messages: [assistant, tool],
+  });
+  vi.spyOn(messageService, 'getAgentHistoryWithFallback').mockResolvedValue([assistant, tool]);
+  const store = createStore();
+  rememberTicket();
+
+  await resumeLocalTools(() => store, context, [assistant], true);
+
+  expect(history).toHaveBeenCalledTimes(2);
+  expect(commitResult).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ messageId: tool.id }),
+  );
+  expect(store.executeClientAgent).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ parentMessageId: tool.id }),
+  );
+});
+
 it('saves an old result without replacing a newer turn or starting the model', async () => {
   const native = vi.spyOn(gatewayConnectionService, 'executeLocalToolCall').mockResolvedValue({
     content: 'local output',

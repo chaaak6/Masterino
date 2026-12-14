@@ -230,7 +230,9 @@ export const buildRunLifecycle = (
       // 3. On success with queued messages: drain and re-trigger a new sendMessage.
       //    Only drain on success — on error the queue is preserved.
       if (runtimeStatus === 'done') {
-        const remainingQueued = get().drainQueuedMessages(contextKey);
+        const remainingQueued = get().drainQueuedMessages(contextKey, {
+          mergeCompatibleOnly: true,
+        });
         if (remainingQueued.length > 0) {
           const merged = mergeQueuedMessages(remainingQueued);
 
@@ -255,6 +257,7 @@ export const buildRunLifecycle = (
                 ...(merged.forceRuntime ? { forceRuntime: merged.forceRuntime } : {}),
                 message: mergedContent,
                 metadata: merged.metadata,
+                ...(merged.parentId ? { parentId: merged.parentId } : {}),
               })
               .catch((e: unknown) => {
                 console.error('[executeClientAgent] sendMessage for queued content failed:', e);

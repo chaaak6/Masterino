@@ -15,6 +15,12 @@ import { setNamespace } from '@/utils/storeDebug';
 
 import { dbMessageSelectors, displayMessageSelectors } from '../../../selectors';
 import { toggleBooleanList } from '../../../utils';
+import { messageMapKey } from '../../../utils/messageMapKey';
+import {
+  invalidateAllMessageWrites,
+  invalidateMessageWrites,
+  withMessageDeletion,
+} from '../utils/pendingMessageWrites';
 import { type OptimisticUpdateContext } from './optimisticUpdate';
 
 const n = setNamespace('m');
@@ -161,10 +167,11 @@ export class MessagePublicApiActionImpl {
 
     const ids = [message.id];
 
-    this.#get().internal_dispatchMessage({ type: 'deleteMessages', ids });
     const ctx = this.#get().internal_getConversationContext();
-    // CRUD operations pass agentId - backend handles sessionId mapping
-    const result = await messageService.removeMessages(ids, ctx);
+    const result = await withMessageDeletion(messageMapKey(ctx), ids, () => {
+      this.#get().internal_dispatchMessage({ type: 'deleteMessages', ids });
+      return messageService.removeMessages(ids, ctx);
+    });
     if (result?.success) await releaseLocalMessageAttachments([message]);
 
     if (result?.success && result.messages) {
@@ -219,6 +226,9 @@ export class MessagePublicApiActionImpl {
       await messageService.removeMessagesByAssistant(activeAgentId, activeTopicId);
     }
 
+    invalidateMessageWrites(
+      messageMapKey({ agentId: activeAgentId, groupId: activeGroupId, topicId: activeTopicId }),
+    );
     await releaseLocalMessageAttachments(localMessages);
     if (activeTopicId) {
       await topicService.removeTopic(activeTopicId);
@@ -234,6 +244,7 @@ export class MessagePublicApiActionImpl {
 
   clearAllMessages = async (): Promise<void> => {
     await messageService.removeAllMessages();
+    invalidateAllMessageWrites();
     // Clear messages directly since all messages are deleted
     this.#get().replaceMessages([]);
   };

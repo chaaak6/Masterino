@@ -47,8 +47,8 @@ export class TaskTopicModel {
     taskId: string,
     topicId: string,
     params: { operationId?: string; seq: number },
-  ): Promise<void> {
-    await this.db
+  ): Promise<boolean> {
+    const inserted = await this.db
       .insert(taskTopics)
       .values({
         operationId: params.operationId,
@@ -58,7 +58,9 @@ export class TaskTopicModel {
         userId: this.userId,
         workspaceId: this.workspaceId ?? null,
       })
-      .onConflictDoNothing();
+      .onConflictDoNothing()
+      .returning({ id: taskTopics.id });
+    return inserted.length > 0;
   }
 
   async updateStatus(taskId: string, topicId: string, status: string): Promise<void> {
@@ -73,25 +75,31 @@ export class TaskTopicModel {
   }
 
   /**
-   * Atomically cancel a topic only if it is still in `running` status.
+   * Set the terminal state without overwriting another completion or stop.
    * Returns true if a row was actually updated.
    */
-  async cancelIfRunning(taskId: string, topicId: string): Promise<boolean> {
+  async finishIfRunning(
+    taskId: string,
+    topicId: string,
+    status: 'canceled' | 'completed' | 'failed' | 'timeout' = 'canceled',
+    operationId?: string,
+  ): Promise<boolean> {
     const result = await this.db
       .update(taskTopics)
-      .set({ status: 'canceled' })
+      .set({ status })
       .where(
         and(
           eq(taskTopics.taskId, taskId),
           eq(taskTopics.topicId, topicId),
           eq(taskTopics.status, 'running'),
+          operationId ? eq(taskTopics.operationId, operationId) : undefined,
           this.ownership(),
         ),
       )
       .returning();
 
     const updated = result.length > 0;
-    if (updated) await this.markTopicEnded(topicId, 'canceled');
+    if (updated) await this.markTopicEnded(topicId, status);
     return updated;
   }
 

@@ -23,20 +23,17 @@ const isCurrentSendMessageLoading = (s: ChatStoreState) => {
   });
 };
 
-const isCurrentSendMessageError = (s: ChatStoreState) => {
-  const contextKey = messageMapKey({ agentId: s.activeAgentId, topicId: s.activeTopicId });
-  const operationIds = s.operationsByContext[contextKey] || [];
-
-  // Find the latest sendMessage operation with error
-  for (const opId of [...operationIds].reverse()) {
-    const op = s.operations[opId];
-    if (op && op.type === 'sendMessage' && op.metadata.inputSendErrorMsg) {
-      return op.metadata.inputSendErrorMsg;
-    }
-  }
-
-  return undefined;
+const sendMessageErrorForContext = (contextKey: string) => (s: ChatStoreState) => {
+  const ids = s.operationsByContext[contextKey];
+  // A retry supersedes the previous send, even when the retry has no error.
+  const latest = ids?.findLast((id) => s.operations[id]?.type === 'sendMessage');
+  return latest ? s.operations[latest].metadata.inputSendErrorMsg : undefined;
 };
+
+const isCurrentSendMessageError = (s: ChatStoreState) =>
+  sendMessageErrorForContext(messageMapKey({ agentId: s.activeAgentId, topicId: s.activeTopicId }))(
+    s,
+  );
 
 const isSendMessageLoadingForTopic = (topicKey: string) => (s: ChatStoreState) => {
   const operationIds = s.operationsByContext[topicKey] || [];
@@ -49,6 +46,7 @@ const isSendMessageLoadingForTopic = (topicKey: string) => (s: ChatStoreState) =
 };
 
 export const aiChatSelectors = {
+  sendMessageErrorForContext,
   isCurrentSendMessageError,
   isCurrentSendMessageLoading,
   isIntentUnderstanding,

@@ -15,6 +15,25 @@ export const getCompressionCandidateMessageIds = (messages: UIChatMessage[]) =>
     .map((message) => message.id)
     .filter(Boolean);
 
+/** Persisted row IDs represented inside a compressed group, including nested tool results. */
+export const getCompressedMessageIds = (group: UIChatMessage): string[] => {
+  if (group.compressedMessageIds) return group.compressedMessageIds;
+  const ids: string[] = [];
+  for (const message of group.compressedMessages ?? []) {
+    ids.push(message.id);
+    for (const tool of message.tools ?? []) {
+      if (tool.result_msg_id) ids.push(tool.result_msg_id);
+    }
+    for (const child of message.children ?? []) {
+      ids.push(child.id);
+      for (const tool of child.tools ?? []) {
+        if (tool.result_msg_id) ids.push(tool.result_msg_id);
+      }
+    }
+  }
+  return ids;
+};
+
 export const createPendingCompressedGroup = ({
   agentId,
   content = '...',

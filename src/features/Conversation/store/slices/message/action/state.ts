@@ -31,13 +31,13 @@ export interface MessageStateAction {
   internal_toggleMessageLoading: (loading: boolean, id: string) => void;
 
   /**
-   * Modify message content (with optimistic update)
+   * Modify message content and notify hooks after confirmation.
    */
   modifyMessageContent: (
     id: string,
     content: string,
     editorData?: Record<string, any> | null,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
 
   /**
    * Toggle compressed group expanded state
@@ -121,12 +121,18 @@ export const messageStateSlice: StateCreator<
     const originalContent = originalMessage?.content;
 
     // Update content
-    await get().updateMessageContent(id, content, editorData ? { editorData } : undefined);
+    const saved = await get().updateMessageContent(
+      id,
+      content,
+      editorData ? { editorData } : undefined,
+    );
+    if (!saved) return false;
 
     // ===== Hook: onMessageModified =====
     if (hooks.onMessageModified) {
       hooks.onMessageModified(id, content, originalContent);
     }
+    return true;
   },
 
   toggleCompressedGroupExpanded: async (id, expanded) => {

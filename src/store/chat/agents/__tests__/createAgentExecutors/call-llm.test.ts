@@ -33,6 +33,13 @@ vi.mock('@/services/chat', () => ({
   },
 }));
 
+vi.mock('@/libs/trpc/client', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  lambdaClient: {
+    modelCatalog: { resolveServiceModel: { query: vi.fn().mockResolvedValue(null) } },
+  },
+}));
+
 vi.mock('@/services/message', () => ({
   messageService: {
     cancelCompression: vi.fn(),
@@ -1033,6 +1040,10 @@ describe('call_llm executor', () => {
         createAssistantMessage({ content: 'Hi there' }),
       ];
 
+      vi.mocked(mockStore.optimisticCreateMessage).mockResolvedValue({
+        id: updatedMessages[1].id,
+        messages: updatedMessages,
+      });
       mockStreamResponse({ content: 'Hi there' });
       mockStore.dbMessagesMap[context.messageKey] = updatedMessages;
 
@@ -1046,7 +1057,7 @@ describe('call_llm executor', () => {
       });
 
       // Then
-      expect(result.newState.messages).toEqual(updatedMessages);
+      expect(result.newState.messages).toMatchObject(updatedMessages);
     });
 
     it('should preserve other state fields', async () => {
@@ -1216,7 +1227,7 @@ describe('call_llm executor', () => {
       expect(payload.hasToolsCalling).toBe(true);
     });
 
-    it('should handle empty dbMessagesMap', async () => {
+    it('keeps the run history and completed assistant when the cache is empty', async () => {
       // Given
       const mockStore = createMockStore();
       const context = createTestContext();
@@ -1235,8 +1246,10 @@ describe('call_llm executor', () => {
         context,
       });
 
-      // Then - should default to empty array
-      expect(result.newState.messages).toEqual([]);
+      expect(result.newState.messages).toEqual([
+        state.messages[0],
+        expect.objectContaining({ content: 'AI response', role: 'assistant' }),
+      ]);
     });
   });
 
@@ -1343,6 +1356,10 @@ describe('call_llm executor', () => {
         createAssistantMessage(),
       ];
 
+      vi.mocked(mockStore.optimisticCreateMessage).mockResolvedValue({
+        id: messages[3].id,
+        messages,
+      });
       mockStreamResponse({ content: 'AI response' });
       mockStore.dbMessagesMap[context.messageKey] = messages;
 

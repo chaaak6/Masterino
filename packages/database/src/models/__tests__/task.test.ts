@@ -32,6 +32,26 @@ afterEach(async () => {
 });
 
 describe('TaskModel', () => {
+  describe('run startup lease', () => {
+    it('recovers an expired lease without allowing its former holder to release or renew it', async () => {
+      const model = new TaskModel(serverDB, userId);
+      const task = await model.create({ instruction: 'Run this task' });
+
+      expect(await model.claimRunStart(task.id, 'first')).toMatchObject({ id: task.id });
+      expect(await model.claimRunStart(task.id, 'second')).toBeNull();
+      await serverDB
+        .update(tasks)
+        .set({ runStartLeaseExpiresAt: new Date(0) })
+        .where(eq(tasks.id, task.id));
+
+      expect(await model.claimRunStart(task.id, 'second')).toMatchObject({ id: task.id });
+      expect(await model.renewRunStart(task.id, 'first')).toBe(false);
+      await model.releaseRunStart(task.id, 'first');
+      expect(await model.claimRunStart(task.id, 'third')).toBeNull();
+      expect(await model.renewRunStart(task.id, 'second')).toBe(true);
+    });
+  });
+
   describe('constructor', () => {
     it('should create model with db and userId', () => {
       const model = new TaskModel(serverDB, userId);

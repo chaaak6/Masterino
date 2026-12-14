@@ -47,7 +47,6 @@ export type ContextErrorCardAction =
   | 'detach_attachments'
   | 'fork_topic'
   | 'retry_compression'
-  | 'switch_compression_model'
   | 'switch_model'
   | 'truncate_tool_results';
 
