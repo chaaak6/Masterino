@@ -2,6 +2,17 @@
 
 # Changelog
 
+## [Version 1.3.18](https://github.com/chaaak6/Masterino/compare/v1.3.17...v1.3.18)
+
+<sup>Released on **2026-12-14**</sup>
+
+- 开放任务入口，支持创建、运行、停止和查看任务进度，减少重复启动。
+- 优化长会话翻页、工具执行后的续答和桌面端重载恢复，修复历史消息较多时的卡顿与分支错位。
+- 改进上下文压缩、容量不足提示和模型切换，保留发送失败时的草稿。
+- 管理员可以统一配置压缩、记忆分析、画像写入、跟进建议、输入建议和提示词改写模型，并为账号单独指定部分功能。
+
+[查看完整变更](https://github.com/chaaak6/Masterino/pull/182)
+
 ## [Version 1.3.17](https://github.com/chaaak6/Masterino/compare/v1.3.16...v1.3.17)
 
 <sup>Released on **2026-12-03**</sup>
