@@ -1,18 +1,14 @@
 import type { ISlashMenuOption } from '@lobehub/editor';
 import debug from 'debug';
-import { createElement, useCallback, useEffect } from 'react';
+import { createElement, useCallback } from 'react';
 
+import { useEffectiveWorkspace } from '@/hooks/useEffectiveWorkspace';
 import { useAgentStore } from '@/store/agent';
 import { agentByIdSelectors, chatConfigByIdSelectors } from '@/store/agent/selectors';
-import { useChatStore } from '@/store/chat';
-import { topicSelectors } from '@/store/chat/selectors';
 import { useElectronStore } from '@/store/electron';
 
 import { useAgentId } from '../hooks/useAgentId';
-import {
-  searchProjectFileMentionIndex,
-  warmProjectFileMentionIndex,
-} from './localFileMentionIndex';
+import { searchProjectFileMentionIndex } from './localFileMentionIndex';
 import LocalFileIcon from './MentionMenu/LocalFileIcon';
 
 const MAX_LOCAL_FILE_MENTION_ITEMS = 20;
@@ -32,19 +28,18 @@ export const useLocalFileMention = (): UseLocalFileMentionResult => {
     chatConfigByIdSelectors.isLocalSystemEnabledById(agentId),
   );
   const currentDeviceId = useElectronStore((s) => s.gatewayDeviceInfo?.deviceId);
-  const agentWorkingDirectory = useAgentStore((s) =>
-    agentByIdSelectors.getAgentWorkingDirectoryById(agentId, currentDeviceId)(s),
-  );
-  const topicWorkingDirectory = useChatStore(topicSelectors.currentTopicWorkingDirectory);
-  const workingDirectory = topicWorkingDirectory || agentWorkingDirectory;
+  const { cwd, target, targetDeviceId } = useEffectiveWorkspace(agentId);
+  // The mention index uses local Electron IPC. Only use the accepted workspace
+  // (including a draft selection), never a suggested directory or a remote path.
+  const isLocal =
+    target === 'local' ||
+    (target === 'device' && !!currentDeviceId && targetDeviceId === currentDeviceId);
+  const workingDirectory = isLocal ? cwd : undefined;
 
-  const enableLocalFileMention = !!heterogeneousType || isLocalSystemEnabled;
+  const enableLocalFileMention =
+    !!workingDirectory && (!!heterogeneousType || isLocalSystemEnabled);
 
-  useEffect(() => {
-    if (!enableLocalFileMention) return;
-    warmProjectFileMentionIndex(workingDirectory);
-  }, [enableLocalFileMention, workingDirectory]);
-
+  // Build the index only when the user actually searches for a file.
   const searchLocalFiles = useCallback(
     async (matchingString: string): Promise<ISlashMenuOption[]> => {
       const keywords = matchingString.trim();
