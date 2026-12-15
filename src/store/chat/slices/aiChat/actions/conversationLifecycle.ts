@@ -58,7 +58,6 @@ import {
 } from '@/store/chat/utils/activeTopicDocumentContext';
 import {
   createPendingCompressedGroup,
-  getCompressionCandidateMessageIds,
   hasRunningCompressionOperation,
 } from '@/store/chat/utils/compression';
 import { DesktopDeviceIdentityUnavailableError } from '@/store/electron/deviceIdentity';
@@ -1790,10 +1789,13 @@ export class ConversationLifecycleActionImpl {
       !context.groupId && !context.threadId && (!context.scope || context.scope === 'main');
     const contextKey = messageMapKey(context as any);
     const dbMessages = dbMessageSelectors.getDbMessagesByKey(contextKey)(this.#get()) || [];
-    let messageIds = getCompressionCandidateMessageIds(dbMessages);
-    const displayed = displayMessageSelectors.getDisplayMessagesByKey(contextKey)(this.#get());
-    const historyHeadId = getMainHistoryHeadId(displayed, dbMessages);
-    if (messageIds.length === 0 || (usesPagedHistory && !historyHeadId)) {
+    const historyHeadId = usesPagedHistory
+      ? getMainHistoryHeadId(
+          displayMessageSelectors.getDisplayMessagesByKey(contextKey)(this.#get()),
+          dbMessages,
+        )
+      : undefined;
+    const noHistory = () => {
       antdMessage.info(
         t('contextBudget.title.NO_CANDIDATES', {
           defaultValue: 'Nothing left to compress',
@@ -1801,7 +1803,8 @@ export class ConversationLifecycleActionImpl {
         }),
       );
       return false;
-    }
+    };
+    if (usesPagedHistory && !historyHeadId) return noHistory();
 
     const tempId = 'tmp_compress_' + nanoid();
     const { abortController, operationId } = this.#get().startOperation({
@@ -1827,31 +1830,25 @@ export class ConversationLifecycleActionImpl {
     );
 
     try {
-      let sourceMessages = dbMessages;
-      if (usesPagedHistory && historyHeadId) {
-        const history = await messageService.getAgentHistoryWithFallback({
-          historyHeadId,
-          topicId,
-        });
-        const candidates = partitionContextMessages(history).candidateMessages;
-        if (!candidates.some(({ role }) => role !== 'compressedGroup')) {
-          this.#get().internal_dispatchMessage(
-            { type: 'deleteMessages', ids: [tempId] },
-            { operationId },
-          );
-          this.#get().completeOperation(operationId);
-          antdMessage.info(
-            t('contextBudget.title.NO_CANDIDATES', {
-              defaultValue: 'Nothing left to compress',
-              ns: 'error',
-            }),
-          );
-          return false;
-        }
-        sourceMessages = history;
-        messageIds = candidates.map(({ id }) => id);
-      }
+      const sourceMessages = historyHeadId
+        ? await messageService.getAgentHistoryWithFallback({ historyHeadId, topicId })
+        : dbMessages;
       if (abortController.signal.aborted) throw createAbortError();
+
+      // The page is only a cursor. Always partition the selected history and
+      // leave the active user turn intact in threads and groups as well.
+      const { candidateMessages } = partitionContextMessages(sourceMessages);
+      const messageIds = candidateMessages
+        .filter((m) => usesPagedHistory || m.role !== 'compressedGroup')
+        .map((m) => m.id);
+      if (!candidateMessages.some((m) => m.role !== 'compressedGroup')) {
+        this.#get().internal_dispatchMessage(
+          { type: 'deleteMessages', ids: [tempId] },
+          { operationId },
+        );
+        this.#get().completeOperation(operationId);
+        return noHistory();
+      }
 
       const config = agentSelectors.getAgentConfigById(agentId)(getAgentStoreState());
       const finalResult = await compressConversation(
@@ -1907,7 +1904,7 @@ export class ConversationLifecycleActionImpl {
         message: error instanceof Error ? error.message : String(error),
         type: 'compression_failed',
       });
-      antdMessage.error(t('contextBudget.title.SUMMARY_FAILED', { ns: 'error' }));
+      antdMessage.info(t('compression.keptHistory', { ns: 'chat' }));
       return false;
     }
   };

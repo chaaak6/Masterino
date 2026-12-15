@@ -9,12 +9,6 @@ import { type Operation } from '../slices/operation/types';
 export const isCompressionOperationType = (type?: string) =>
   type === 'contextCompression' || type === 'generateSummary';
 
-export const getCompressionCandidateMessageIds = (messages: UIChatMessage[]) =>
-  messages
-    .filter((message) => message.role !== 'compressedGroup')
-    .map((message) => message.id)
-    .filter(Boolean);
-
 /** Persisted row IDs represented inside a compressed group, including nested tool results. */
 export const getCompressedMessageIds = (group: UIChatMessage): string[] => {
   if (group.compressedMessageIds) return group.compressedMessageIds;

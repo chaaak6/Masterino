@@ -10,7 +10,7 @@ import {
   compressContextHierarchically,
   type ContextBudgetEvaluation,
   type GeneralAgentCallLLMResultPayload,
-  type GeneralAgentCompressionResultPayload,
+  compressionResult as resumeCompression,
   type InstructionExecutor,
   runContextBudgetedCall,
   UsageCounter,
@@ -3378,27 +3378,15 @@ export const createRuntimeExecutors = (
   compress_context: async (instruction, state) => {
     const { payload } = instruction as AgentInstructionCompressContext;
     const { messages, currentTokenCount } = payload;
-    const budgetPayload = payload as AgentInstructionCompressContext['payload'] & {
-      candidateIds?: string[];
-      catalogSnapshot?: ModelCatalogSnapshot;
-      observedWindowTokens?: number;
-      outputReserveTokens?: number;
-      parentMessageId?: string;
-      payloadFingerprint?: string;
-      preservedIds?: string[];
-      providerMedia?: unknown[];
-      sentPayloadFingerprints?: readonly string[];
-      trigger?: 'final-preflight' | 'manual' | 'provider-error' | 'threshold';
-    };
     const { operationId, stepIndex } = ctx;
     const operationLogId = `${operationId}:${stepIndex}`;
     const stagePrefix = `[${operationLogId}][compress_context]`;
     const events: AgentEvent[] = [];
-    const newState = structuredClone(state);
+    const newState = { ...state };
     const topicId = state.metadata?.topicId;
-    const parentMessageId = budgetPayload.parentMessageId ?? messages.at(-1)?.id;
-    const protectedIds = new Set(budgetPayload.preservedIds);
-    const candidates = budgetPayload.candidateIds ? new Set(budgetPayload.candidateIds) : undefined;
+    const parentMessageId = payload.parentMessageId ?? messages.at(-1)?.id;
+    const protectedIds = new Set(payload.preservedIds);
+    const candidates = payload.candidateIds ? new Set(payload.candidateIds) : undefined;
     const currentTurnStart = messages.findLastIndex((message) => message.role === 'user');
     const messagesToCompress = messages.filter(
       (message, index) =>
@@ -3410,56 +3398,9 @@ export const createRuntimeExecutors = (
           ? candidates.has(message.id)
           : currentTurnStart < 0 || index < currentTurnStart),
     );
-    const compressedMessagesFallback = messages;
-    const inputMeasurement = countContextTokens({ messages, tools: state.tools });
-    const payloadFingerprint =
-      budgetPayload.payloadFingerprint || inputMeasurement.payloadFingerprint;
-    const compressionTrigger = budgetPayload.trigger ?? 'threshold';
-    const forwardedBudgetContext = {
-      ...(budgetPayload.assistantMessageId && {
-        assistantMessageId: budgetPayload.assistantMessageId,
-      }),
-      catalogSnapshot: budgetPayload.catalogSnapshot,
-      observedWindowTokens: budgetPayload.observedWindowTokens,
-      outputReserveTokens: budgetPayload.outputReserveTokens,
-      providerMedia: budgetPayload.providerMedia,
-      sentPayloadFingerprints: budgetPayload.sentPayloadFingerprints,
-    };
-    const skippedCompressionPayload = (params: {
-      compressedMessages: unknown[];
-      groupId?: string;
-      parentMessageId?: string;
-    }) => ({
-      ...forwardedBudgetContext,
-      afterTokens: currentTokenCount,
-      attempt: 1 as const,
-      beforeTokens: currentTokenCount,
-      code: 'NO_CANDIDATES' as const,
-      compressedMessages: params.compressedMessages,
-      groupId: params.groupId ?? '',
-      outcome: 'skipped' as const,
-      parentMessageId: params.parentMessageId ?? parentMessageId,
-      payloadFingerprint,
-      skipped: true,
-      trigger: compressionTrigger,
-    });
-    const failedCompressionPayload = (params: {
-      compressedMessages: unknown[];
-      groupId?: string;
-      parentMessageId?: string;
-    }) => ({
-      ...forwardedBudgetContext,
-      afterTokens: currentTokenCount,
-      attempt: 1 as const,
-      beforeTokens: currentTokenCount,
-      code: 'SUMMARY_FAILED' as const,
-      compressedMessages: params.compressedMessages,
-      groupId: params.groupId ?? '',
-      outcome: 'failed' as const,
-      parentMessageId: params.parentMessageId ?? parentMessageId,
-      payloadFingerprint,
-      trigger: compressionTrigger,
-    });
+    const compressionTrigger = payload.trigger ?? 'threshold';
+    const unchanged = (outcome: 'failed' | 'skipped', groupId?: string) =>
+      resumeCompression(payload, newState, events, outcome, groupId);
     let pendingCompression:
       | {
           groupId: string;
@@ -3478,24 +3419,7 @@ export const createRuntimeExecutors = (
       pendingCompression = undefined;
     };
 
-    if (!topicId || !ctx.userId) {
-      return {
-        events,
-        newState,
-        nextContext: {
-          payload: {
-            ...skippedCompressionPayload({ compressedMessages: compressedMessagesFallback }),
-          } as GeneralAgentCompressionResultPayload,
-          phase: 'compression_result',
-          session: {
-            messageCount: newState.messages.length,
-            sessionId: operationId,
-            status: 'running',
-            stepCount: state.stepCount + 1,
-          },
-        },
-      };
-    }
+    if (!topicId || !ctx.userId) return unchanged('skipped');
 
     if (ctx.hookDispatcher) {
       ctx.hookDispatcher
@@ -3516,24 +3440,7 @@ export const createRuntimeExecutors = (
 
     try {
       const messageIds = [...new Set(messagesToCompress.flatMap(compressionSourceIds))];
-      if (messageIds.length === 0 || messagesToCompress.length === 0) {
-        return {
-          events,
-          newState,
-          nextContext: {
-            payload: {
-              ...skippedCompressionPayload({ compressedMessages: compressedMessagesFallback }),
-            } as GeneralAgentCompressionResultPayload,
-            phase: 'compression_result',
-            session: {
-              messageCount: newState.messages.length,
-              sessionId: operationId,
-              status: 'running',
-              stepCount: state.stepCount + 1,
-            },
-          },
-        };
-      }
+      if (!messageIds.length) return unchanged('skipped');
 
       const messageService = new MessageService(
         ctx.serverDB,
@@ -3566,26 +3473,7 @@ export const createRuntimeExecutors = (
         !compressionModel?.provider
       ) {
         await settlePendingCompression(false);
-        return {
-          events,
-          newState,
-          nextContext: {
-            payload: {
-              ...failedCompressionPayload({
-                compressedMessages: compressedMessagesFallback,
-                groupId: compressionResult.messageGroupId,
-                parentMessageId,
-              }),
-            } as GeneralAgentCompressionResultPayload,
-            phase: 'compression_result',
-            session: {
-              messageCount: newState.messages.length,
-              sessionId: operationId,
-              status: 'running',
-              stepCount: state.stepCount + 1,
-            },
-          },
-        };
+        return unchanged('failed', compressionResult.messageGroupId);
       }
 
       const initModelRuntime = requireRuntimeBoundary(ctx.initModelRuntime, 'initModelRuntime');
@@ -3755,32 +3643,15 @@ export const createRuntimeExecutors = (
           .catch(() => {});
       }
 
-      return {
-        events,
+      return resumeCompression(
+        payload,
         newState,
-        nextContext: {
-          payload: {
-            ...forwardedBudgetContext,
-            afterTokens: countContextTokens({ messages: compressedMessages, tools: state.tools })
-              .adjustedTotal,
-            attempt: 1,
-            beforeTokens: currentTokenCount,
-            compressedMessages,
-            groupId: compressionResult.messageGroupId,
-            outcome: 'compressed',
-            parentMessageId,
-            payloadFingerprint,
-            trigger: compressionTrigger,
-          } as GeneralAgentCompressionResultPayload,
-          phase: 'compression_result',
-          session: {
-            messageCount: compressedMessages.length,
-            sessionId: operationId,
-            status: 'running',
-            stepCount: state.stepCount + 1,
-          },
-        },
-      };
+        events,
+        'compressed',
+        compressionResult.messageGroupId,
+        parentMessageId,
+        hierarchy.outcome.afterTokens,
+      );
     } catch (error) {
       const failedGroupId = pendingCompression?.groupId;
       try {
@@ -3811,27 +3682,9 @@ export const createRuntimeExecutors = (
           .catch(() => {});
       }
 
-      events.push({ error, type: 'compression_error' });
-
-      return {
-        events,
-        newState,
-        nextContext: {
-          payload: {
-            ...failedCompressionPayload({
-              compressedMessages: compressedMessagesFallback,
-              groupId: failedGroupId,
-            }),
-          } as GeneralAgentCompressionResultPayload,
-          phase: 'compression_result',
-          session: {
-            messageCount: newState.messages.length,
-            sessionId: operationId,
-            status: 'running',
-            stepCount: state.stepCount + 1,
-          },
-        },
-      };
+      if (isAbortError(error)) newState.status = 'interrupted';
+      else events.push({ error, type: 'compression_error' });
+      return unchanged('failed', failedGroupId);
     }
   },
   /**

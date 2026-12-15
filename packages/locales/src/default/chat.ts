@@ -161,6 +161,8 @@ export default {
   'compression.inProgress': 'Compressing context…',
   'compression.inProgressHint':
     'Earlier messages are being summarized so the conversation can continue.',
+  'compression.keptHistory':
+    'No summary was created. The original messages are still available. You can continue chatting.',
   'compression.marker': 'Messages compressed',
   'compression.summary': 'Summary',
   'confirmClearCurrentMessages':

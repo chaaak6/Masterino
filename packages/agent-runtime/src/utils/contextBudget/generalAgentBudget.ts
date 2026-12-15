@@ -7,6 +7,10 @@ import type { ModelCatalogSnapshot } from '@lobechat/types/src/modelCatalog';
 
 import type {
   AgentInstruction,
+  AgentEvent,
+  AgentInstructionCompressContext,
+  AgentState,
+  InstructionExecutor,
   GeneralAgentCallLLMInstructionPayload,
   GeneralAgentCompressionResultPayload,
 } from '../../types';
@@ -108,3 +112,59 @@ export const createCompressionInstruction = (
     type: 'compress_context',
   } as AgentInstruction;
 };
+
+// Both executors resume the same agent turn. Keep the request identity, model
+// window and retry history together, including when compression was skipped.
+export function compressionResult(
+  payload: AgentInstructionCompressContext['payload'],
+  state: AgentState,
+  events: AgentEvent[],
+  outcome: 'failed' | 'skipped' | 'compressed',
+  groupId = '',
+  parentMessageId = payload.parentMessageId ?? payload.messages.at(-1)?.id,
+  afterTokens = payload.currentTokenCount,
+): Awaited<ReturnType<InstructionExecutor>> {
+  const {
+    assistantMessageId,
+    catalogSnapshot,
+    observedWindowTokens,
+    outputReserveTokens,
+    providerMedia,
+    sentPayloadFingerprints,
+    payloadFingerprint = '',
+    trigger = 'threshold',
+  } = payload;
+  const compressedMessages = outcome === 'compressed' ? state.messages : payload.messages;
+  return {
+    events,
+    newState: state,
+    nextContext: {
+      phase: 'compression_result',
+      session: {
+        messageCount: compressedMessages.length,
+        sessionId: state.operationId,
+        status: 'running',
+        stepCount: state.stepCount + 1,
+      },
+      payload: {
+        assistantMessageId,
+        catalogSnapshot,
+        observedWindowTokens,
+        outputReserveTokens,
+        providerMedia,
+        sentPayloadFingerprints,
+        payloadFingerprint,
+        trigger,
+        afterTokens,
+        attempt: 1,
+        beforeTokens: payload.currentTokenCount,
+        compressedMessages,
+        groupId,
+        outcome,
+        parentMessageId,
+        ...(outcome === 'skipped' && { code: 'NO_CANDIDATES', skipped: true }),
+        ...(outcome === 'failed' && { code: 'SUMMARY_FAILED' }),
+      },
+    },
+  };
+}

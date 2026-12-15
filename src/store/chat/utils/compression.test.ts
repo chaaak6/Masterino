@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest';
 import { type Operation } from '../slices/operation/types';
 import {
   createPendingCompressedGroup,
-  getCompressionCandidateMessageIds,
   hasRunningCompressionOperation,
   isCompressionOperationType,
 } from './compression';
@@ -13,16 +12,6 @@ describe('compression utils', () => {
     expect(isCompressionOperationType('contextCompression')).toBe(true);
     expect(isCompressionOperationType('generateSummary')).toBe(true);
     expect(isCompressionOperationType('sendMessage')).toBe(false);
-  });
-
-  it('should exclude compressedGroup ids from compression candidates', () => {
-    expect(
-      getCompressionCandidateMessageIds([
-        { id: 'user-1', role: 'user' } as any,
-        { id: 'group-1', role: 'compressedGroup' } as any,
-        { id: 'tool-1', role: 'tool' } as any,
-      ]),
-    ).toEqual(['user-1', 'tool-1']);
   });
 
   it('should detect running compression operations in the same conversation context', () => {

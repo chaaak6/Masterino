@@ -150,7 +150,7 @@ function protectRecentTurns(
     : partitionContextMessages(input.messages, { candidateIds: [...candidates] });
 }
 
-const evaluate = (input: EvaluateContextBudgetInput): ContextBudgetEvaluation => {
+const evaluate = (input: EvaluateContextBudgetInput, recover = true): ContextBudgetEvaluation => {
   const window = resolveEffectiveContextWindow(input);
   const initialPartition = partitionContextMessages(input.messages, input);
   const providerMedia = input.providerMedia ?? [];
@@ -176,6 +176,12 @@ const evaluate = (input: EvaluateContextBudgetInput): ContextBudgetEvaluation =>
     return scaled(raw, accounting.driftMultiplier);
   };
   const requiredTailTokens = countTail(initialPartition);
+  const compressionAttempt = normalizeCompressionAttempt(input.attemptState?.compressionAttempt);
+  const resume =
+    recover &&
+    compressionAttempt === 1 &&
+    input.trigger === 'final-preflight' &&
+    input.providerId === 'newapi';
   const partition = protectRecentTurns(
     input,
     accounting,
@@ -183,8 +189,9 @@ const evaluate = (input: EvaluateContextBudgetInput): ContextBudgetEvaluation =>
     Math.max(
       0,
       Math.min(
-        20_000,
-        Math.floor(availablePromptTokens * 0.25),
+        resume
+          ? Math.floor(availablePromptTokens * 0.75) - requiredTailTokens
+          : Math.min(20_000, Math.floor(availablePromptTokens * 0.25)),
         availablePromptTokens - requiredTailTokens,
       ),
     ),
@@ -192,7 +199,6 @@ const evaluate = (input: EvaluateContextBudgetInput): ContextBudgetEvaluation =>
   const tailTokens = partition === initialPartition ? requiredTailTokens : countTail(partition);
   const softBudget = Math.max(1, Math.floor(availablePromptTokens * (input.thresholdRatio ?? 0.5)));
   const offending = collectOffendingItems(input, accounting);
-  const compressionAttempt = normalizeCompressionAttempt(input.attemptState?.compressionAttempt);
   const sentPayloadFingerprints = input.attemptState?.sentPayloadFingerprints ?? [];
   // A soft threshold can initiate compression only when older history can be
   // compressed to reach it. Otherwise the request is governed by the hard limit.
@@ -228,6 +234,43 @@ const evaluate = (input: EvaluateContextBudgetInput): ContextBudgetEvaluation =>
     trigger: input.trigger,
     windowTokens: window.windowTokens,
   });
+
+  // A failed automatic summary must not trap the next turn. Keep the full
+  // request if it fits. Otherwise send a temporary window of complete turns.
+  // No checkpoint is written and the source history is never replaced.
+  if (
+    resume &&
+    decision.kind === 'fail' &&
+    decision.code !== 'TAIL_TOO_LARGE' &&
+    sentPayloadFingerprints.length < 2
+  ) {
+    const history = partition.candidateIds.length ? partition : initialPartition;
+    if (history.candidateIds.length) {
+      const omitted = new Set(history.candidateIds);
+      const messages = history.preservedMessages.slice();
+      const first = history.candidateMessages.find(
+        (m) => m.role === 'user' && typeof m.content === 'string',
+      );
+      const room = availablePromptTokens - countTail(history);
+      if (first && room > 1024) {
+        const prefix = input.messages.indexOf(history.candidateMessages[0]);
+        messages.splice(prefix, 0, {
+          id: first.id,
+          role: 'user',
+          createdAt: first.createdAt,
+          updatedAt: first.updatedAt,
+          content:
+            '[Earlier request excerpt. Intervening history omitted.]\n' +
+            first.content.slice(0, 512),
+        });
+      }
+      const providerMedia = input.providerMedia?.filter(
+        (m) => !m.messageId || !omitted.has(m.messageId),
+      );
+      const fitted = evaluate({ ...input, messages, providerMedia }, false);
+      return { ...fitted, fittedMessages: messages };
+    }
+  }
 
   return {
     budgetTokens,

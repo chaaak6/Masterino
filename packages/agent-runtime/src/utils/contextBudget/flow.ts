@@ -124,26 +124,27 @@ export const runContextBudgetedCall = async <TPayload extends FinalContextPayloa
   for (;;) {
     if (ready.decision.kind === 'fail') return fail(ready.decision, ready.payloadFingerprint);
     if (ready.decision.kind === 'compress') {
-      let compressed: ContextBudgetCompressionResult<TPayload>;
+      const managed = input.providerId === 'newapi';
       try {
-        compressed = await input.compress(payload, ready);
+        const compressed = await input.compress(payload, ready);
+        const failure = failureAfterCompression(compressed.outcome, ready.trace.offending);
+        if (failure && !managed) return fail(failure, ready.payloadFingerprint);
+        if (!failure) payload = compressed.payload;
       } catch (error) {
         if (error instanceof Error && error.name === 'AbortError') throw error;
-        return fail(
-          contextBudgetFailure('SUMMARY_FAILED', ready.trace.offending),
-          ready.payloadFingerprint,
-        );
+        if (!managed)
+          return fail(
+            contextBudgetFailure('SUMMARY_FAILED', ready.trace.offending),
+            ready.payloadFingerprint,
+          );
       }
-      const failure = failureAfterCompression(compressed.outcome, ready.trace.offending);
-      if (failure) return fail(failure, ready.payloadFingerprint);
-
-      payload = compressed.payload;
       compressionAttempt = 1;
       const before = ready;
       ready = evaluate('final-preflight', observedWindowTokens);
       if (
-        ready.payloadFingerprint === before.payloadFingerprint ||
-        ready.estimatedPromptTokens >= before.estimatedPromptTokens
+        !managed &&
+        (ready.payloadFingerprint === before.payloadFingerprint ||
+          ready.estimatedPromptTokens >= before.estimatedPromptTokens)
       ) {
         return fail(
           contextBudgetFailure('RETRY_EXHAUSTED', ready.trace.offending),

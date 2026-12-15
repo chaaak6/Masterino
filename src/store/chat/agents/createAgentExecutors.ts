@@ -12,19 +12,14 @@ import type {
   GeneralAgentCallLLMInstructionPayload,
   GeneralAgentCallLLMResultPayload,
   GeneralAgentCallToolResultPayload,
-  GeneralAgentCompressionResultPayload,
   InstructionExecutor,
   SubAgentResultPayload,
   SubAgentsBatchResultPayload,
 } from '@lobechat/agent-runtime';
-import { UsageCounter } from '@lobechat/agent-runtime';
+import { compressionResult, UsageCounter } from '@lobechat/agent-runtime';
 import { LocalSystemIdentifier } from '@lobechat/builtin-tool-local-system';
 import { isDesktop } from '@lobechat/const';
-import {
-  countContextTokens,
-  type OperationSkillSet,
-  type ToolsEngine,
-} from '@lobechat/context-engine';
+import { type OperationSkillSet, type ToolsEngine } from '@lobechat/context-engine';
 import {
   type ChatMessageError,
   type ChatToolPayload,
@@ -37,7 +32,6 @@ import {
   type UIChatMessage,
 } from '@lobechat/types';
 import type { ContextBudgetAttemptState } from '@lobechat/types/src/contextBudget';
-import type { ModelCatalogSnapshot } from '@lobechat/types/src/modelCatalog';
 import { createNanoId, dedupeBy } from '@lobechat/utils';
 import debug from 'debug';
 import { t } from 'i18next';
@@ -799,6 +793,8 @@ export const createAgentExecutors = (context: {
               type: 'compression_failed',
             },
           });
+          if (isAbortError(transaction.error, abortController))
+            throw new DOMException('Cancelled', 'AbortError');
           return { outcome: transaction.outcome, payload: budgetPayload };
         }
 
@@ -2394,17 +2390,6 @@ export const createAgentExecutors = (context: {
 
       const { payload } = instruction as AgentInstructionCompressContext;
       const { messages, currentTokenCount } = payload;
-      const budgetPayload = payload as AgentInstructionCompressContext['payload'] & {
-        candidateIds?: readonly string[];
-        catalogSnapshot?: ModelCatalogSnapshot;
-        observedWindowTokens?: number;
-        outputReserveTokens?: number;
-        payloadFingerprint?: string;
-        providerMedia?: ClientBudgetedChatPayload['providerMedia'];
-        sentPayloadFingerprints?: readonly string[];
-        trigger?: 'final-preflight' | 'manual' | 'provider-error' | 'threshold';
-      };
-
       // Get topicId from operation context (same as agentId)
       const { topicId } = getOperationContext();
 
@@ -2415,67 +2400,14 @@ export const createAgentExecutors = (context: {
       );
 
       const events: AgentEvent[] = [];
-      const inputMeasurement = countContextTokens({
-        messages,
-        providerMedia: budgetPayload.providerMedia,
-        tools: state.tools,
-      });
-      const payloadFingerprint =
-        budgetPayload.payloadFingerprint ?? inputMeasurement.payloadFingerprint;
-      const compressionTrigger = budgetPayload.trigger ?? 'threshold';
-      const forwardedBudgetContext = {
-        catalogSnapshot: budgetPayload.catalogSnapshot,
-        observedWindowTokens: budgetPayload.observedWindowTokens,
-        outputReserveTokens: budgetPayload.outputReserveTokens,
-        providerMedia: budgetPayload.providerMedia,
-        sentPayloadFingerprints: budgetPayload.sentPayloadFingerprints,
-      };
-      const resultPayload = (
-        outcome: 'failed' | 'skipped',
-        compressedMessages: UIChatMessage[],
-        parentMessageId?: string,
-      ) => ({
-        ...forwardedBudgetContext,
-        afterTokens: currentTokenCount,
-        attempt: 1 as const,
-        beforeTokens: currentTokenCount,
-        code: outcome === 'failed' ? ('SUMMARY_FAILED' as const) : ('NO_CANDIDATES' as const),
-        compressedMessages,
-        groupId: '',
-        outcome,
-        parentMessageId,
-        payloadFingerprint,
-        skipped: outcome === 'skipped' || undefined,
-        trigger: compressionTrigger,
-      });
-
-      const requested = budgetPayload.candidateIds && new Set(budgetPayload.candidateIds);
+      const compressionTrigger = payload.trigger ?? 'threshold';
+      const requested = payload.candidateIds && new Set(payload.candidateIds);
       const messageIds = messages
         .filter(({ id, role }) => (requested ? requested.has(id) : role !== 'compressedGroup'))
         .map(({ id }) => id);
 
-      if (!topicId || messageIds.length === 0) {
-        // No topicId or no messages, skip compression
-        log(
-          `${stagePrefix} Skipping compression: topicId=%s, messageIds=%d`,
-          topicId,
-          messageIds.length,
-        );
-        return {
-          events: [],
-          newState: state,
-          nextContext: {
-            payload: resultPayload('skipped', messages),
-            phase: 'compression_result',
-            session: {
-              messageCount: state.messages.length,
-              sessionId: state.operationId,
-              status: 'running',
-              stepCount: state.stepCount + 1,
-            },
-          } as AgentRuntimeContext,
-        };
-      }
+      if (!topicId || !messageIds.length)
+        return compressionResult(payload, state, events, 'skipped');
 
       // Find the latest assistant message to attach the compression operation
       const latestAssistantMessage = messages.findLast((m) => m.role === 'assistant');
@@ -2554,53 +2486,31 @@ export const createAgentExecutors = (context: {
 
         events.push({ type: 'compression_complete', groupId, parentMessageId });
 
-        const compressedTokenCount = countContextTokens({
+        const next = {
+          ...state,
           messages: compressedMessages,
-          providerMedia: collectClientProviderMediaTokenEstimates(compressedMessages),
-          tools: state.tools,
-        }).adjustedTotal;
-
-        return {
-          events,
-          newState: {
-            ...state,
-            messages: compressedMessages,
-            metadata: {
-              ...state.metadata,
-              contextBudget: {
-                ...state.metadata?.contextBudget,
-                attemptState: {
-                  compressionAttempt: 1,
-                  payloadFingerprint,
-                  sentPayloadFingerprints: budgetPayload.sentPayloadFingerprints ?? [],
-                },
-                catalogSnapshot:
-                  budgetPayload.catalogSnapshot ?? state.metadata?.modelCatalogSnapshot,
+          metadata: {
+            ...state.metadata,
+            contextBudget: {
+              ...state.metadata?.contextBudget,
+              attemptState: {
+                compressionAttempt: 1 as const,
+                payloadFingerprint: payload.payloadFingerprint ?? '',
+                sentPayloadFingerprints: payload.sentPayloadFingerprints ?? [],
               },
+              catalogSnapshot: payload.catalogSnapshot ?? state.metadata?.modelCatalogSnapshot,
             },
           },
-          nextContext: {
-            payload: {
-              ...forwardedBudgetContext,
-              afterTokens: compressedTokenCount,
-              attempt: 1,
-              beforeTokens: currentTokenCount,
-              compressedMessages,
-              groupId,
-              outcome: 'compressed',
-              parentMessageId,
-              payloadFingerprint,
-              trigger: compressionTrigger,
-            } as GeneralAgentCompressionResultPayload,
-            phase: 'compression_result',
-            session: {
-              messageCount: compressedMessages.length,
-              sessionId: state.operationId,
-              status: 'running',
-              stepCount: state.stepCount + 1,
-            },
-          } as AgentRuntimeContext,
         };
+        return compressionResult(
+          payload,
+          next,
+          events,
+          'compressed',
+          groupId,
+          parentMessageId,
+          transaction.outcome.afterTokens,
+        );
       } catch (error) {
         if (
           summaryOperationId &&
@@ -2621,22 +2531,7 @@ export const createAgentExecutors = (context: {
             context.get().completeOperation(compressOperationId, { cancelled: true });
           }
 
-          events.push({ type: 'compression_error', error });
-
-          return {
-            events,
-            newState: state,
-            nextContext: {
-              payload: resultPayload('failed', messages, assistantMessageId),
-              phase: 'compression_result',
-              session: {
-                messageCount: state.messages.length,
-                sessionId: state.operationId,
-                status: 'running',
-                stepCount: state.stepCount + 1,
-              },
-            } as AgentRuntimeContext,
-          };
+          return compressionResult(payload, { ...state, status: 'interrupted' }, events, 'failed');
         }
 
         log(`${stagePrefix} Compression failed: %O`, error);
@@ -2649,23 +2544,15 @@ export const createAgentExecutors = (context: {
           },
         });
 
-        // On error, continue without compression
         events.push({ type: 'compression_error', error });
-
-        return {
+        return compressionResult(
+          payload,
+          state,
           events,
-          newState: state,
-          nextContext: {
-            payload: resultPayload('failed', messages, assistantMessageId),
-            phase: 'compression_result',
-            session: {
-              messageCount: state.messages.length,
-              sessionId: state.operationId,
-              status: 'running',
-              stepCount: state.stepCount + 1,
-            },
-          } as AgentRuntimeContext,
-        };
+          'failed',
+          '',
+          payload.parentMessageId ?? assistantMessageId,
+        );
       }
     },
   };

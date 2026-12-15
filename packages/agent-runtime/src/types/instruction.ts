@@ -5,6 +5,9 @@ import type {
   RuntimeStepContext,
 } from '@lobechat/types';
 
+import type { ContextBudgetTrigger } from '@lobechat/types/src/contextBudget';
+
+import type { RuntimeContextBudgetInput } from '../utils/contextBudget/generalAgentBudget';
 import type { FinishReason } from './event';
 import type { AgentState, ToolRegistry } from './state';
 import type { Cost, CostCalculationContext, Usage } from './usage';
@@ -361,7 +364,9 @@ export interface AgentInstructionRequestHumanApprove extends AgentInstructionBas
 // ─ Control ───────────────────────────────────────────────
 
 export interface AgentInstructionCompressContext extends AgentInstructionBase {
-  payload: {
+  payload: RuntimeContextBudgetInput & {
+    payloadFingerprint?: string;
+    trigger?: ContextBudgetTrigger;
     assistantMessageId?: string;
     parentMessageId?: string;
     /** Current token count before compression */

@@ -281,6 +281,28 @@ describe('runContextBudgetedCall', () => {
     expect(callProvider).not.toHaveBeenCalled();
   });
 
+  it('continues an AIHub turn once with intact recent turns when the summary is unavailable', async () => {
+    const recent = [user('u2', 'topic'), assistant('a2', 500), user('q', 'continue')];
+    const messages = [user('u1', 'reference 472'), assistant('a1', 40000), ...recent];
+    const callProvider = vi.fn(async (p: FinalContextPayload) => p.messages);
+    const result = await runContextBudgetedCall({
+      ...base,
+      providerId: 'newapi',
+      configuredWindowTokens: 32000,
+      callProvider,
+      compress: async () => {
+        throw new Error('unavailable');
+      },
+      payload: { messages },
+    });
+    expect(result.kind).toBe('success');
+    expect(callProvider).toHaveBeenCalledOnce();
+    const sent = callProvider.mock.calls[0][0].messages;
+    expect(sent[0].content).toContain('reference 472');
+    expect(sent.slice(1)).toEqual(recent);
+    expect(messages.map((m) => m.id)).toEqual(['u1', 'a1', 'u2', 'a2', 'q']);
+  });
+
   it('converts a thrown summary request into SUMMARY_FAILED without mutating originals', async () => {
     const payload = { messages: [assistant('old', 40_000), user('latest', 'go')] };
     const originalMessages = payload.messages;
