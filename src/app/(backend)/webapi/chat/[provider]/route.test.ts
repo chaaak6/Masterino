@@ -5,8 +5,9 @@ import { ChatErrorType } from '@lobechat/types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { auth } from '@/auth';
-import { initModelRuntimeFromDB } from '@/server/modules/ModelRuntime';
+import { createTraceOptions, initModelRuntimeFromDB } from '@/server/modules/ModelRuntime';
 import { resolveServiceModel } from '@/server/services/serviceModels';
+import { createTraceHeader } from '@/utils/trace';
 
 import { resetProviderCircuitForTest } from './resilience';
 import { POST } from './route';
@@ -252,6 +253,15 @@ describe('POST handler', () => {
     });
 
     it('should retry transient NewAPI failures before a response is returned', async () => {
+      const traceError = vi.fn();
+      const traceFinal = vi.fn();
+      for (const [key, value] of Object.entries(createTraceHeader({ enabled: true })))
+        request.headers.set(key, value);
+      for (let i = 0; i < 3; i++)
+        vi.mocked(createTraceOptions).mockReturnValueOnce({
+          callback: { onError: traceError, onFinal: traceFinal },
+          headers: new Headers(),
+        });
       const mockParams = Promise.resolve({ provider: 'newapi' });
       const mockChatResponse = new Response('ok');
       const transientError = Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
@@ -270,6 +280,9 @@ describe('POST handler', () => {
 
       expect(response).toBe(mockChatResponse);
       expect(mockRuntime.chat).toHaveBeenCalledTimes(3);
+      expect(createTraceOptions).toHaveBeenCalledTimes(3);
+      expect(traceError).toHaveBeenCalledTimes(2);
+      expect(traceFinal).toHaveBeenCalledTimes(2);
       expect(mockRuntime.chat).toHaveBeenLastCalledWith(
         expect.anything(),
         expect.objectContaining({

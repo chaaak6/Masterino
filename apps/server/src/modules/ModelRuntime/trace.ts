@@ -13,6 +13,7 @@ export interface AgentChatOptions {
   includeInput?: boolean;
   metadata?: Record<string, unknown>;
   provider: string;
+  requestSignal?: AbortSignal;
   shutdownMode?: 'deferred' | 'immediate';
   trace?: TracePayload;
 }
@@ -48,6 +49,15 @@ const normalizeModelParameters = (parameters: Record<string, unknown>) => {
   return normalized;
 };
 
+// Telemetry failures must never cause the model or its tools to be retried.
+const record = <T>(write: () => T): T | undefined => {
+  try {
+    return write();
+  } catch {
+    console.error('[Langfuse] Unable to record model trace');
+  }
+};
+
 export const createTraceOptions = (
   payload: ChatStreamPayload,
   {
@@ -55,61 +65,74 @@ export const createTraceOptions = (
     metadata,
     trace: tracePayload,
     provider,
+    requestSignal,
     shutdownMode = 'deferred',
   }: AgentChatOptions,
 ) => {
   const { messages, model, tools, ...parameters } = sanitizeTraceData(payload);
   // create a trace to monitor the completion
-  const traceClient = new TraceClient();
+  const traceClient = record(() => new TraceClient());
   const messageLength = messages.length;
   const systemRole = messages.find((message) => message.role === 'system')?.content;
 
-  const trace = traceClient.createTrace({
-    id: tracePayload?.traceId,
-    input: includeInput ? messages : undefined,
-    metadata: {
-      ...sanitizeTraceData(metadata),
-      messageLength,
-      model,
-      provider,
-      ...(includeInput ? { systemRole, tools } : {}),
-    },
-    name: tracePayload?.traceName,
-    sessionId: tracePayload?.topicId
-      ? tracePayload.topicId
-      : `${tracePayload?.sessionId || INBOX_SESSION_ID}@default`,
-    tags: tracePayload?.tags,
-    userId: tracePayload?.userId,
-  });
+  const trace = record(() =>
+    traceClient?.createTrace({
+      id: tracePayload?.traceId,
+      input: includeInput ? messages : undefined,
+      metadata: {
+        ...sanitizeTraceData(metadata),
+        messageLength,
+        model,
+        provider,
+        ...(includeInput ? { systemRole, tools } : {}),
+      },
+      name: tracePayload?.traceName,
+      sessionId: tracePayload?.topicId || `${tracePayload?.sessionId || INBOX_SESSION_ID}@default`,
+      tags: tracePayload?.tags,
+      userId: tracePayload?.userId,
+    }),
+  );
 
-  const generation = trace?.generation({
-    input: includeInput ? messages : undefined,
-    metadata: { messageLength, model, provider },
-    model,
-    modelParameters: normalizeModelParameters(parameters),
-    name: `Chat Completion (${provider})`,
-    startTime: new Date(),
-  });
+  const generation = record(() =>
+    trace?.generation({
+      input: includeInput ? messages : undefined,
+      metadata: { messageLength, model, provider },
+      model,
+      modelParameters: normalizeModelParameters(parameters),
+      name: `Chat Completion (${provider})`,
+      startTime: new Date(),
+    }),
+  );
 
   const headers = new Headers();
-  let generationFinished = false;
+  let finished = false;
+  let flushed = false;
+  let sawTools = false;
+
+  const toolTags = () =>
+    sawTools
+      ? { tags: [...new Set([...(tracePayload?.tags ?? []), TraceTagMap.ToolsCalling])] }
+      : {};
 
   const finishGeneration = (update: Parameters<NonNullable<typeof generation>['update']>[0]) => {
-    if (generationFinished) return;
-    generationFinished = true;
-    generation?.update(sanitizeTraceData({ endTime: new Date(), ...update }));
+    finished = true;
+    record(() => generation?.update(sanitizeTraceData({ endTime: new Date(), ...update })));
   };
 
   const getTimeoutMetadata = (error: unknown) => {
     if (!error || typeof error !== 'object') return undefined;
 
-    const errorRecord = error as { body?: unknown; type?: unknown };
+    const errorRecord = error as Record<string, unknown>;
     const body =
       errorRecord.body && typeof errorRecord.body === 'object'
         ? (errorRecord.body as Record<string, unknown>)
         : undefined;
 
-    if (errorRecord.type !== 'upstream_timeout' && body?.timeoutType !== 'upstream_total_timeout') {
+    if (
+      errorRecord.type !== 'upstream_timeout' &&
+      errorRecord.timeoutType !== 'upstream_total_timeout' &&
+      body?.timeoutType !== 'upstream_total_timeout'
+    ) {
       return undefined;
     }
 
@@ -128,10 +151,86 @@ export const createTraceOptions = (
     headers.set(LOBE_CHAT_OBSERVATION_ID, generation.id);
   }
 
+  const reportError = (error: unknown) => {
+    if (finished) return;
+    const detail = error && typeof error === 'object' ? (error as Record<string, unknown>) : {};
+    const timeout = getTimeoutMetadata(error);
+    const cancelled = !timeout && (requestSignal?.aborted || detail.name === 'AbortError');
+    const message =
+      typeof detail.message === 'string'
+        ? detail.message
+        : typeof error === 'string'
+          ? error
+          : 'Provider request failed';
+    const output = { error: message };
+    const failureMetadata = timeout ?? (cancelled ? { cancelled: true } : undefined);
+    const failure = { ...(failureMetadata ? { metadata: failureMetadata } : {}), output };
+
+    finishGeneration({
+      ...failure,
+      level: cancelled ? 'WARNING' : 'ERROR',
+      statusMessage: message,
+    });
+    record(() => trace?.update(sanitizeTraceData({ ...failure, ...toolTags() })));
+  };
+
+  const shutdown = async () => {
+    try {
+      await traceClient?.shutdownAsync();
+    } catch (e) {
+      console.error('TraceClient shutdown error:', e);
+    }
+  };
+
+  const flush = async () => {
+    if (flushed) return;
+    flushed = true;
+    requestSignal?.removeEventListener('abort', abort);
+    if (!finished) reportError(new Error('Stream ended without a completion'));
+    await shutdown();
+  };
+
+  // A cancelled or broken response stream can skip both completion and final callbacks.
+  const abort = () => {
+    reportError(new DOMException('Request cancelled', 'AbortError'));
+    void flush();
+  };
+  let deferred = false;
+  if (trace && shutdownMode === 'deferred') {
+    try {
+      after(flush);
+      deferred = true;
+    } catch {
+      // Non-Next runtimes flush from the final callback.
+    }
+  }
+  if (trace && requestSignal) {
+    if (requestSignal.aborted) abort();
+    else requestSignal.addEventListener('abort', abort, { once: true });
+  }
+
+  const finalize: NonNullable<ChatStreamCallbacks['onFinal']> = async (data) => {
+    if (data?.error) reportError(data.error);
+    if (!deferred) await flush();
+  };
+
   return {
     callback: {
-      onCompletion: async ({ error, text, thinking, usage, grounding, toolsCalling }) => {
-        if (getTimeoutMetadata(error)) return;
+      onCompletion: async ({
+        error,
+        finishReason,
+        text,
+        thinking,
+        usage,
+        grounding,
+        toolsCalling,
+      }) => {
+        if (finished) return;
+        if (toolsCalling?.length) sawTools = true;
+        if (error) return reportError(error);
+        const interrupted =
+          finishReason &&
+          ['length', 'max_tokens', 'content_filter', 'safety'].includes(finishReason.toLowerCase());
 
         const output =
           // if the toolsCalling is not empty, we need to return the toolsCalling
@@ -145,7 +244,8 @@ export const createTraceOptions = (
               : text;
 
         finishGeneration({
-          metadata: { grounding, thinking },
+          ...(interrupted ? { level: 'WARNING' as const, statusMessage: finishReason } : {}),
+          metadata: { grounding, thinking, ...(finishReason ? { finishReason } : {}) },
           output,
           usage: usage
             ? {
@@ -158,55 +258,19 @@ export const createTraceOptions = (
             : undefined,
         });
 
-        trace?.update(sanitizeTraceData({ output }));
+        record(() => trace?.update(sanitizeTraceData({ output, ...toolTags() })));
       },
 
-      onError: async (error) => {
-        const message =
-          error && typeof error === 'object' && typeof error.message === 'string'
-            ? error.message
-            : 'Provider request failed';
-        const output = { error: message };
-        const timeoutMetadata = getTimeoutMetadata(error);
+      onError: reportError,
 
-        finishGeneration({
-          level: 'ERROR',
-          ...(timeoutMetadata ? { metadata: timeoutMetadata } : {}),
-          output,
-          statusMessage: message,
-        });
-        trace?.update(
-          sanitizeTraceData({ ...(timeoutMetadata ? { metadata: timeoutMetadata } : {}), output }),
-        );
-      },
-
-      onFinal: trace
-        ? async () => {
-            const shutdown = async () => {
-              try {
-                await traceClient.shutdownAsync();
-              } catch (e) {
-                console.error('TraceClient shutdown error:', e);
-              }
-            };
-
-            if (shutdownMode === 'immediate') {
-              await shutdown();
-              return;
-            }
-
-            after(shutdown);
-          }
-        : undefined,
+      onFinal: trace ? finalize : undefined,
 
       onStart: () => {
-        generation?.update({ completionStartTime: new Date() });
+        record(() => generation?.update({ completionStartTime: new Date() }));
       },
 
-      onToolsCalling: async () => {
-        trace?.update({
-          tags: [...(tracePayload?.tags || []), TraceTagMap.ToolsCalling],
-        });
+      onToolsCalling: () => {
+        sawTools = true;
       },
     } as ChatStreamCallbacks,
     headers,

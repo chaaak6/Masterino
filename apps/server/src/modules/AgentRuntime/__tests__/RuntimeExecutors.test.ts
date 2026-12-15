@@ -691,6 +691,11 @@ describe('RuntimeExecutors', () => {
           type: 'function',
         },
       ];
+      const failed = { onCompletion: vi.fn(), onError: vi.fn(), onFinal: vi.fn() };
+      const success = { onCompletion: vi.fn(), onError: vi.fn(), onFinal: vi.fn() };
+      vi.mocked(createTraceOptions)
+        .mockReturnValueOnce({ callback: failed, headers: new Headers() })
+        .mockReturnValueOnce({ callback: success, headers: new Headers() });
       let mainAttempt = 0;
       const chat = vi.fn().mockImplementation(async (payload: any, options: any) => {
         if (payload.model === 'summary-model') {
@@ -794,6 +799,14 @@ describe('RuntimeExecutors', () => {
       );
 
       expect(mainAttempt).toBe(2);
+      expect(failed.onError).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'ExceededContextWindow' }),
+      );
+      expect(failed.onCompletion).not.toHaveBeenCalled();
+      expect(failed.onFinal).toHaveBeenCalledOnce();
+      expect(success.onCompletion).toHaveBeenCalledOnce();
+      expect(success.onError).not.toHaveBeenCalled();
+      expect(success.onFinal).toHaveBeenCalledOnce();
       expect(onContextWindowObserved).toHaveBeenCalledWith({
         contextWindowRejectionTokens: 16_000,
         modelId: 'gpt-4',
@@ -1323,6 +1336,12 @@ describe('RuntimeExecutors', () => {
           });
           return new Response('done');
         });
+        const failed = { onError: vi.fn(), onCompletion: vi.fn(), onFinal: vi.fn() };
+        for (let i = 0; i < 3; i++)
+          vi.mocked(createTraceOptions).mockReturnValueOnce({
+            callback: failed,
+            headers: new Headers(),
+          });
         // initModelRuntimeFromDB resolves once before the retry loop; the same
         // empty mockChat is then re-invoked on every attempt.
         vi.mocked(initModelRuntimeFromDB).mockResolvedValueOnce({ chat: mockChat } as any);
@@ -1348,6 +1367,9 @@ describe('RuntimeExecutors', () => {
         // Must throw (so the harness records a readable error state) instead of
         // silently finalizing to a completion with a blank assistant message.
         await settled;
+        expect(failed.onError).toHaveBeenCalledTimes(3);
+        expect(failed.onCompletion).not.toHaveBeenCalled();
+        expect(failed.onFinal).toHaveBeenCalledTimes(3);
         // EMPTY_COMPLETION_MAX_RETRIES (2) retries → 3 total attempts.
         expect(mockChat).toHaveBeenCalledTimes(3);
       } finally {
@@ -2885,6 +2907,11 @@ describe('RuntimeExecutors', () => {
           ...ctx,
           loadAgentState: vi.fn().mockResolvedValue({ status: 'interrupted' }),
         };
+        const cancelled = { onError: vi.fn(), onFinal: vi.fn() };
+        vi.mocked(createTraceOptions).mockReturnValueOnce({
+          callback: cancelled,
+          headers: new Headers(),
+        });
         mockMessageModel.create.mockResolvedValueOnce({ id: 'asst-interrupted' });
 
         const executors = createRuntimeExecutors(interruptedCtx);
@@ -2905,6 +2932,10 @@ describe('RuntimeExecutors', () => {
           ),
         ).rejects.toThrow();
 
+        expect(cancelled.onError).toHaveBeenCalledWith(
+          expect.objectContaining({ name: 'AbortError' }),
+        );
+        expect(cancelled.onFinal).toHaveBeenCalledOnce();
         // The success-path update at line 1078 is unreachable when the
         // stream throws — only the cancel-path partial-finalize remains.
         expect(mockMessageModel.update).toHaveBeenCalledWith(
