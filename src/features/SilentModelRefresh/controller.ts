@@ -1,8 +1,8 @@
 import type { ManagedServiceModelProjection, SilentModelCatalogResponse } from '@lobechat/types';
 
 export const SILENT_MODEL_REFRESH_TIMEOUT = 45_000;
-export const SILENT_MODEL_REFRESH_INTERVAL = 2 * 60_000;
-export const PANEL_MODEL_REFRESH_COOLDOWN = 30_000;
+export const SILENT_MODEL_REFRESH_INTERVAL = 30 * 60_000;
+export const PANEL_MODEL_REFRESH_COOLDOWN = 2 * 60_000;
 const RETRY_DELAY = 60_000;
 export const MODEL_CATALOG_RESET_EVENT = 'masterino:model-catalog-reset';
 export const MANUAL_MODEL_REFRESH_EVENT = 'masterino:manual-model-refresh';
@@ -94,6 +94,7 @@ export class SilentModelRefreshController {
     if (this.manual) return;
     this.epoch++;
     this.request?.abort();
+    this.request = undefined;
     this.revision = undefined;
     this.lastSuccess = this.lastFailure = 0;
     setCatalogCheckStatus('idle');
@@ -111,7 +112,7 @@ export class SilentModelRefreshController {
   }
   private async check() {
     if (this.stopped || this.manual) return;
-    if (this.request) return this.schedule(1000);
+    if (this.request) return;
     if (document.visibilityState !== 'visible' || !navigator.onLine) return this.schedule();
 
     const request = new AbortController();
@@ -145,11 +146,12 @@ export class SilentModelRefreshController {
       clearTimeout(deadline);
       if (this.request === request) this.request = undefined;
       if (!this.stopped && epoch === this.epoch) {
+        const retry = catalogCheckStatus === 'checking' && !this.lastFailure;
         if (catalogCheckStatus === 'checking') {
           this.lastFailure = Date.now();
           setCatalogCheckStatus('error');
         }
-        this.schedule(this.lastFailure ? RETRY_DELAY : SILENT_MODEL_REFRESH_INTERVAL);
+        this.schedule(retry ? RETRY_DELAY : SILENT_MODEL_REFRESH_INTERVAL);
       }
     }
   }

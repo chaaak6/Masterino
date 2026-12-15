@@ -44,7 +44,7 @@ export default function ModelCatalogPage() {
   const [historyId, setHistoryId] = useState('');
   const [reason, setReason] = useState('');
   const utils = trpc.useUtils();
-  const refreshOptions = { refetchInterval: 120_000, refetchOnWindowFocus: true };
+  const refreshOptions = { refetchOnWindowFocus: true };
   const list = trpc.modelCatalog.list.useQuery(undefined, refreshOptions);
   const discover = trpc.modelCatalog.discover.useQuery(undefined, { ...refreshOptions, retry: 1 });
   const history = trpc.modelCatalog.history.useQuery(
@@ -180,8 +180,8 @@ export default function ModelCatalogPage() {
                   </Space>
                 </Space>
                 <Typography.Paragraph style={{ marginBottom: 0, marginTop: 8 }} type="secondary">
-                  客户端进入主界面后每 2
-                  分钟检查一次，重新聚焦时也会检查。刷新失败时保留已有模型并自动重试。
+                  客户端进入主界面时检查模型。回到应用、恢复联网或打开模型面板时按需检查，前台每 30
+                  分钟补查一次。
                 </Typography.Paragraph>
               </Card>
               {discover.error && (

@@ -100,7 +100,8 @@ describe('silent refresh scheduling and races', () => {
       clear,
     });
     stop = controller.start();
-    await vi.advanceTimersByTimeAsync(61_000);
+    await vi.advanceTimersByTimeAsync(121_001);
+    expect(check).toHaveBeenCalledTimes(1);
     window.dispatchEvent(new Event('focus'));
     await vi.advanceTimersByTimeAsync(1);
     window.dispatchEvent(new Event('focus'));
@@ -156,6 +157,19 @@ describe('silent refresh scheduling and races', () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(getCatalogCheckStatus()).toBe('error');
     expect(clear).not.toHaveBeenCalled();
+  });
+  it('does not poll an idle window every two minutes or keep retrying a sustained outage', async () => {
+    const check = vi
+      .fn()
+      .mockResolvedValueOnce({ status: 'unchanged', revision: 'ok' })
+      .mockRejectedValue(new Error('offline'));
+    stop = new SilentModelRefreshController({ check, apply: vi.fn(), clear: vi.fn() }).start();
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(check).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(61_001);
+    expect(check).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    expect(check).toHaveBeenCalledTimes(3);
   });
   it('recovers after a temporary outage without requiring a focus or panel event', async () => {
     const check = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue({

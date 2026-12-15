@@ -648,6 +648,10 @@ describe('AiAgentService.execAgent - device auto-activation', () => {
     });
 
     it('rejects a reranker even when an exact persisted catalog mislabeled it as chat', async () => {
+      const { EffectiveModelCatalog } = await import('@/server/services/modelCatalog');
+      vi.spyOn(EffectiveModelCatalog.prototype, 'read').mockResolvedValueOnce({
+        status: 'unavailable',
+      });
       const { AgentService } = await import('@/server/services/agent');
       vi.mocked(AgentService).mockImplementationOnce(
         () =>

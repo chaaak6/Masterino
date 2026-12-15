@@ -24,11 +24,11 @@ export default function ServiceModelsPanel({ userId }: { userId?: string }) {
   const discover = trpc.modelCatalog.discover.useQuery(
     { serviceOnly: true, userId },
     {
-      refetchInterval: 120_000,
+      refetchOnWindowFocus: true,
       retry: 1,
     },
   );
-  const catalog = trpc.modelCatalog.list.useQuery(undefined, { refetchInterval: 120_000 });
+  const catalog = trpc.modelCatalog.list.useQuery(undefined, { refetchOnWindowFocus: true });
   const utils = trpc.useUtils();
   const publish = trpc.modelCatalog.publishServiceModels.useMutation({
     onError: async (error, { userId }) => {

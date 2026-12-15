@@ -554,6 +554,9 @@ export class AiProviderActionImpl {
         };
       },
       {
+        // SilentModelRefresh owns resume events for the managed catalog.
+        revalidateOnFocus: false,
+        revalidateOnReconnect: false,
         onSuccess: (data) => {
           if (!data) return;
           const current = this.#get();
