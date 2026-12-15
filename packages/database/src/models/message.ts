@@ -1898,8 +1898,21 @@ export class MessageModel {
           )
         )
           continue;
+        // Parallel results may be submitted in call order and stored in completion order.
+        // Match each source once, allowing reordering only among sibling tools.
+        const unmatched = new Map(members.map((row) => [row.id, row]));
         const earlierIds = new Set<string>();
+        const toolBatch = new Set<string>();
         const verified = members.every((row, index) => {
+          const covered = unmatched.get(coverage.ids[index]);
+          if (!covered) return false;
+          unmatched.delete(covered.id);
+          if (
+            row.id !== covered.id &&
+            !(row.role === 'tool' && covered.role === 'tool' && row.parentId === covered.parentId)
+          )
+            return false;
+
           const prior = members[index - 1];
           // Older Gateway turns start at their own user root after a complete
           // previous turn. These are chronological continuations, not forks.
@@ -1910,10 +1923,16 @@ export class MessageModel {
           const parentMatches =
             row.parentId === (index === 0 ? boundary : orderedIds[index - 1]) ||
             legacyRoot ||
-            (row.role === 'tool' && !!row.parentId && earlierIds.has(row.parentId));
+            (row.role === 'tool' && !!row.parentId && earlierIds.has(row.parentId)) ||
+            (row.role === 'assistant' && !!row.parentId && toolBatch.has(row.parentId));
           earlierIds.add(row.id);
+
+          // A continuation may point to the calling assistant or any result in this batch.
+          if (row.role !== 'tool') toolBatch.clear();
+          if (row.role === 'assistant' && row.hasToolCalls) toolBatch.add(row.id);
+          if (row.role === 'tool' && row.parentId && toolBatch.has(row.parentId))
+            toolBatch.add(row.id);
           return (
-            row.id === coverage.ids[index] &&
             parentMatches &&
             row.updatedAt.toISOString() === coverage.updatedAt &&
             (!selected || selected.has(row.id))

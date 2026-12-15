@@ -57,7 +57,7 @@ import {
 import { messageService } from '@/services/message';
 import { recordMessageArchive } from '@/store/chat/slices/message/utils/pendingMessageWrites';
 import { type ChatStore } from '@/store/chat/store';
-import { getCompressionCandidateMessageIds } from '@/store/chat/utils/compression';
+import { getRunCompressionIds } from '@/store/chat/utils/compression';
 import { getFileStoreState } from '@/store/file/store';
 import { sleep } from '@/utils/sleep';
 
@@ -735,12 +735,7 @@ export const createAgentExecutors = (context: {
           return { outcome: failedOutcome, payload: budgetPayload };
         }
 
-        const persistedIds = new Set(
-          (context.get().dbMessagesMap[context.messageKey] || [])
-            .map((message) => message.id)
-            .filter(Boolean),
-        );
-        const messageIds = evaluation.partition.candidateIds.filter((id) => persistedIds.has(id));
+        const messageIds = getRunCompressionIds(messages, evaluation.partition.candidateIds);
         if (messageIds.length === 0) {
           return { outcome: skippedOutcome, payload: budgetPayload };
         }
@@ -2462,14 +2457,7 @@ export const createAgentExecutors = (context: {
         trigger: compressionTrigger,
       });
 
-      // Get message IDs from dbMessagesMap (raw db messages)
-      const dbMessages = context.get().dbMessagesMap[context.messageKey] || [];
-      const requestedCandidates = new Set(
-        budgetPayload.candidateIds ?? getCompressionCandidateMessageIds(dbMessages),
-      );
-      const messageIds = getCompressionCandidateMessageIds(dbMessages).filter((id) =>
-        requestedCandidates.has(id),
-      );
+      const messageIds = getRunCompressionIds(messages, budgetPayload.candidateIds);
 
       if (!topicId || messageIds.length === 0) {
         // No topicId or no messages, skip compression
@@ -2495,10 +2483,11 @@ export const createAgentExecutors = (context: {
       }
 
       // Find the latest assistant message to attach the compression operation
-      const latestAssistantMessage = (context.preserveRunBranch ? messages : dbMessages).findLast(
-        (m) => m.role === 'assistant',
+      const latestAssistantMessage = messages.findLast(
+        (m) => m.role === 'assistant' || m.role === 'assistantGroup' || m.role === 'supervisor',
       );
-      const assistantMessageId = latestAssistantMessage?.id;
+      const assistantMessageId =
+        latestAssistantMessage?.children?.at(-1)?.id ?? latestAssistantMessage?.id;
 
       log(
         `${stagePrefix} Compressing %d db messages (display: %d), assistantMsgId=%s`,

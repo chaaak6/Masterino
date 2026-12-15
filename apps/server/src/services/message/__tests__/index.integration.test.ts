@@ -756,6 +756,51 @@ describe('MessageService Integration Tests', () => {
   });
 
   describe('finalizeCompression', () => {
+    it.each([
+      ['call', false],
+      ['tool-a', false],
+      ['tool-b', false],
+      ['tool-a', true],
+    ] as const)(
+      'reuses a summary continuing from %s in the same batch (reversed tool returns: %s)',
+      async (parentId, reverse) => {
+        const topicId = 'parallel-tools';
+        await serverDB.insert(topics).values({ id: topicId, userId });
+        const rows = [
+          { id: 'question', parentId: null, role: 'user' },
+          {
+            id: 'call',
+            parentId: 'question',
+            role: 'assistant',
+            tools: [{ id: 'a' }, { id: 'b' }],
+          },
+          { id: 'tool-a', parentId: 'call', role: 'tool' },
+          { id: 'tool-b', parentId: 'call', role: 'tool' },
+          { id: 'answer', parentId, role: 'assistant' },
+          { id: 'next', parentId: 'answer', role: 'user' },
+        ];
+        await serverDB.insert(messages).values(
+          rows.map((row, index) => ({
+            ...row,
+            content: row.id,
+            createdAt: new Date(Date.UTC(2026, 0, 1) + index * 1000),
+            topicId,
+            userId,
+          })),
+        );
+        const service = new MessageService(serverDB, userId);
+        const ids = rows.slice(0, -1).map(({ id }) => id);
+        if (reverse) [ids[2], ids[3]] = [ids[3], ids[2]];
+        const group = await service.createCompressionGroup(topicId, ids);
+        await service.finalizeCompression(group.messageGroupId, 'Both results', {
+          agentId: 'unused',
+          topicId,
+        });
+        const history = await service.queryAgentMessages({ historyHeadId: 'next', topicId });
+        expect(history.map(({ content }) => content)).toEqual(['Both results', 'next']);
+      },
+    );
+
     it('rolls a prior summary forward and restores originals if the prior coverage changes', async () => {
       const topicId = 'rolling-history';
       const id = (i: number) => `rolling-${i}`;

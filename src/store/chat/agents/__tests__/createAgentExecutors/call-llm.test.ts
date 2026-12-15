@@ -1964,7 +1964,8 @@ describe('call_llm executor', () => {
       });
       const latest = createUserMessage({ content: 'continue', id: 'latest-user' });
       const injection = createUserMessage({ content: 'runtime memory', id: 'memory-injection' });
-      mockStore.dbMessagesMap[context.messageKey] = [oldUser, oldAssistant, latest];
+      // The rendered page no longer contains the full run history.
+      mockStore.dbMessagesMap[context.messageKey] = [latest];
       const finalizedMessages = [
         createUserMessage({ content: 'persisted summary', id: 'compression-group' }),
         latest,

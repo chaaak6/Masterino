@@ -4,6 +4,7 @@ import { type Operation } from '../slices/operation/types';
 import {
   createPendingCompressedGroup,
   getCompressionCandidateMessageIds,
+  getRunCompressionIds,
   hasRunningCompressionOperation,
   isCompressionOperationType,
 } from './compression';
@@ -23,6 +24,22 @@ describe('compression utils', () => {
         { id: 'tool-1', role: 'tool' } as any,
       ]),
     ).toEqual(['user-1', 'tool-1']);
+  });
+
+  it('rolls an existing summary forward only with new persisted history', () => {
+    const history = [
+      { id: 'system', role: 'system' },
+      { id: 'summary', role: 'compressedGroup' },
+      { id: 'question', role: 'user' },
+      { id: 'reply', role: 'assistant' },
+      { id: 'tmp_pending', role: 'assistant' },
+    ] as any;
+    expect(getRunCompressionIds(history, ['summary', 'system', 'tmp_pending'])).toEqual([]);
+    expect(getRunCompressionIds(history, ['reply', 'summary', 'question', 'injection'])).toEqual([
+      'summary',
+      'question',
+      'reply',
+    ]);
   });
 
   it('should detect running compression operations in the same conversation context', () => {

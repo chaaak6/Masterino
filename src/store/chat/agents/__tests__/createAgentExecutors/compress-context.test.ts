@@ -1,4 +1,5 @@
 import { countContextTokens } from '@lobechat/context-engine';
+import { parse } from '@lobechat/conversation-flow';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { lambdaClient } from '@/libs/trpc/client';
@@ -9,7 +10,12 @@ import {
   runClientContextCompressionTransaction,
 } from '@/store/chat/agents/clientContextCompression';
 
-import { createAssistantMessage, createMockStore, createUserMessage } from './fixtures';
+import {
+  createAssistantMessage,
+  createMockStore,
+  createToolMessage,
+  createUserMessage,
+} from './fixtures';
 import { createInitialState, createTestContext, executeWithMockContext } from './helpers';
 
 vi.mock('@/libs/trpc/client', () => ({
@@ -91,6 +97,75 @@ describe('compress_context executor', () => {
     expect(failGroup).not.toHaveBeenCalled();
   });
 
+  it('summarizes the entire tool exchange behind a grouped candidate outside the page', async () => {
+    const context = createTestContext();
+    const question = createUserMessage({ id: 'question' });
+    const call = createAssistantMessage({
+      id: 'call',
+      parentId: question.id,
+      tools: [
+        { apiName: 'search', arguments: '{}', id: 'lookup', identifier: 'search', type: 'default' },
+      ],
+    });
+    const tool = createToolMessage({
+      content: 'lookup result',
+      id: 'tool',
+      parentId: call.id,
+      tool_call_id: 'lookup',
+    });
+    const answer = createAssistantMessage({
+      content: 'original answer',
+      id: 'answer',
+      parentId: tool.id,
+    });
+    const latest = createUserMessage({ id: 'latest', parentId: answer.id });
+    const history = [question, call, tool, answer];
+    const messages = parse([...history, latest]).flatList;
+    expect(messages.map(({ role }) => role)).toEqual(['user', 'assistantGroup', 'user']);
+    const mockStore = createMockStore({ replaceMessages: vi.fn() } as any);
+    mockStore.dbMessagesMap[context.messageKey] = [latest];
+    vi.mocked(messageService.createCompressionGroup).mockResolvedValue({
+      messageGroupId: 'group',
+      messages: [],
+      messagesToSummarize: history,
+    });
+    vi.mocked(messageService.finalizeCompression).mockResolvedValue({ messages: [latest] });
+    vi.mocked(chatService.getChatCompletion).mockImplementation(async (_, options) => {
+      await options?.onMessageHandle?.({ text: 'summary', type: 'text' });
+      return new Response();
+    });
+    await executeWithMockContext({
+      context,
+      executor: 'compress_context',
+      instruction: {
+        type: 'compress_context',
+        payload: {
+          candidateIds: ['question', 'call'],
+          currentTokenCount: 20000,
+          messages,
+          trigger: 'threshold',
+        },
+      } as any,
+      mockStore,
+      state: createInitialState({
+        modelRuntimeConfig: {
+          compressionModel: { model: 'compact', provider: 'newapi' },
+          model: 'gpt-4',
+          provider: 'openai',
+        },
+        operationId: context.operationId,
+      }),
+    });
+    expect(messageService.createCompressionGroup).toHaveBeenCalledWith(
+      expect.objectContaining({ messageIds: ['question', 'call', 'tool', 'answer'] }),
+    );
+    const request = JSON.stringify(
+      vi.mocked(chatService.getChatCompletion).mock.calls[0][0].messages,
+    );
+    expect(request).toContain('lookup result');
+    expect(request).toContain('original answer');
+  });
+
   it('uses bounded hierarchical requests and only replaces messages after finalize', async () => {
     vi.mocked(lambdaClient.modelCatalog.resolveServiceModel.query).mockResolvedValueOnce({
       model: 'compact',
@@ -112,7 +187,8 @@ describe('compress_context executor', () => {
       mockStore.dbMessagesMap[context.messageKey] = messages;
     });
     const mockStore = createMockStore({ replaceMessages } as any);
-    mockStore.dbMessagesMap[context.messageKey] = [oldUser, oldAssistant, latest];
+    // The rendered page no longer contains the full run history.
+    mockStore.dbMessagesMap[context.messageKey] = [oldAssistant, latest];
     vi.mocked(messageService.createCompressionGroup).mockResolvedValue({
       messageGroupId: 'compression-group',
       messages: [],
@@ -182,6 +258,9 @@ describe('compress_context executor', () => {
       }),
     });
 
+    expect(messageService.createCompressionGroup).toHaveBeenCalledWith(
+      expect.objectContaining({ messageIds: ['old-user', 'old-assistant'] }),
+    );
     expect(lambdaClient.modelCatalog.resolveServiceModel.query).toHaveBeenCalledOnce();
     expect(chatService.getChatCompletion).toHaveBeenCalledWith(
       expect.objectContaining({ model: 'compact', provider: 'newapi' }),
