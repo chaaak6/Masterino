@@ -1924,10 +1924,13 @@ export class MessageModel {
             row.parentId === (index === 0 ? boundary : orderedIds[index - 1]) ||
             legacyRoot ||
             (row.role === 'tool' && !!row.parentId && earlierIds.has(row.parentId)) ||
-            (row.role === 'assistant' && !!row.parentId && toolBatch.has(row.parentId));
+            ((row.role === 'assistant' || row.role === 'user') &&
+              prior?.role === 'tool' &&
+              !!row.parentId &&
+              toolBatch.has(row.parentId));
           earlierIds.add(row.id);
 
-          // A continuation may point to the calling assistant or any result in this batch.
+          // The assistant or next user may resume from the caller or any result in this batch.
           if (row.role !== 'tool') toolBatch.clear();
           if (row.role === 'assistant' && row.hasToolCalls) toolBatch.add(row.id);
           if (row.role === 'tool' && row.parentId && toolBatch.has(row.parentId))

@@ -801,6 +801,52 @@ describe('MessageService Integration Tests', () => {
       },
     );
 
+    it('reuses a long summary when the user resumes from the caller after tool results', async () => {
+      const topicId = 'long-tool-history';
+      await serverDB.insert(topics).values({ id: topicId, userId });
+      const rows: (typeof messages.$inferInsert & { id: string })[] = [];
+      const append = (role: string, parentId = rows.at(-1)?.id, callsTool = false) => {
+        const id = 'turn-' + rows.length;
+        rows.push({
+          content: id,
+          createdAt: new Date(Date.UTC(2026, 0, 1) + rows.length * 1000),
+          id,
+          parentId,
+          role,
+          topicId,
+          tools: callsTool ? [{ id: 'lookup' }] : null,
+          userId,
+        });
+        return id;
+      };
+      // Interrupted tool turns are followed by a user reply to the calling assistant.
+      let parent: string | undefined;
+      for (let i = 0; i < 14; i++) {
+        append('user', parent);
+        parent = append('assistant', undefined, true);
+        append('tool');
+      }
+      append('user', parent);
+      append('assistant');
+      while (rows.length < 2198) {
+        append('user');
+        append('assistant');
+      }
+      const ids = rows.map(({ id }) => id);
+      const historyHeadId = append('user');
+      for (let offset = 0; offset < rows.length; offset += 200) {
+        await serverDB.insert(messages).values(rows.slice(offset, offset + 200));
+      }
+      const service = new MessageService(serverDB, userId);
+      const group = await service.createCompressionGroup(topicId, ids);
+      await service.finalizeCompression(group.messageGroupId, 'History summary', {
+        agentId: 'unused',
+        topicId,
+      });
+      const history = await service.queryAgentMessages({ historyHeadId, topicId });
+      expect(history.map(({ id }) => id)).toEqual([group.messageGroupId, historyHeadId]);
+    }, 30000);
+
     it('rolls a prior summary forward and restores originals if the prior coverage changes', async () => {
       const topicId = 'rolling-history';
       const id = (i: number) => `rolling-${i}`;
