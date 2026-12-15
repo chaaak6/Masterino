@@ -60,6 +60,13 @@ export class ModelCatalogRepository {
   }
   list = async (): Promise<ManagedModelRecord[]> =>
     this.db.select().from(managedModelCatalog).orderBy(managedModelCatalog.modelId);
+  async publishedWindow(modelId: string) {
+    const [row] = await this.db
+      .select({ published: managedModelCatalog.published })
+      .from(managedModelCatalog)
+      .where(eq(managedModelCatalog.modelId, modelId));
+    return row?.published?.contextWindowTokens ?? undefined;
+  }
   history = async (modelId: string): Promise<ManagedModelRevision[]> =>
     this.db
       .select()

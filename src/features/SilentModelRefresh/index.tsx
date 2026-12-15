@@ -2,7 +2,6 @@ import { memo, useEffect } from 'react';
 
 import { lambdaClient } from '@/libs/trpc/client';
 import { useAiInfraStore } from '@/store/aiInfra';
-import { useNewApiBindingStatus } from '@/store/newApi';
 import { useUserStore } from '@/store/user';
 import { authSelectors } from '@/store/user/selectors';
 
@@ -12,8 +11,7 @@ const SilentModelRefresh = memo(() => {
   const userId = useUserStore((s) => s.user?.id);
   const loggedIn = useUserStore(authSelectors.isLogin);
   const initialized = useAiInfraStore((s) => s.isInitAiProviderRuntimeState);
-  const binding = useNewApiBindingStatus();
-  const includeCatalog = initialized && binding.data?.status === 'active';
+  const includeCatalog = initialized;
   useEffect(() => {
     if (!loggedIn || !userId) return;
     let serviceModelsRevision: string | undefined;
@@ -24,15 +22,6 @@ const SilentModelRefresh = memo(() => {
             includeCatalog,
             includeServiceModels: true,
             knownRevision,
-            knownServiceModelsRevision: serviceModelsRevision,
-          },
-          { signal },
-        ),
-      checkServiceModels: (signal) =>
-        lambdaClient.modelCatalog.check.query(
-          {
-            includeCatalog: false,
-            includeServiceModels: true,
             knownServiceModelsRevision: serviceModelsRevision,
           },
           { signal },

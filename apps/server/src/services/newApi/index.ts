@@ -926,8 +926,8 @@ export class NewApiService {
     if (!binding) {
       try {
         const autoBinding = await this.autoBindCurrentUser();
-        const { key } = await this.ensureManagedToken();
-        await this.syncModelsForBinding(autoBinding, key);
+        const { key, tokenId } = await this.ensureManagedToken();
+        await this.syncModelsForBinding({ ...autoBinding, managedTokenId: tokenId }, key);
         const refreshedBinding =
           (await new NewApiBindingModel(this.db, this.userId).find()) || autoBinding;
         this.assertUsableBinding(refreshedBinding);
@@ -1065,6 +1065,13 @@ export class NewApiService {
     }
   }
 
+  private async authorizedCards(ids: string[], key: string) {
+    if (!ids.length) return [];
+    const metadata = await this.listModelMetadataBestEffort(key);
+    const byId = new Map(metadata.map((row) => [row.id, row]));
+    return ids.map((id) => byId.get(id) ?? { id });
+  }
+
   private async listModelMetadataBestEffort(key: string): Promise<NewApiModelCard[]> {
     if (typeof this.client.listModels !== 'function') return [];
 
@@ -1191,19 +1198,9 @@ export class NewApiService {
       ]);
       pricingGroup = token?.group || account?.group;
       const modelIds = await this.readOnlyDb.listAccessibleModels(account?.group, token);
-      if (modelIds.length > 0) {
-        const metadata = await this.listModelMetadataBestEffort(key);
-        const accessibleIds = new Set(modelIds);
-        const metadataById = new Map(
-          metadata.filter((model) => accessibleIds.has(model.id)).map((model) => [model.id, model]),
-        );
-        rawModels = modelIds.map((id) => metadataById.get(id) ?? { id });
-      } else if (this.isReadOnlyDbRequired()) {
-        throw new TRPCError({
-          code: 'NOT_FOUND',
-          message: 'Aihub read-only database did not return accessible models for the current user',
-        });
-      }
+      // An empty, verified permission set is authoritative. Never widen it
+      // with the provider metadata endpoint or retain revoked remote rows.
+      rawModels = await this.authorizedCards(modelIds, key);
     }
 
     if (!rawModels) {
@@ -1371,13 +1368,12 @@ export class NewApiService {
         code: 'PRECONDITION_FAILED',
         message: 'Bound Aihub credential is unavailable',
       });
-    const [metadata, pricing] = await Promise.all([
-      this.listModelMetadataBestEffort(token.key),
+    const [cards, pricing] = await Promise.all([
+      this.authorizedCards(ids, token.key),
       this.readPricingContext(binding, token.group || account.group),
     ]);
-    const metadataById = new Map(metadata.map((row) => [row.id, row]));
     const previous = new Map(existing.map((row) => [row.id, row]));
-    const prepared = await prepareNewApiModels(ids.map((id) => metadataById.get(id) ?? { id }));
+    const prepared = await prepareNewApiModels(cards);
     return prepared.map((row) => ({
       ...materializeNewApiModel(row, previous.get(row.raw.id), pricing),
       enabled: previous.get(row.raw.id)?.enabled ?? true,
@@ -1412,21 +1408,17 @@ export class NewApiService {
         code: 'FORBIDDEN',
         message: 'Aihub model is no longer available to this user',
       });
-    if (credential) {
-      const token = await bridge.findManagedTokenById(binding.newApiUserId, managedTokenId);
-      const normalize = (key: string) => (key.startsWith('sk-') ? key.slice(3) : key);
-      if (!token?.key || normalize(token.key) !== normalize(credential))
-        throw new TRPCError({
-          code: 'PRECONDITION_FAILED',
-          message: 'Bound Aihub credential changed; use the existing manual refresh to repair it',
-        });
-    }
+    const token = await bridge.findManagedTokenById(binding.newApiUserId, managedTokenId);
+    if (!token?.key || token.id !== managedTokenId || token.user_id !== binding.newApiUserId)
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Bound Aihub credential unavailable' });
+    // Never rotate by name. Only the exact authorized binding may replace a stale vault value.
+    if (token.key.replace(/^sk-/, '') !== credential?.replace(/^sk-/, '')) return token.key;
   }
 
   async syncModels() {
     const binding = await this.getBindingOrThrow();
-    const { key } = await this.ensureManagedToken();
-    return this.syncModelsForBinding(binding, key);
+    const { key, tokenId } = await this.ensureManagedToken();
+    return this.syncModelsForBinding({ ...binding, managedTokenId: tokenId }, key);
   }
 
   /** Admin-only model refresh for an existing binding; never provisions or repairs a token. */

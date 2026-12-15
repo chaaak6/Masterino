@@ -25,13 +25,24 @@ it('checks current model availability and Aihub access before every call', async
     .spyOn(NewApiService.prototype, 'assertCurrentModelAccess')
     .mockResolvedValue(undefined);
   const runtime = { chat: vi.fn(async () => ({ ok: true })) } as unknown as ModelRuntime;
-  const guarded = withCurrentModelAccess(runtime, {} as LobeChatDatabase, 'user', 'newapi', 'key');
+  const renewed = { chat: vi.fn() } as unknown as ModelRuntime;
+  const guarded = withCurrentModelAccess(
+    runtime,
+    {} as LobeChatDatabase,
+    'user',
+    'newapi',
+    'key',
+    () => renewed,
+  );
 
   await (guarded as any).chat({ model: 'model-a' });
+  access.mockResolvedValueOnce('rotated');
   await (guarded as any).chat({ model: 'model-a' });
 
   expect(settings).toHaveBeenCalledTimes(2);
   expect(access).toHaveBeenCalledTimes(2);
+  expect(runtime.chat).toHaveBeenCalledOnce();
+  expect(renewed.chat).toHaveBeenCalledOnce();
 });
 
 it('rejects a retired model even when published descriptions are disabled', async () => {

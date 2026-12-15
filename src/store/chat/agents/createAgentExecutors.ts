@@ -57,11 +57,10 @@ import {
 import { messageService } from '@/services/message';
 import { recordMessageArchive } from '@/store/chat/slices/message/utils/pendingMessageWrites';
 import { type ChatStore } from '@/store/chat/store';
-import { getCompressionCandidateMessageIds } from '@/store/chat/utils/compression';
 import { getFileStoreState } from '@/store/file/store';
 import { sleep } from '@/utils/sleep';
 
-import { runClientContextCompressionTransaction } from './clientContextCompression';
+import { compressConversation } from './clientContextCompression';
 import { StreamingHandler } from './StreamingHandler';
 import { createChatStoreToolCallLifecycle } from './toolCallLifecycle';
 import { logToolHandoff } from './toolCallLifecycle/logHandoff';
@@ -320,6 +319,27 @@ export const createAgentExecutors = (context: {
       .get()
       .optimisticUpdateMessageContent(message.id, content, undefined, { operationId });
     return { ...message, content };
+  };
+
+  const showCompression = (
+    result: Extract<Awaited<ReturnType<typeof compressConversation>>, { kind: 'success' }>,
+    ids: string[],
+    scope: ReturnType<typeof getOperationContext>,
+  ) => {
+    if (result.boundaryMessageId && !scope.groupId && !scope.threadId) {
+      const page = context.get().dbMessagesMap[context.messageKey] ?? [];
+      if (page.some(({ id }) => id === result.boundaryMessageId)) {
+        context.get().replaceMessages(
+          page.map((row) =>
+            row.id === result.boundaryMessageId ? { ...row, compressionBoundary: true } : row,
+          ),
+          { context: scope },
+        );
+      }
+    } else if (result.finalizedMessages.length) {
+      recordMessageArchive(context.messageKey, ids);
+      context.get().replaceMessages(result.finalizedMessages, { context: scope });
+    }
   };
 
   const readSubAgentMessages = (run: UIChatMessage[], tasks: UIChatMessage[]) => {
@@ -735,12 +755,10 @@ export const createAgentExecutors = (context: {
           return { outcome: failedOutcome, payload: budgetPayload };
         }
 
-        const persistedIds = new Set(
-          (context.get().dbMessagesMap[context.messageKey] || [])
-            .map((message) => message.id)
-            .filter(Boolean),
-        );
-        const messageIds = evaluation.partition.candidateIds.filter((id) => persistedIds.has(id));
+        // The loaded page can be disjoint from the entire compression prefix.
+        // Only the selected run predates CE's injected memory/skill messages.
+        const candidates = new Set(evaluation.partition.candidateIds);
+        const messageIds = messages.filter(({ id }) => candidates.has(id)).map(({ id }) => id);
         if (messageIds.length === 0) {
           return { outcome: skippedOutcome, payload: budgetPayload };
         }
@@ -755,50 +773,18 @@ export const createAgentExecutors = (context: {
           model: llmPayload.model,
           provider: llmPayload.provider,
         };
-        const transaction = await runClientContextCompressionTransaction({
-          abortController,
-          // Only persisted history may enter the persisted compression group. CE injections
-          // (system/memory/skills) remain in the provider payload as preserved messages.
-          candidateIds: messageIds,
-          compressionModel,
-          createGroup: () =>
-            messageService.createCompressionGroup({
-              agentId,
-              groupId,
-              messageIds,
-              threadId: operation.context.threadId,
-              topicId,
-            }),
-          failGroup: (messageGroupId) =>
-            messageService.failCompression({
-              agentId,
-              groupId,
-              messageGroupId,
-              threadId: operation.context.threadId,
-              topicId,
-            }),
-          finalizeGroup: (messageGroupId, summary) =>
-            messageService.finalizeCompression({
-              agentId,
-              content: summary,
-              groupId,
-              messageGroupId,
-              threadId: operation.context.threadId,
-              topicId,
-            }),
-          metadata: state.metadata,
-          rollbackGroup: (messageGroupId) =>
-            messageService.cancelCompression({
-              agentId,
-              groupId,
-              messageGroupId,
-              threadId: operation.context.threadId,
-              topicId,
-            }),
-          sourceMessages: budgetPayload.messages as UIChatMessage[],
-          tools: budgetPayload.tools,
-          trigger: compressionTrigger,
-        });
+        const transaction = await compressConversation(
+          { agentId, groupId, threadId: operation.context.threadId, topicId },
+          {
+            abortController,
+            candidateIds: messageIds,
+            compressionModel,
+            metadata: state.metadata,
+            sourceMessages: budgetPayload.messages as UIChatMessage[],
+            tools: budgetPayload.tools,
+            trigger: compressionTrigger,
+          },
+        );
 
         if (transaction.kind === 'failed') {
           if (transaction.rollbackError) {
@@ -821,10 +807,7 @@ export const createAgentExecutors = (context: {
           transaction.providerMessages.find(({ id }) => id === transaction.groupId);
         if (group) compressedRunMessages = applyRunCompression(state.messages, messageIds, group);
 
-        recordMessageArchive(context.messageKey, messageIds);
-        context.get().replaceMessages(transaction.finalizedMessages, {
-          context: operation.context,
-        });
+        showCompression(transaction, messageIds, operation.context);
         context.get().completeOperation(compressionOperationId, { groupId: transaction.groupId });
         contextBudgetEvents.push({
           groupId: transaction.groupId,
@@ -1064,7 +1047,11 @@ export const createAgentExecutors = (context: {
           ...state.metadata,
           contextBudget: {
             ...state.metadata?.contextBudget,
-            attemptState: contextBudgetAttemptState,
+            // A successful call starts a new budget for the next tool step.
+            attemptState:
+              !streamError && contextBudgetAttemptState
+                ? { ...contextBudgetAttemptState, compressionAttempt: 0 }
+                : contextBudgetAttemptState,
             catalogSnapshot: state.metadata?.modelCatalogSnapshot,
           },
         },
@@ -2462,14 +2449,10 @@ export const createAgentExecutors = (context: {
         trigger: compressionTrigger,
       });
 
-      // Get message IDs from dbMessagesMap (raw db messages)
-      const dbMessages = context.get().dbMessagesMap[context.messageKey] || [];
-      const requestedCandidates = new Set(
-        budgetPayload.candidateIds ?? getCompressionCandidateMessageIds(dbMessages),
-      );
-      const messageIds = getCompressionCandidateMessageIds(dbMessages).filter((id) =>
-        requestedCandidates.has(id),
-      );
+      const requested = budgetPayload.candidateIds && new Set(budgetPayload.candidateIds);
+      const messageIds = messages
+        .filter(({ id, role }) => (requested ? requested.has(id) : role !== 'compressedGroup'))
+        .map(({ id }) => id);
 
       if (!topicId || messageIds.length === 0) {
         // No topicId or no messages, skip compression
@@ -2495,9 +2478,7 @@ export const createAgentExecutors = (context: {
       }
 
       // Find the latest assistant message to attach the compression operation
-      const latestAssistantMessage = (context.preserveRunBranch ? messages : dbMessages).findLast(
-        (m) => m.role === 'assistant',
-      );
+      const latestAssistantMessage = messages.findLast((m) => m.role === 'assistant');
       const assistantMessageId = latestAssistantMessage?.id;
 
       log(
@@ -2534,48 +2515,18 @@ export const createAgentExecutors = (context: {
           type: 'generateSummary',
         });
         summaryOperationId = summaryOperation.operationId;
-        const transaction = await runClientContextCompressionTransaction({
-          abortController: summaryOperation.abortController,
-          candidateIds: messageIds,
-          compressionModel,
-          createGroup: () =>
-            messageService.createCompressionGroup({
-              agentId,
-              groupId: opContext.groupId,
-              messageIds,
-              threadId: opContext.threadId,
-              topicId,
-            }),
-          failGroup: (messageGroupId) =>
-            messageService.failCompression({
-              agentId,
-              groupId: opContext.groupId,
-              messageGroupId,
-              threadId: opContext.threadId,
-              topicId,
-            }),
-          finalizeGroup: (messageGroupId, summary) =>
-            messageService.finalizeCompression({
-              agentId,
-              content: summary,
-              groupId: opContext.groupId,
-              messageGroupId,
-              threadId: opContext.threadId,
-              topicId,
-            }),
-          metadata: state.metadata,
-          rollbackGroup: (messageGroupId) =>
-            messageService.cancelCompression({
-              agentId,
-              groupId: opContext.groupId,
-              messageGroupId,
-              threadId: opContext.threadId,
-              topicId,
-            }),
-          sourceMessages: messages,
-          tools: state.tools,
-          trigger: compressionTrigger,
-        });
+        const transaction = await compressConversation(
+          { agentId, groupId: opContext.groupId, threadId: opContext.threadId, topicId },
+          {
+            abortController: summaryOperation.abortController,
+            candidateIds: messageIds,
+            compressionModel,
+            metadata: state.metadata,
+            sourceMessages: messages,
+            tools: state.tools,
+            trigger: compressionTrigger,
+          },
+        );
         if (transaction.kind === 'failed') {
           if (transaction.rollbackError) {
             log(`${stagePrefix} Compression rollback failed: %O`, transaction.rollbackError);
@@ -2585,20 +2536,12 @@ export const createAgentExecutors = (context: {
         context.get().completeOperation(summaryOperation.operationId);
 
         const group = transaction.finalizedMessages.find(({ id }) => id === transaction.groupId);
-        const compressedMessages =
-          context.preserveRunBranch ||
-          missingConfirmedToolExchange(messages, transaction.finalizedMessages)
-            ? group
-              ? applyRunCompression(messages, messageIds, group)
-              : transaction.providerMessages
-            : transaction.finalizedMessages;
+        const compressedMessages = group
+          ? applyRunCompression(messages, messageIds, group)
+          : transaction.providerMessages;
         const groupId = transaction.groupId;
-        // Use the latest assistant message ID (before compression) as parentMessageId for next call_llm
-        const parentMessageId = assistantMessageId;
-
-        // 6. Update UI with finalized messages (includes compressedGroup with summary)
-        recordMessageArchive(context.messageKey, messageIds);
-        context.get().replaceMessages(transaction.finalizedMessages, { context: opContext });
+        const parentMessageId = payload.parentMessageId ?? assistantMessageId;
+        showCompression(transaction, messageIds, opContext);
 
         log(
           `${stagePrefix} Compression complete. groupId=%s, parentMessageId=%s`,

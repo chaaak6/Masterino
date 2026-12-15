@@ -32,29 +32,36 @@ describe('NewAPI resilience', () => {
     expect(combinedSignal?.reason).toBe(totalSignal?.reason);
   });
 
-  it('keeps the default 300-second timeout active after the stream starts', async () => {
+  it('keeps active reasoning past five minutes and times out a stalled stream', async () => {
     vi.useFakeTimers();
-    const totalController = new AbortController();
-    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation((milliseconds) => {
-      setTimeout(
-        () => totalController.abort(new DOMException('Timed out', 'TimeoutError')),
-        milliseconds,
-      );
-      return totalController.signal;
-    });
+    let upstream!: AbortSignal;
+    let source!: ReadableStreamDefaultController<Uint8Array>;
     try {
-      const upstream = await callWithUpstreamTimeouts({
-        operation: async (signal) => signal,
+      const response = await callWithUpstreamTimeouts({
+        operation: async (signal) => {
+          upstream = signal;
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                source = controller;
+              },
+            }),
+          );
+        },
         requestSignal: new AbortController().signal,
       });
-
-      expect(timeout).toHaveBeenCalledExactlyOnceWith(300_000);
-      await vi.advanceTimersByTimeAsync(299_999);
+      const reader = response.body!.getReader();
+      for (let i = 0; i < 6; i++) {
+        await vi.advanceTimersByTimeAsync(60_000);
+        source.enqueue(new Uint8Array([i]));
+        await reader.read();
+      }
       expect(upstream.aborted).toBe(false);
-      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(120_000);
       expect(upstream.reason).toMatchObject({ name: 'TimeoutError' });
+      source.close();
+      await reader.read();
     } finally {
-      timeout.mockRestore();
       vi.useRealTimers();
     }
   });

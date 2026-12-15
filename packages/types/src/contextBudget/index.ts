@@ -126,10 +126,10 @@ const actionsForFailure = (code: ContextBudgetFailCode): ContextBudgetAction[] =
   }
 };
 
-const fail = (
+export const contextBudgetFailure = (
   code: ContextBudgetFailCode,
   offending: readonly ContextBudgetOffendingItem[],
-): ContextBudgetDecision => ({
+): Extract<ContextBudgetDecision, { kind: 'fail' }> => ({
   actions: actionsForFailure(code),
   code,
   kind: 'fail',
@@ -142,13 +142,15 @@ const fail = (
  */
 export const decideContextBudget = (input: DecideContextBudgetInput): ContextBudgetDecision => {
   if (input.trigger === 'provider-error' && input.compressionAttempt >= 1) {
-    return fail('RETRY_EXHAUSTED', input.offending);
+    return contextBudgetFailure('RETRY_EXHAUSTED', input.offending);
   }
 
-  if (input.tailTokens > input.budgetTokens) return fail('TAIL_TOO_LARGE', input.offending);
+  if (input.tailTokens > input.budgetTokens)
+    return contextBudgetFailure('TAIL_TOO_LARGE', input.offending);
 
   if (input.trigger === 'provider-error') {
-    if (input.candidateIds.length === 0) return fail('NO_CANDIDATES', input.offending);
+    if (input.candidateIds.length === 0)
+      return contextBudgetFailure('NO_CANDIDATES', input.offending);
     return {
       attempt: 1,
       candidateIds: [...input.candidateIds],
@@ -160,7 +162,7 @@ export const decideContextBudget = (input: DecideContextBudgetInput): ContextBud
 
   if (input.trigger !== 'manual' && input.promptTokens <= input.budgetTokens) {
     if (input.sentPayloadFingerprints?.includes(input.payloadFingerprint)) {
-      return fail('DUPLICATE_REQUEST', input.offending);
+      return contextBudgetFailure('DUPLICATE_REQUEST', input.offending);
     }
     return {
       kind: 'send',
@@ -170,8 +172,10 @@ export const decideContextBudget = (input: DecideContextBudgetInput): ContextBud
     };
   }
 
-  if (input.compressionAttempt >= 1) return fail('RETRY_EXHAUSTED', input.offending);
-  if (input.candidateIds.length === 0) return fail('NO_CANDIDATES', input.offending);
+  if (input.compressionAttempt >= 1)
+    return contextBudgetFailure('RETRY_EXHAUSTED', input.offending);
+  if (input.candidateIds.length === 0)
+    return contextBudgetFailure('NO_CANDIDATES', input.offending);
 
   return {
     attempt: 1,

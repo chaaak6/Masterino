@@ -85,10 +85,10 @@ describe('silent refresh scheduling and races', () => {
     resolve({ status: 'unchanged', revision: 'same', stale: false });
     await vi.advanceTimersByTimeAsync(1);
   });
-  it('coalesces focus checks without clearing the catalog or delaying its scheduled refresh', async () => {
-    const check = vi.fn().mockResolvedValue({ status: 'unchanged', revision: 'current' });
-    const checkServiceModels = vi.fn().mockResolvedValue({
-      status: 'disabled',
+  it('checks both catalog and service assignments once on focus', async () => {
+    const check = vi.fn().mockResolvedValue({
+      status: 'unchanged',
+      revision: 'current',
       serviceModels: { active: true, revision: '2:0' },
     });
     const applyServiceModels = vi.fn();
@@ -97,7 +97,6 @@ describe('silent refresh scheduling and races', () => {
       apply: vi.fn(),
       applyServiceModels,
       check,
-      checkServiceModels,
       clear,
     });
     stop = controller.start();
@@ -105,11 +104,11 @@ describe('silent refresh scheduling and races', () => {
     window.dispatchEvent(new Event('focus'));
     await vi.advanceTimersByTimeAsync(1);
     window.dispatchEvent(new Event('focus'));
-    expect(checkServiceModels).toHaveBeenCalledOnce();
+    expect(check).toHaveBeenCalledTimes(2);
     expect(applyServiceModels).toHaveBeenCalledWith({ active: true, revision: '2:0' });
     expect(clear).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(SILENT_MODEL_REFRESH_INTERVAL - 60_000);
-    expect(check).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(SILENT_MODEL_REFRESH_INTERVAL);
+    expect(check).toHaveBeenCalledTimes(3);
   });
 
   it('aborts outstanding work and never applies responses after unmount', async () => {
@@ -158,7 +157,7 @@ describe('silent refresh scheduling and races', () => {
     expect(getCatalogCheckStatus()).toBe('error');
     expect(clear).not.toHaveBeenCalled();
   });
-  it('retries a failed check on window resume after a short cooldown', async () => {
+  it('recovers after a temporary outage without requiring a focus or panel event', async () => {
     const check = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue({
       status: 'unchanged',
       revision: 'latest',
@@ -175,7 +174,6 @@ describe('silent refresh scheduling and races', () => {
     document.dispatchEvent(new Event('visibilitychange'));
     expect(check).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(60_001);
-    document.dispatchEvent(new Event('visibilitychange'));
     await vi.advanceTimersByTimeAsync(1);
     expect(check).toHaveBeenCalledTimes(2);
     expect(getCatalogCheckStatus()).toBe('idle');

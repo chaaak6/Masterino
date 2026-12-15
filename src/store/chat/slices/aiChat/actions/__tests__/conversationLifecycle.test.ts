@@ -398,8 +398,8 @@ describe('ConversationLifecycle actions', () => {
               messagesToSummarize: existingMessages,
             });
           const fetchSummarySpy = vi
-            .spyOn(chatService, 'fetchPresetTaskResult')
-            .mockImplementation(async ({ onFinish, onError, onMessageHandle }) => {
+            .spyOn(chatService, 'getChatCompletion')
+            .mockImplementation(async (_, options) => {
               expect(useChatStore.getState().dbMessagesMap[key].map(({ id }) => id)).toEqual([
                 'user-1',
                 'assistant-1',
@@ -408,13 +408,15 @@ describe('ConversationLifecycle actions', () => {
                 expect.stringMatching(/^tmp_compress_/),
               ]);
               if (outcome === 'partial then error') {
-                onMessageHandle?.({ text: 'Partial reply', type: 'text' });
-                onError?.(new Error('Stream interrupted'));
+                options?.onMessageHandle?.({ text: 'Partial reply', type: 'text' });
+                throw new Error('Stream interrupted');
               } else {
-                await onFinish?.(outcome === 'success' ? 'Verified summary' : '  ', {
-                  type: 'done',
+                options?.onMessageHandle?.({
+                  text: outcome === 'success' ? 'Verified summary' : '  ',
+                  type: 'text',
                 });
               }
+              return new Response();
             });
           const finalizeCompressionSpy = vi
             .spyOn(messageService, 'finalizeCompression')
@@ -475,9 +477,8 @@ describe('ConversationLifecycle actions', () => {
             topicId,
           });
           expect(fetchSummarySpy).toHaveBeenCalledWith(
-            expect.objectContaining({
-              params: expect.objectContaining({ model: 'tok-authorized', provider: 'newapi' }),
-            }),
+            expect.objectContaining({ model: 'tok-authorized', provider: 'newapi' }),
+            expect.objectContaining({ managedServiceTask: 'historyCompress' }),
           );
           if (outcome !== 'success') {
             expect(finalizeCompressionSpy).not.toHaveBeenCalled();

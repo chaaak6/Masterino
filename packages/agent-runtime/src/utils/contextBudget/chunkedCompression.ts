@@ -98,23 +98,22 @@ const packRequests = <TRequest>(
   measureRequest: HierarchicalCompressionInput<unknown, TRequest>['measureRequest'],
   level: number,
 ): SummaryItem[][] => {
-  const fitted = items.flatMap((item) =>
-    splitToFit(item, budget, buildRequest, measureRequest, level),
-  );
+  // Measure a fitting batch once. Building every growing prefix used to
+  // re-tokenize millions of messages for a single long conversation.
   const chunks: SummaryItem[][] = [];
-  let current: SummaryItem[] = [];
-
-  for (const item of fitted) {
-    const next = [...current, item];
-    if (current.length > 0 && measureRequest(buildRequest(next, level)) > budget) {
-      chunks.push(current);
-      current = [item];
+  const pack = (batch: readonly SummaryItem[]) => {
+    if (measureRequest(buildRequest(batch, level)) <= budget) {
+      chunks.push([...batch]);
+    } else if (batch.length === 1) {
+      for (const part of splitToFit(batch[0], budget, buildRequest, measureRequest, level))
+        chunks.push([part]);
     } else {
-      current = next;
+      const middle = Math.floor(batch.length / 2);
+      pack(batch.slice(0, middle));
+      pack(batch.slice(middle));
     }
-  }
-
-  if (current.length > 0) chunks.push(current);
+  };
+  pack(items);
   return chunks;
 };
 

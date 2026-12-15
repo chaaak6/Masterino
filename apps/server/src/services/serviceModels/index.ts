@@ -54,6 +54,8 @@ export class ServiceModelAssignments {
   }) {
     const { actorId, assignments, expectedRevision, reason, userId } = input;
     const scope = scopeFor(userId);
+    for (const entry of Object.values(assignments))
+      if (entry.fallbackModel === entry.model) delete entry.fallbackModel;
     const models = Object.values(assignments)
       .filter((assignment) => !('enabled' in assignment) || assignment.enabled)
       .flatMap(({ model, fallbackModel }) => (fallbackModel ? [model, fallbackModel] : [model]));

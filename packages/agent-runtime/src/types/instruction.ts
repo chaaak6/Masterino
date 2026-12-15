@@ -363,6 +363,7 @@ export interface AgentInstructionRequestHumanApprove extends AgentInstructionBas
 export interface AgentInstructionCompressContext extends AgentInstructionBase {
   payload: {
     assistantMessageId?: string;
+    parentMessageId?: string;
     /** Current token count before compression */
     currentTokenCount: number;
     /** Existing summary to incorporate (for incremental compression) */

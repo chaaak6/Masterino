@@ -19,7 +19,7 @@ import { filterAihubModels, getExcludedAihubModelIds } from './availability';
 import { projectPublishedDescription } from './projection';
 import { ModelCatalogRepository } from './repository';
 
-const CACHE_TTL = 5 * 60_000;
+const CACHE_TTL = 90_000;
 interface Snapshot {
   expiresAt: number;
   models: EnabledAiModel[];
@@ -129,6 +129,8 @@ export class EffectiveModelCatalog {
     }
     // The previous snapshot can predate a retirement, including when an upstream read failed.
     const currentSettings = await this.deps.settings();
+    // A publication raced the upstream read. Never label old specs with a newer revision.
+    if (settings.generation !== currentSettings.generation) return { status: 'unavailable' };
     const availabilityVersion = currentSettings.availabilityVersion ?? 0;
     const permitted = filterAihubModels(snapshot.models, currentSettings);
     const fingerprint =

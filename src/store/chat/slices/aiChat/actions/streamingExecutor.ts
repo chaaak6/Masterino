@@ -1072,7 +1072,10 @@ export class StreamingExecutorActionImpl {
       const modelCatalogSnapshot =
         (initialAgentState.metadata?.modelCatalogSnapshot as ModelCatalogSnapshot | undefined) ??
         resolveClientModelCatalogSnapshot(model, provider!, operationId);
-      const contextWindowTokens = modelCatalogSnapshot.entry.contextWindowTokens;
+      const contextWindowTokens =
+        modelCatalogSnapshot.entry.contextWindowSource === 'unknown'
+          ? undefined
+          : modelCatalogSnapshot.entry.contextWindowTokens;
 
       const agent = new GeneralChatAgent({
         agentConfig: { maxSteps: 1000 },

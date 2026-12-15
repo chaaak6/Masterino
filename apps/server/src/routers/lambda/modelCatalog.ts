@@ -91,10 +91,14 @@ export const modelCatalogRouter = router({
       return new ServiceModelAssignments(ctx.serverDB).publish({ ...input, actorId: ctx.actorId });
     }),
   resolveServiceModel: read.input(managedServiceModelKeySchema).query(({ ctx, input }) =>
-    resolveServiceModel(ctx.serverDB, ctx.userId, input).then((result) => {
+    resolveServiceModel(ctx.serverDB, ctx.userId, input).then(async (result) => {
       if (result === undefined)
         throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Service model unavailable' });
-      return result;
+      if (!result || input !== 'historyCompress') return result;
+      const contextWindowTokens = await new ModelCatalogRepository(ctx.serverDB).publishedWindow(
+        result.model,
+      );
+      return { ...result, contextWindowTokens };
     }),
   ),
   list: manage.query(async ({ ctx }) => ({

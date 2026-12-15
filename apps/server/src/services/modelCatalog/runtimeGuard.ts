@@ -23,6 +23,7 @@ export const withCurrentModelAccess = (
   userId: string,
   provider: string,
   credential?: string,
+  rebuild?: (apiKey: string) => ModelRuntime,
 ): ModelRuntime => {
   if (provider !== ModelProvider.NewAPI) return runtime;
   return new Proxy(runtime, {
@@ -48,15 +49,19 @@ export const withCurrentModelAccess = (
             message: '该 Aihub 模型已下架，请选择其他模型。',
           });
         if (process.env.MASTERINO_MODEL_CATALOG_ENABLED !== 'false' && settings.enabled) {
-          if (!credential)
-            throw new TRPCError({
-              code: 'PRECONDITION_FAILED',
-              message: 'Managed Aihub credential is unavailable',
-            });
-          await new NewApiService({ db, userId }).assertCurrentModelAccess(
+          const current = await new NewApiService({ db, userId }).assertCurrentModelAccess(
             payload.model,
             credential,
           );
+          if (current) {
+            if (!rebuild)
+              throw new TRPCError({
+                code: 'PRECONDITION_FAILED',
+                message: 'Managed Aihub credential unavailable',
+              });
+            const refreshed = rebuild(current);
+            return Reflect.get(refreshed, property).apply(refreshed, [payload, ...args]);
+          }
         }
         return value.apply(target, [payload, ...args]);
       };

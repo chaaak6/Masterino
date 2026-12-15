@@ -1951,8 +1951,8 @@ describe('call_llm executor', () => {
       version: 1,
     } as const;
 
-    it('uses the frozen snapshot and commits hierarchical compression only after finalize', async () => {
-      const context = createTestContext();
+    it('compresses the selected history outside the loaded page and preserves injected messages', async () => {
+      const context = { ...createTestContext(), preserveRunBranch: true };
       const replaceMessages = vi.fn((nextMessages: any[]) => {
         mockStore.dbMessagesMap[context.messageKey] = nextMessages;
       });
@@ -1964,7 +1964,7 @@ describe('call_llm executor', () => {
       });
       const latest = createUserMessage({ content: 'continue', id: 'latest-user' });
       const injection = createUserMessage({ content: 'runtime memory', id: 'memory-injection' });
-      mockStore.dbMessagesMap[context.messageKey] = [oldUser, oldAssistant, latest];
+      mockStore.dbMessagesMap[context.messageKey] = [latest];
       const finalizedMessages = [
         createUserMessage({ content: 'persisted summary', id: 'compression-group' }),
         latest,
@@ -2029,6 +2029,7 @@ describe('call_llm executor', () => {
         }),
         mockStore,
         state: createInitialState({
+          messages: [oldUser, oldAssistant, latest],
           metadata: { modelCatalogSnapshot },
           modelRuntimeConfig: {
             compressionModel: { model: 'gpt-4', provider: 'openai' },

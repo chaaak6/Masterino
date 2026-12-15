@@ -1,6 +1,5 @@
 import { NewApiBridgeClient } from './bridgeClient';
 import type { NewApiLogItem, NewApiPage, NewApiToken, NewApiUser } from './client';
-import { NewApiReadOnlyDb } from './readOnlyDb';
 
 export interface NewApiReadSource {
   findManagedToken: (userId: number, tokenName: string) => Promise<NewApiToken | undefined>;
@@ -26,8 +25,4 @@ export interface NewApiReadSource {
 
 export const getNewApiDataSource = () => (process.env.AIHUB_DATA_SOURCE || 'hybrid').toLowerCase();
 
-export const createNewApiReadSource = (): NewApiReadSource => {
-  if (getNewApiDataSource() === 'bridge') return new NewApiBridgeClient();
-
-  return new NewApiReadOnlyDb();
-};
+export const createNewApiReadSource = (): NewApiReadSource => new NewApiBridgeClient();

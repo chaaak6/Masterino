@@ -232,7 +232,6 @@ export const getLLMConfig = () => {
       AIHUB_HIDDEN_MODELS: z.string().optional(),
       AIHUB_MANAGED_TOKEN_NAME: z.string().optional(),
       AIHUB_PROXY_URL: z.string().optional(),
-      AIHUB_READONLY_DATABASE_URL: z.string().optional(),
       AIHUB_USAGE_PAGE_SIZE: z.coerce.number().optional(),
 
       ENABLED_CEREBRAS: z.boolean(),
@@ -491,7 +490,6 @@ export const getLLMConfig = () => {
       AIHUB_HIDDEN_MODELS: process.env.AIHUB_HIDDEN_MODELS,
       AIHUB_MANAGED_TOKEN_NAME: process.env.AIHUB_MANAGED_TOKEN_NAME,
       AIHUB_PROXY_URL: process.env.AIHUB_PROXY_URL,
-      AIHUB_READONLY_DATABASE_URL: process.env.AIHUB_READONLY_DATABASE_URL,
       AIHUB_USAGE_PAGE_SIZE: process.env.AIHUB_USAGE_PAGE_SIZE,
 
       ENABLED_NEBIUS: !!process.env.NEBIUS_API_KEY,

@@ -23,9 +23,7 @@ import {
   runWithTransientRetry,
 } from './resilience';
 
-// If user don't use fluid compute, will build  failed
-// this enforce user to enable fluid compute
-export const maxDuration = 300;
+export const maxDuration = 1800;
 
 export const POST = checkAuth(async (req: Request, { params, userId, serverDB }) => {
   let provider = (await params)!.provider!;
@@ -71,6 +69,7 @@ export const POST = checkAuth(async (req: Request, { params, userId, serverDB })
       const expectedRevision = req.headers.get('X-Masterino-Service-Revision');
       if (
         expectedRevision &&
+        !(task === 'historyCompress' && selected) &&
         (selected?.revision !== expectedRevision || data.model !== selected.model)
       ) {
         return createErrorResponse(ChatErrorType.BadRequest, {

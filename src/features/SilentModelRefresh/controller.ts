@@ -1,10 +1,9 @@
 import type { ManagedServiceModelProjection, SilentModelCatalogResponse } from '@lobechat/types';
 
 export const SILENT_MODEL_REFRESH_TIMEOUT = 45_000;
-export const SILENT_MODEL_REFRESH_INTERVAL = 30 * 60_000;
-export const PANEL_MODEL_REFRESH_COOLDOWN = 2 * 60_000;
-const SERVICE_FOCUS_COOLDOWN = 30_000;
-const FAILED_PANEL_RETRY_COOLDOWN = 60_000;
+export const SILENT_MODEL_REFRESH_INTERVAL = 2 * 60_000;
+export const PANEL_MODEL_REFRESH_COOLDOWN = 30_000;
+const RETRY_DELAY = 60_000;
 export const MODEL_CATALOG_RESET_EVENT = 'masterino:model-catalog-reset';
 export const MANUAL_MODEL_REFRESH_EVENT = 'masterino:manual-model-refresh';
 
@@ -32,14 +31,12 @@ interface RefreshOptions {
     knownRevision: string | undefined,
     signal: AbortSignal,
   ) => Promise<SilentModelCatalogResponse>;
-  checkServiceModels?: (signal: AbortSignal) => Promise<SilentModelCatalogResponse>;
   clear: (refreshRuntime?: boolean) => void;
 }
 
 /** One scheduler per mounted main interface. Does not wait for chat/CPU idleness. */
 export class SilentModelRefreshController {
   private lastSuccess = 0;
-  private lastServiceFocus = 0;
   private lastFailure = 0;
   private disabled = false;
   private revision?: string;
@@ -55,7 +52,7 @@ export class SilentModelRefreshController {
     setCatalogCheckStatus('idle');
     document.addEventListener('visibilitychange', this.onResume);
     window.addEventListener('online', this.onResume);
-    window.addEventListener('focus', this.onFocus);
+    window.addEventListener('focus', this.onResume);
     window.addEventListener(MANUAL_MODEL_REFRESH_EVENT, this.onManual);
     window.addEventListener(MODEL_CATALOG_RESET_EVENT, this.onReset);
     this.schedule(1000);
@@ -72,7 +69,7 @@ export class SilentModelRefreshController {
     clearTimeout(this.timer);
     document.removeEventListener('visibilitychange', this.onResume);
     window.removeEventListener('online', this.onResume);
-    window.removeEventListener('focus', this.onFocus);
+    window.removeEventListener('focus', this.onResume);
     window.removeEventListener(MANUAL_MODEL_REFRESH_EVENT, this.onManual);
     window.removeEventListener(MODEL_CATALOG_RESET_EVENT, this.onReset);
   }
@@ -80,147 +77,80 @@ export class SilentModelRefreshController {
     clearTimeout(this.timer);
     if (!this.stopped) this.timer = setTimeout(() => void this.check(), delay);
   }
-  // Refresh just the two assignment rows when returning from the admin page.
-  // This must not reload or clear the catalog, or postpone the regular check.
-  private onFocus = () => {
-    if (
-      !this.options.checkServiceModels ||
-      this.request ||
-      Date.now() - this.lastServiceFocus < SERVICE_FOCUS_COOLDOWN
-    )
-      return;
-    void this.check(true);
-  };
-  private onResume = () => {
-    if (
-      this.lastFailure ||
-      !this.lastSuccess ||
-      Date.now() - this.lastSuccess >= SILENT_MODEL_REFRESH_INTERVAL
-    )
-      this.requestCheck('resume');
+  private onResume = () => this.requestCheck('resume');
+  private onManual = (event: Event) => {
+    this.manual = (event as CustomEvent<boolean>).detail;
+    if (this.manual) {
+      this.request?.abort();
+      this.epoch++;
+      clearTimeout(this.timer);
+      setCatalogCheckStatus('idle');
+    } else {
+      this.options.clear(false);
+      this.onReset();
+    }
   };
   private onReset = () => {
     if (this.manual) return;
     this.epoch++;
     this.request?.abort();
     this.revision = undefined;
-    this.lastSuccess = 0;
-    this.lastFailure = 0;
+    this.lastSuccess = this.lastFailure = 0;
     setCatalogCheckStatus('idle');
-    this.schedule();
-  };
-  private onManual = (event: Event) => {
-    this.manual = (event as CustomEvent<boolean>).detail;
-    this.epoch++;
-    this.request?.abort();
-    this.revision = undefined;
-    this.options.clear(false);
-    this.lastSuccess = 0;
-    this.lastFailure = 0;
-    setCatalogCheckStatus('idle');
-    this.schedule();
+    this.schedule(1000);
   };
   requestCheck(reason: 'panel' | 'resume' | 'retry' | 'scheduled' = 'scheduled') {
-    if (reason === 'panel') {
-      if (this.lastFailure && Date.now() - this.lastFailure < FAILED_PANEL_RETRY_COOLDOWN) return;
-      if (
-        catalogCheckStatus !== 'error' &&
-        this.lastSuccess &&
-        Date.now() - this.lastSuccess < PANEL_MODEL_REFRESH_COOLDOWN
-      )
-        return;
-    }
-    if (reason === 'resume') {
-      if (this.lastFailure) {
-        if (Date.now() - this.lastFailure < FAILED_PANEL_RETRY_COOLDOWN) return;
-      } else if (this.lastSuccess && Date.now() - this.lastSuccess < SILENT_MODEL_REFRESH_INTERVAL)
-        return;
+    if (reason === 'panel' || reason === 'resume') {
+      const elapsed = Date.now() - (this.lastFailure || this.lastSuccess);
+      if (elapsed < (this.lastFailure ? RETRY_DELAY : PANEL_MODEL_REFRESH_COOLDOWN)) return;
     }
     void this.check();
   }
   isAvailable() {
     return !this.stopped && !this.disabled;
   }
-  private async check(serviceOnly = false) {
-    if (
-      this.stopped ||
-      this.manual ||
-      this.request ||
-      document.visibilityState !== 'visible' ||
-      !navigator.onLine
-    ) {
-      // Do not miss a scheduled catalog refresh that overlapped a focus probe.
-      if (!serviceOnly) this.schedule(this.request ? 1000 : SILENT_MODEL_REFRESH_INTERVAL);
-      return;
-    }
+  private async check() {
+    if (this.stopped || this.manual) return;
+    if (this.request) return this.schedule(1000);
+    if (document.visibilityState !== 'visible' || !navigator.onLine) return this.schedule();
+
     const request = new AbortController();
     this.request = request;
-    if (!serviceOnly) setCatalogCheckStatus('checking');
-    const deadline = setTimeout(() => request.abort(), SILENT_MODEL_REFRESH_TIMEOUT);
     const epoch = this.epoch;
+    setCatalogCheckStatus('checking');
+    const deadline = setTimeout(() => request.abort(), SILENT_MODEL_REFRESH_TIMEOUT);
     try {
-      if (serviceOnly && this.options.checkServiceModels) {
-        this.lastServiceFocus = Date.now();
-        const response = await this.options.checkServiceModels(request.signal);
-        if (
-          !this.stopped &&
-          epoch === this.epoch &&
-          !request.signal.aborted &&
-          response.serviceModels
-        )
-          this.options.applyServiceModels?.(response.serviceModels);
-        return;
-      }
       const response = await this.options.check(this.revision, request.signal);
-      if (this.stopped || epoch !== this.epoch) return;
-      if (request.signal.aborted) {
-        this.lastFailure = Date.now();
-        setCatalogCheckStatus('error');
-        return;
-      }
+      if (this.stopped || epoch !== this.epoch || request.signal.aborted) return;
       if (response.serviceModels) this.options.applyServiceModels?.(response.serviceModels);
-      if (response.status === 'changed') {
-        const applied = await this.options.apply(response, request.signal);
-        if (this.stopped || epoch !== this.epoch) return;
-        if (applied === false) {
-          this.lastFailure = Date.now();
-          setCatalogCheckStatus('error');
-          return;
-        }
-        if (applied === 'superseded') {
-          this.lastFailure = 0;
-          setCatalogCheckStatus('idle');
-          return;
-        }
-        this.revision = response.revision;
-        if (!response.stale) this.lastSuccess = Date.now();
-        this.disabled = false;
-      } else if (response.status === 'unchanged') {
-        this.revision = response.revision;
-        if (!response.stale) this.lastSuccess = Date.now();
-        this.disabled = false;
-      } else if (response.status === 'disabled') {
-        this.disabled = true;
+      this.disabled = response.status === 'disabled';
+      if (response.status === 'disabled') {
         this.revision = undefined;
-        this.options.clear();
-      }
-      if (response.status === 'unavailable' || ('stale' in response && response.stale)) {
-        this.lastFailure = Date.now();
-        setCatalogCheckStatus('error');
-      } else {
-        this.lastFailure = 0;
         setCatalogCheckStatus('idle');
-      }
+        this.options.clear();
+      } else if (response.status === 'changed' || response.status === 'unchanged') {
+        const applied =
+          response.status === 'changed' ? await this.options.apply(response, request.signal) : true;
+        if (this.stopped || epoch !== this.epoch || request.signal.aborted || applied === false)
+          return;
+        if (applied !== 'superseded') this.revision = response.revision;
+        if (response.stale) return;
+      } else return;
+      this.lastSuccess = Date.now();
+      this.lastFailure = 0;
+      setCatalogCheckStatus('idle');
     } catch {
-      // Keep last successful data. Retry at the next scheduled check or overdue resume.
-      if (!serviceOnly && !this.stopped && epoch === this.epoch) {
-        this.lastFailure = Date.now();
-        setCatalogCheckStatus('error');
-      }
+      // Keep the last usable catalog until a background retry succeeds.
     } finally {
       clearTimeout(deadline);
       if (this.request === request) this.request = undefined;
-      if (!serviceOnly) this.schedule();
+      if (!this.stopped && epoch === this.epoch) {
+        if (catalogCheckStatus === 'checking') {
+          this.lastFailure = Date.now();
+          setCatalogCheckStatus('error');
+        }
+        this.schedule(this.lastFailure ? RETRY_DELAY : SILENT_MODEL_REFRESH_INTERVAL);
+      }
     }
   }
 }

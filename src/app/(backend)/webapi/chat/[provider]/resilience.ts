@@ -1,6 +1,6 @@
 const DEFAULT_MAX_ATTEMPTS = 3;
 const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 45_000;
-const DEFAULT_TOTAL_TIMEOUT_MS = 300_000;
+const STREAM_IDLE_MS = 120_000;
 const CIRCUIT_FAILURE_THRESHOLD = 5;
 const CIRCUIT_FAILURE_WINDOW_MS = 30_000;
 const CIRCUIT_OPEN_MS = 15_000;
@@ -185,8 +185,10 @@ export const callWithUpstreamTimeouts = async <T>({
   firstByteTimeoutMs = DEFAULT_FIRST_BYTE_TIMEOUT_MS,
   operation,
   requestSignal,
-  totalSignal = AbortSignal.timeout(DEFAULT_TOTAL_TIMEOUT_MS),
+  totalSignal: deadline,
 }: TimeoutOptions<T>) => {
+  const idle = new AbortController();
+  const totalSignal = deadline ? AbortSignal.any([deadline, idle.signal]) : idle.signal;
   const firstByteController = new AbortController();
   const timeout = setTimeout(
     () => firstByteController.abort(new UpstreamFirstByteTimeoutError()),
@@ -194,10 +196,27 @@ export const callWithUpstreamTimeouts = async <T>({
   );
 
   try {
-    return await operation(
+    const response = await operation(
       AbortSignal.any([requestSignal, totalSignal, firstByteController.signal]),
       { requestSignal, totalSignal },
     );
+    if (!(response instanceof Response) || !response.body || !response.ok) return response;
+
+    // Progress includes reasoning, text and tool chunks. Preserve cancellation
+    // and the existing timeout signal contract for the upstream stream adapter.
+    const timer = setTimeout(
+      () => idle.abort(new DOMException('No stream progress', 'TimeoutError')),
+      STREAM_IDLE_MS,
+    );
+    const stop = () => clearTimeout(timer);
+    const progress = new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        if (chunk.byteLength) timer.refresh();
+        controller.enqueue(chunk);
+      },
+    });
+    void response.body.pipeTo(progress.writable).then(stop, stop);
+    return new Response(progress.readable, response) as T;
   } catch (error) {
     if (firstByteController.signal.aborted && !requestSignal.aborted && !totalSignal.aborted) {
       throw new UpstreamFirstByteTimeoutError();

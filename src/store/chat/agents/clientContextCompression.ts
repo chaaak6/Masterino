@@ -8,6 +8,7 @@ import type {
 } from '@lobechat/types/src/contextBudget';
 import type { ModelCatalogSnapshot } from '@lobechat/types/src/modelCatalog';
 
+import { messageService } from '@/services/message';
 import { lambdaClient } from '@/libs/trpc/client';
 import { chatService, collectClientProviderMediaTokenEstimates } from '@/services/chat';
 
@@ -27,7 +28,7 @@ export const renderClientMessageForCompression = (message: UIChatMessage) => {
 };
 
 export const resolveClientCompressionBudget = (
-  compressionModel: { model: string; provider: string },
+  compressionModel: { model: string; provider: string; contextWindowTokens?: number },
   metadata?: Record<string, any>,
 ) => {
   const snapshots = [
@@ -40,7 +41,10 @@ export const resolveClientCompressionBudget = (
       snapshot.entry.providerId === compressionModel.provider,
   );
 
-  return Math.max(1, (matching?.entry.contextWindowTokens ?? 32_000) - 1024);
+  return Math.max(
+    1,
+    (compressionModel.contextWindowTokens ?? matching?.entry.contextWindowTokens ?? 32_000) - 1024,
+  );
 };
 
 export const summarizeClientCompressionRequest = async (params: {
@@ -63,6 +67,7 @@ export const summarizeClientCompressionRequest = async (params: {
     },
     {
       managedServiceTask: 'historyCompress',
+      requireTerminalEvent: 'negotiated',
       serviceModelsRevision: params.revision,
       onErrorHandle: (error) => {
         summaryError = error;
@@ -89,7 +94,7 @@ interface ClientCompressionTransactionInput {
   finalizeGroup: (
     messageGroupId: string,
     summary: string,
-  ) => Promise<{ messages?: UIChatMessage[] }>;
+  ) => Promise<{ boundaryMessageId?: string; messages?: UIChatMessage[] }>;
   metadata?: Record<string, any>;
   rollbackGroup: (messageGroupId: string) => Promise<unknown>;
   sourceMessages: UIChatMessage[];
@@ -99,6 +104,7 @@ interface ClientCompressionTransactionInput {
 
 export type ClientCompressionTransactionResult =
   | {
+      boundaryMessageId?: string;
       finalizedMessages: UIChatMessage[];
       groupId: string;
       kind: 'success';
@@ -144,6 +150,7 @@ export const runClientContextCompressionTransaction = async (
       signal: input.abortController?.signal,
     });
     const compressionModel = assigned ?? input.compressionModel;
+    if (input.abortController?.signal.aborted) throw createAbortError();
     const group = await input.createGroup();
     groupId = group.messageGroupId;
     const sourceById = new Map(group.messagesToSummarize?.map((message) => [message.id, message]));
@@ -211,11 +218,23 @@ export const runClientContextCompressionTransaction = async (
       throw Object.assign(new Error('SUMMARY_FAILED'), { compressionOutcome: hierarchy.outcome });
     }
 
+    if (input.abortController?.signal.aborted) throw createAbortError();
     const finalized = await input.finalizeGroup(groupId, finalSummary);
-    if (!Array.isArray(finalized.messages)) throw new Error('SUMMARY_PERSISTENCE_REQUIRED');
+    if (!finalized.boundaryMessageId && !finalized.messages)
+      throw new Error('SUMMARY_PERSISTENCE_REQUIRED');
 
     return {
-      finalizedMessages: finalized.messages,
+      boundaryMessageId: finalized.boundaryMessageId,
+      finalizedMessages: finalized.messages ?? [
+        {
+          content: finalSummary,
+          createdAt: Date.now(),
+          id: groupId,
+          lastMessageId: finalized.boundaryMessageId,
+          role: 'compressedGroup',
+          updatedAt: Date.now(),
+        },
+      ],
       groupId,
       kind: 'success',
       outcome: hierarchy.outcome,
@@ -251,3 +270,28 @@ export const runClientContextCompressionTransaction = async (
     };
   }
 };
+
+// Keep the renderer page independent of the selected run. Never replace a paged
+// timeline with a response from the legacy, capped conversation query.
+export const compressConversation = (
+  scope: { agentId: string; groupId?: string | null; threadId?: string | null; topicId: string },
+  input: Omit<
+    ClientCompressionTransactionInput,
+    'createGroup' | 'failGroup' | 'finalizeGroup' | 'rollbackGroup'
+  >,
+) =>
+  runClientContextCompressionTransaction({
+    ...input,
+    createGroup: () =>
+      messageService.createCompressionGroup({ ...scope, messageIds: [...input.candidateIds] }),
+    failGroup: (messageGroupId) => messageService.failCompression({ ...scope, messageGroupId }),
+    finalizeGroup: (messageGroupId, content) =>
+      messageService.finalizeCompression({
+        ...scope,
+        content,
+        messageGroupId,
+        includeTimelineSnapshot: Boolean(scope.groupId || scope.threadId),
+      }),
+    rollbackGroup: (messageGroupId) =>
+      messageService.cancelCompression({ ...scope, messageGroupId }),
+  });

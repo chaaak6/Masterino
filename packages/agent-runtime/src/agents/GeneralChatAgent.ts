@@ -5,7 +5,6 @@ import {
   type HumanInterventionPolicy,
 } from '@lobechat/types';
 import type {
-  ContextBudgetDecision,
   ContextBudgetTrigger,
   ContextCompressionOutcome,
 } from '@lobechat/types/src/contextBudget';
@@ -430,6 +429,7 @@ export class GeneralChatAgent implements Agent {
       trigger,
     });
 
+    if (evaluation.fittedMessages) payload = { ...payload, messages: evaluation.fittedMessages };
     if (evaluation.decision.kind === 'compress') {
       return createCompressionInstruction(
         evaluation,
@@ -850,34 +850,18 @@ export class GeneralChatAgent implements Agent {
           tools: state.forceFinish ? undefined : state.tools,
           trigger: 'final-preflight',
         });
-        const measuredOutcome = { ...outcome, afterTokens: postCompression.estimatedPromptTokens };
-        const measuredFailure = failureAfterCompression(measuredOutcome);
-        if (
-          postCompression.payloadFingerprint === outcome.payloadFingerprint ||
-          measuredFailure?.kind === 'fail'
-        ) {
-          return createContextBudgetFailure(
-            (measuredFailure ??
-              failureAfterCompression({
-                ...measuredOutcome,
-                afterTokens: measuredOutcome.beforeTokens,
-              })) as Extract<ContextBudgetDecision, { kind: 'fail' }>,
-            postCompression.trace,
-          );
-        }
-        if (postCompression.decision.kind === 'fail') {
+        const measuredFailure = failureAfterCompression({
+          ...outcome,
+          afterTokens:
+            postCompression.payloadFingerprint === outcome.payloadFingerprint
+              ? outcome.beforeTokens
+              : postCompression.estimatedPromptTokens,
+        });
+        if (measuredFailure)
+          return createContextBudgetFailure(measuredFailure, postCompression.trace);
+        if (postCompression.decision.kind === 'fail')
           return createContextBudgetFailure(postCompression.decision, postCompression.trace);
-        }
-        if (postCompression.decision.kind !== 'send') {
-          return createContextBudgetFailure(
-            failureAfterCompression({
-              ...measuredOutcome,
-              afterTokens: measuredOutcome.beforeTokens,
-            }) as Extract<ContextBudgetDecision, { kind: 'fail' }>,
-            postCompression.trace,
-          );
-        }
-
+        if (postCompression.fittedMessages) llmPayload.messages = postCompression.fittedMessages;
         return { payload: llmPayload, type: 'call_llm' };
       }
 

@@ -22,9 +22,10 @@ const labels: Record<ManagedServiceModelKey, string> = {
 export default function ServiceModelsPanel({ userId }: { userId?: string }) {
   const config = trpc.modelCatalog.serviceModels.useQuery({ userId });
   const discover = trpc.modelCatalog.discover.useQuery(userId ? { userId } : undefined, {
-    retry: false,
+    refetchInterval: 120_000,
+    retry: 1,
   });
-  const catalog = trpc.modelCatalog.list.useQuery();
+  const catalog = trpc.modelCatalog.list.useQuery(undefined, { refetchInterval: 120_000 });
   const utils = trpc.useUtils();
   const publish = trpc.modelCatalog.publishServiceModels.useMutation({
     onError: async (error, { userId }) => {
@@ -213,15 +214,24 @@ function AssignmentEditor({
                 options={values}
                 value={selected.model}
                 onChange={(value) => {
-                  if (typeof value === 'string') update(key, { model: value });
+                  if (typeof value === 'string')
+                    update(key, {
+                      model: value,
+                      ...(selected.fallbackModel === value && { fallbackModel: undefined }),
+                    });
                 }}
               />
               <Typography.Text>备用模型</Typography.Text>
               <Select
                 aria-label={`${labels[key]}备用模型`}
                 disabled={disabled || unavailable}
-                options={[{ label: '未设置备用模型', value: '' }, ...values]}
-                value={selected.fallbackModel ?? ''}
+                options={[
+                  { label: '未设置备用模型', value: '' },
+                  ...values.filter(({ value }) => value !== selected.model),
+                ]}
+                value={
+                  selected.fallbackModel === selected.model ? '' : (selected.fallbackModel ?? '')
+                }
                 onChange={(value) =>
                   update(key, {
                     fallbackModel: typeof value === 'string' && value ? value : undefined,

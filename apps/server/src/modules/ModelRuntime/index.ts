@@ -573,5 +573,7 @@ export const initModelRuntimeFromDB = async (
     userId,
     provider,
     payload.apiKey,
+    (apiKey) =>
+      initModelRuntimeWithUserPayload(provider, { ...payload, apiKey }, { userId }, hooks, options),
   );
 };

@@ -854,6 +854,43 @@ describe('MessageService Integration Tests', () => {
       ]);
     });
 
+    it('restores a selected summary in committed order across simultaneous tool results', async () => {
+      const topicId = 'parallel-tools-checkpoint';
+      const service = new MessageService(serverDB, userId);
+      await serverDB.insert(topics).values({ id: topicId, userId });
+      const turn = [
+        ['q', 'user', null],
+        ['call', 'assistant', 'q'],
+        ['tool-z', 'tool', 'call'],
+        ['tool-a', 'tool', 'call'],
+        ['answer', 'assistant', 'tool-z'],
+        ['next', 'user', 'answer'],
+      ] as const;
+      await serverDB.insert(messages).values(
+        turn.map(([id, role, parentId], i) => ({
+          id,
+          role,
+          parentId,
+          topicId,
+          userId,
+          content: id,
+          createdAt: new Date(Date.UTC(2026, 0, 1) + (i === 3 ? 2 : i) * 1000),
+        })),
+      );
+      const staged = await service.createCompressionGroup(
+        topicId,
+        turn.slice(0, -1).map(([id]) => id),
+      );
+      await service.finalizeCompression(
+        staged.messageGroupId,
+        'Both tools finished',
+        { agentId: 'unused', topicId },
+        false,
+      );
+      const history = await service.queryAgentMessages({ topicId, historyHeadId: 'next' });
+      expect(history.map(({ content }) => content)).toEqual(['Both tools finished', 'next']);
+    });
+
     it('reuses only the summary covered by the explicitly selected answer', async () => {
       const topicId = 'history-branch';
       await serverDB.insert(topics).values({ id: topicId, userId });

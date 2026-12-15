@@ -781,7 +781,7 @@ export class AiAgentService {
         undefined,
         false,
       );
-      if (effective.status === 'changed' && !effective.stale) {
+      if (effective.status === 'changed') {
         const selected = effective.models.find((item) => item.id === model);
         if (!selected) throw new Error(`MODEL_UNAVAILABLE: ${provider}/${model}`);
         const catalog = getModelCatalogFromSettings(selected.settings);
@@ -789,8 +789,8 @@ export class AiAgentService {
           throw new Error(`MODEL_NOT_CHAT_ELIGIBLE: ${provider}/${model}`);
         return createModelCatalogSnapshot(catalog, operationId);
       }
-      if (effective.status === 'unavailable' || (effective.status === 'changed' && effective.stale))
-        throw new Error(`MODEL_CATALOG_UNAVAILABLE: ${provider}/${model}`);
+      // Metadata can fall back to an exact persisted card. Each dispatch still
+      // checks live access and retirements in withCurrentModelAccess.
     }
     let persistedModel: Awaited<ReturnType<AiModelModel['findByIdAndProvider']>>;
     try {
@@ -2298,7 +2298,7 @@ export class AiAgentService {
           typeof launch.pid === 'number' &&
           Number.isSafeInteger(launch.pid) &&
           launch.pid > 1 &&
-          launch.pid <= 0x7FFF_FFFF
+          launch.pid <= 0x7fff_ffff
         ) {
           await this.topicModel
             .setRunningOperationDeviceProcess(topicId, operationId, launch.pid)

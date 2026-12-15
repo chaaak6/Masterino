@@ -162,6 +162,30 @@ describe('runContextBudgetedCall', () => {
     ]);
   });
 
+  it('fits an active tool turn without rewriting history or dropping the call ID', async () => {
+    const tool = {
+      ...user('result', 'log '.repeat(100_000)),
+      role: 'tool' as const,
+      tool_call_id: 'call-id',
+    };
+    const callProvider = vi.fn(async (payload: FinalContextPayload) => payload.messages.at(-1));
+    const result = await runContextBudgetedCall({
+      ...base,
+      callProvider,
+      compress: vi.fn(),
+      configuredWindowTokens: 32_000,
+      payload: { messages: [user('q', 'investigate'), assistant('call', 100), tool] },
+    });
+    expect(result).toMatchObject({
+      kind: 'success',
+      value: { role: 'tool', tool_call_id: 'call-id' },
+    });
+    expect(callProvider.mock.calls[0][0].messages.at(-1)!.content.length).toBeLessThan(
+      tool.content.length,
+    );
+    expect(tool.content).toHaveLength(400_000);
+  });
+
   it('does not call the provider for a 200k non-compressible attachment tail', async () => {
     const callProvider = vi.fn(async () => 'never');
     const compress = vi.fn();

@@ -15,7 +15,6 @@ import {
 } from '@lobechat/context-engine';
 import { parse } from '@lobechat/conversation-flow';
 import { isDeviceLocalMcpIdentifier } from '@lobechat/electron-client-ipc';
-import { chainCompressContext } from '@lobechat/prompts';
 import type {
   ChatImageItem,
   ChatThreadType,
@@ -35,10 +34,9 @@ import { t } from 'i18next';
 import { markUserValidAction } from '@/business/client/markUserValidAction';
 import { message as antdMessage } from '@/components/AntdStaticMethods';
 import { resolveFrozenClientExecutionContext } from '@/helpers/executionContext';
-import { lambdaClient } from '@/libs/trpc/client';
 import { agentService } from '@/services/agent';
 import { aiChatService } from '@/services/aiChat';
-import { chatService } from '@/services/chat';
+import { compressConversation } from '@/store/chat/agents/clientContextCompression';
 import { resolveClientSkillRegistry } from '@/services/chat/mecha/clientSkillRegistry';
 import { resolveSelectedSkillsWithContent } from '@/services/chat/mecha/skillPreload';
 import { resolveSelectedToolsWithContent } from '@/services/chat/mecha/toolPreload';
@@ -1582,7 +1580,7 @@ export class ConversationLifecycleActionImpl {
             parentMessageId: data.assistantMessageId,
             parentMessageType: 'assistant',
             parentOperationId: operationId,
-            preserveRunBranch: Boolean(explicitParentId),
+            preserveRunBranch: Boolean(explicitParentId || historyTopicId),
             inPortalThread: !!data.createdThreadId,
             skipCreateFirstMessage: true,
             skillContext: frozenSkillContext,
@@ -1828,9 +1826,8 @@ export class ConversationLifecycleActionImpl {
       { operationId },
     );
 
-    let persistedCompressionGroupId: string | undefined;
-
     try {
+      let sourceMessages = dbMessages;
       if (usesPagedHistory && historyHeadId) {
         const history = await messageService.getAgentHistoryWithFallback({
           historyHeadId,
@@ -1851,71 +1848,31 @@ export class ConversationLifecycleActionImpl {
           );
           return false;
         }
+        sourceMessages = history;
         messageIds = candidates.map(({ id }) => id);
       }
       if (abortController.signal.aborted) throw createAbortError();
 
-      // 1. Create compression group on server
-      const result = await messageService.createCompressionGroup({
-        agentId,
-        messageIds,
-        topicId,
-      });
-      const { messageGroupId, messagesToSummarize } = result;
-      persistedCompressionGroupId = messageGroupId;
-
-      // 2. Generate summary via LLM
-      const agentConfig = agentSelectors.getAgentConfigById(agentId)(getAgentStoreState());
-      const assigned = await lambdaClient.modelCatalog.resolveServiceModel.query(
-        'historyCompress',
+      const config = agentSelectors.getAgentConfigById(agentId)(getAgentStoreState());
+      const finalResult = await compressConversation(
         {
-          signal: abortController.signal,
+          agentId,
+          topicId,
+          ...(context.threadId && { threadId: context.threadId }),
+          ...(context.groupId && { groupId: context.groupId }),
+        },
+        {
+          abortController,
+          candidateIds: messageIds,
+          compressionModel: {
+            model: config.chatConfig?.compressionModelId ?? config.model,
+            provider: config.provider ?? 'newapi',
+          },
+          sourceMessages,
+          trigger: 'manual',
         },
       );
-      const model =
-        assigned?.model ?? agentConfig.chatConfig?.compressionModelId ?? agentConfig.model;
-      const provider = assigned?.provider ?? agentConfig.provider;
-      const compressionPayload = chainCompressContext(messagesToSummarize);
-      let summaryContent = '';
-      let completeSummary = '';
-      let summaryError: Error | undefined;
-
-      await chatService.fetchPresetTaskResult({
-        abortController,
-        managedServiceTask: 'historyCompress',
-        serviceModelsRevision: assigned?.revision,
-        onError: (error) => {
-          summaryError = error;
-        },
-        onFinish: async (content, { type }) => {
-          if (type === 'done') completeSummary = content.trim();
-        },
-        onMessageHandle: (chunk) => {
-          if (chunk.type === 'text') {
-            summaryContent += chunk.text || '';
-            if (!usesPagedHistory) {
-              this.#get().internal_dispatchMessage(
-                { id: tempId, type: 'updateMessage', value: { content: summaryContent } },
-                { operationId },
-              );
-            }
-          }
-        },
-        params: { ...compressionPayload, model, provider },
-      });
-
-      if (abortController.signal.aborted) throw createAbortError();
-      if (summaryError) throw summaryError;
-      if (!completeSummary) throw new Error('The compression model returned no complete summary');
-
-      // 3. Finalize compression
-      const finalResult = await messageService.finalizeCompression({
-        agentId,
-        content: completeSummary,
-        ...(usesPagedHistory && { includeTimelineSnapshot: false }),
-        messageGroupId,
-        topicId,
-      });
+      if (finalResult.kind === 'failed') throw finalResult.error ?? new Error('SUMMARY_FAILED');
 
       if (!usesPagedHistory) recordMessageArchive(contextKey, messageIds);
       if (usesPagedHistory) {
@@ -1931,46 +1888,21 @@ export class ConversationLifecycleActionImpl {
           }),
           { context: context as any },
         );
-      } else if (finalResult.messages) {
-        this.#get().replaceMessages(finalResult.messages, { context: context as any });
+      } else {
+        this.#get().replaceMessages(finalResult.finalizedMessages, { context: context as any });
       }
 
       this.#get().completeOperation(operationId);
       return true;
     } catch (error) {
-      if (isAbortError(error, abortController)) {
-        if (persistedCompressionGroupId) {
-          const { messages } = await messageService.cancelCompression({
-            agentId,
-            messageGroupId: persistedCompressionGroupId,
-            topicId,
-          });
-          if (!usesPagedHistory) this.#get().replaceMessages(messages, { context: context as any });
-        }
-        this.#get().internal_dispatchMessage(
-          { type: 'deleteMessages', ids: [tempId] },
-          { operationId },
-        );
-        return false;
-      }
-
-      console.error('[/compact] Compression failed:', error);
-      if (persistedCompressionGroupId) {
-        try {
-          const { messages } = await messageService.failCompression({
-            agentId,
-            messageGroupId: persistedCompressionGroupId,
-            topicId,
-          });
-          if (!usesPagedHistory) this.#get().replaceMessages(messages, { context: context as any });
-        } catch (persistenceError) {
-          console.error('[/compact] Failed to retain compression audit record:', persistenceError);
-        }
-      }
       this.#get().internal_dispatchMessage(
         { type: 'deleteMessages', ids: [tempId] },
         { operationId },
       );
+      if (isAbortError(error, abortController)) {
+        this.#get().completeOperation(operationId);
+        return false;
+      }
       this.#get().failOperation(operationId, {
         message: error instanceof Error ? error.message : String(error),
         type: 'compression_failed',

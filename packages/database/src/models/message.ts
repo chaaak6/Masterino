@@ -863,7 +863,8 @@ export class MessageModel {
         role: messages.role,
       })
       .from(messages)
-      .where(and(this.ownership(), where));
+      .where(and(this.ownership(), where))
+      .orderBy(asc(messages.createdAt), asc(messages.id));
     const byId = new Map(rows.map((row) => [row.id, row]));
     let current = byId.get(headId);
     if (!current) throw new Error('History head is not in the requested conversation');
@@ -887,7 +888,8 @@ export class MessageModel {
         selected.add(row.id);
       }
     }
-    return selected;
+    // Preserve chronological membership for prefix validation, including parallel tool siblings.
+    return new Set(rows.filter(({ id }) => selected.has(id)).map(({ id }) => id));
   }
 
   private async queryConversationPages(
@@ -1859,34 +1861,34 @@ export class MessageModel {
     const replacedGroupIds = new Set<string>();
     const compactParents = new Map<string, string | null>();
     if (compactSummaries) {
+      const path = selected && [...selected];
+      let covered = 0;
       const active: { id: string; updatedAt: string }[] = [];
       let previousBoundary: (typeof groupMessageRecords)[number] | undefined;
       for (const group of groups) {
         const boundary = previousBoundary?.id ?? null;
         if (group.type !== MessageGroupType.Compression) continue;
-        const members = groupRecords.get(group.id) ?? [];
-        const orderedIds = members.map(({ id }) => id as string);
-        const first = members[0];
-        const last = members.at(-1);
-        if (
-          !first ||
-          !last ||
-          (first.parentId !== boundary && first.parentId !== null) ||
-          first.role !== 'user' ||
-          last.role !== 'assistant' ||
-          last.hasToolCalls
-        )
-          continue;
-
+        const rows = groupRecords.get(group.id) ?? [];
+        if (!rows.length || !group.content) continue;
         let checkpoint: CompressionGroupMetadata;
         try {
-          checkpoint = group.description ? JSON.parse(group.description) : {};
+          checkpoint = JSON.parse(group.description ?? '{}');
         } catch {
           continue;
         }
         const { coverage, previousSummaries } = checkpoint;
-        if (!coverage || !Array.isArray(coverage.ids) || coverage.ids.length !== members.length)
+        if (!Array.isArray(coverage?.ids) || coverage.ids.length !== rows.length) continue;
+        const byId = new Map(rows.map((row) => [row.id, row]));
+        const orderedIds = coverage.ids;
+        if (
+          new Set(orderedIds).size !== rows.length ||
+          orderedIds.some((id) => byId.get(id)?.updatedAt.toISOString() !== coverage.updatedAt)
+        )
           continue;
+        const members = orderedIds.map((id) => byId.get(id)!);
+        const first = members[0];
+        const last = members.at(-1)!;
+        if (first.role !== 'user' || last.role !== 'assistant' || last.hasToolCalls) continue;
         const predecessors = previousSummaries?.length ? previousSummaries : [];
         const replacing = predecessors.length ? active.slice(-predecessors.length) : [];
         if (
@@ -1898,55 +1900,59 @@ export class MessageModel {
           )
         )
           continue;
-        const earlierIds = new Set<string>();
-        const verified = members.every((row, index) => {
-          const prior = members[index - 1];
-          // Older Gateway turns start at their own user root after a complete
-          // previous turn. These are chronological continuations, not forks.
-          const legacyRoot =
-            row.role === 'user' &&
-            row.parentId === null &&
-            (!prior || (prior.role === 'assistant' && !prior.hasToolCalls));
-          const parentMatches =
-            row.parentId === (index === 0 ? boundary : orderedIds[index - 1]) ||
-            legacyRoot ||
-            (row.role === 'tool' && !!row.parentId && earlierIds.has(row.parentId));
-          earlierIds.add(row.id);
-          return (
-            row.id === coverage.ids[index] &&
-            parentMatches &&
-            row.updatedAt.toISOString() === coverage.updatedAt &&
-            (!selected || selected.has(row.id))
-          );
-        });
-        if (!verified) continue;
+        if (path) {
+          // The path already resolves forks and includes parallel tools. Compare the
+          // whole contiguous prefix as a set: equal timestamps need not sort in the
+          // order the model saw. A missing, edited or late row invalidates coverage.
+          const prefix = path.slice(covered, covered + rows.length);
+          if (prefix.length !== rows.length || prefix.some((id) => !byId.has(id))) continue;
+          covered += rows.length;
+        } else {
+          const earlierIds = new Set<string>();
+          const verified = members.every((row, index) => {
+            const prior = members[index - 1];
+            // Older Gateway turns start at their own user root after a complete
+            // previous turn. These are chronological continuations, not forks.
+            const legacyRoot =
+              row.role === 'user' &&
+              row.parentId === null &&
+              (!prior || (prior.role === 'assistant' && !prior.hasToolCalls));
+            const parentMatches =
+              row.parentId === (index === 0 ? boundary : orderedIds[index - 1]) ||
+              legacyRoot ||
+              (row.role === 'tool' && !!row.parentId && earlierIds.has(row.parentId));
+            earlierIds.add(row.id);
+            return parentMatches;
+          });
+          if (!verified) continue;
 
-        // At the boundary, a sibling may lead to a different answer. Shared
-        // ancestors remain compact while the ambiguous suffix is read normally.
-        const [alternate] = await this.db
-          .select({ id: messages.id })
-          .from(messages)
-          .where(
-            and(
-              this.ownership(),
-              eq(messages.topicId, topicId),
-              isNull(messages.threadId),
-              notInArray(messages.id, orderedIds),
-              selected && sql`${messages.id} = any(${sql.param([...selected])}::text[])`,
-              or(
-                boundary ? eq(messages.parentId, boundary) : undefined,
-                and(
-                  isNull(messages.parentId),
-                  sql`(${messages.createdAt}, ${messages.id}) <= (${last.createdAt}, ${last.id})`,
-                  previousBoundary &&
-                    sql`(${messages.createdAt}, ${messages.id}) > (${previousBoundary.createdAt}, ${previousBoundary.id})`,
+          // At the boundary, a sibling may lead to a different answer. Shared
+          // ancestors remain compact while the ambiguous suffix is read normally.
+          const [alternate] = await this.db
+            .select({ id: messages.id })
+            .from(messages)
+            .where(
+              and(
+                this.ownership(),
+                eq(messages.topicId, topicId),
+                isNull(messages.threadId),
+                notInArray(messages.id, orderedIds),
+                or(
+                  boundary ? eq(messages.parentId, boundary) : undefined,
+                  and(
+                    isNull(messages.parentId),
+                    sql`(${messages.createdAt}, ${messages.id}) <= (${last.createdAt}, ${last.id})`,
+                    previousBoundary &&
+                      sql`(${messages.createdAt}, ${messages.id}) > (${previousBoundary.createdAt}, ${previousBoundary.id})`,
+                  ),
+                  inArray(messages.parentId, orderedIds.slice(0, -1)),
                 ),
-                inArray(messages.parentId, orderedIds.slice(0, -1)),
               ),
-            ),
-          )
-          .limit(1);
-        if (alternate) continue;
+            )
+            .limit(1);
+          if (alternate) continue;
+        }
+        groupRecords.set(group.id, members);
         compactGroupIds.add(group.id);
         const parent = replacing.length
           ? (compactParents.get(replacing[0].id) ?? null)

@@ -3151,7 +3151,7 @@ export const createRuntimeExecutors = (
                 ...newState.metadata,
                 contextBudget: {
                   ...newState.metadata?.contextBudget,
-                  attemptState: budgetedCall.attemptState,
+                  attemptState: { ...budgetedCall.attemptState, compressionAttempt: 0 as const },
                   trace: budgetedCall.evaluations.at(-1)?.trace,
                 },
               };
