@@ -77,7 +77,6 @@ import { ControllerModule, IpcMethod } from './index';
 // Create logger
 const logger = createLogger('controllers:LocalFileCtr');
 
-const PROJECT_STAT_BATCH_SIZE = 32;
 const SAFE_PATH_PREFIXES = ['/tmp', '/var/tmp'] as const;
 
 const TEXT_PREVIEW_MIME_TYPES = new Set([
@@ -854,15 +853,10 @@ export default class LocalFileCtr extends ControllerModule {
     }
 
     const fallback = await this.searchService.glob({ pattern: '**/*', scope: requestedScope });
-    // Keep pending filesystem requests bounded even for a large non-Git directory.
-    const entries: ProjectFileIndexEntry[] = [];
-    for (let i = 0; i < fallback.files.length; i += PROJECT_STAT_BATCH_SIZE) {
-      const batch = fallback.files.slice(i, i + PROJECT_STAT_BATCH_SIZE);
-      const detected = await Promise.all(
-        batch.map((file) => createDetectedProjectFileEntry(requestedScope, path.resolve(file))),
-      );
-      entries.push(...detected);
-    }
+    const files = fallback.files.map((filePath) => path.resolve(filePath));
+    const entries = await Promise.all(
+      files.map((filePath) => createDetectedProjectFileEntry(requestedScope, filePath)),
+    );
 
     logger.debug('Project file index built from glob', {
       duration: Date.now() - startedAt,

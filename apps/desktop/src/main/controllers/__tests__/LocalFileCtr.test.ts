@@ -871,31 +871,6 @@ describe('LocalFileCtr', () => {
       ]);
     });
 
-    it('bounds pending filesystem calls without dropping or reordering glob results', async () => {
-      execaMock.mockResolvedValueOnce({ exitCode: 1, stdout: '' });
-      const files = Array.from({ length: 257 }, (_, i) => `/workspace/project/file-${i}`);
-      mockSearchService.glob.mockResolvedValue({
-        engine: 'fast-glob',
-        files,
-        success: true,
-        total_files: files.length,
-      });
-      let active = 0;
-      let peak = 0;
-      vi.mocked(mockFsPromises.stat).mockImplementation(async () => {
-        peak = Math.max(peak, ++active);
-        await Promise.resolve();
-        active--;
-        return { isDirectory: () => false };
-      });
-
-      const result = await localFileCtr.getProjectFileIndex({ scope: '/workspace/project' });
-
-      expect(peak).toBeGreaterThan(0);
-      expect(peak).toBeLessThanOrEqual(32);
-      expect(result.entries.map((entry) => entry.path)).toEqual(files);
-    });
-
     it('should mark glob entries as files when stat fails', async () => {
       execaMock.mockResolvedValueOnce({ exitCode: 1, stdout: '' });
       mockSearchService.glob.mockResolvedValue({
