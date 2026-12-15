@@ -32,7 +32,6 @@ export const POST = checkAuth(async (req: Request, { params, userId, serverDB })
   const inboundTracePayload = getTracePayload(req);
   const requestId = randomUUID();
   const operationId = inboundTracePayload?.traceId || requestId;
-  let traceOptions: ReturnType<typeof createTraceOptions> | undefined;
   let requestedModel: string | undefined;
   const recordedLimits = new Set<number>();
   const recordContextWindowRejection = async (error: unknown) => {
@@ -95,44 +94,55 @@ export const POST = checkAuth(async (req: Request, { params, userId, serverDB })
     requestedModel = data.model;
 
     const { ENABLE_LANGFUSE } = getLangfuseConfig();
-    if (inboundTracePayload?.enabled || ENABLE_LANGFUSE) {
-      traceOptions = createTraceOptions(data, {
-        metadata: { operationId },
-        provider,
-        trace: {
-          ...inboundTracePayload,
-          enabled: true,
-          traceId: operationId,
-          userId,
-        },
-      });
-    }
-
-    const responseHeaders = new Headers(traceOptions?.headers);
-    responseHeaders.set('X-Request-ID', requestId);
-    if (provider === 'newapi') responseHeaders.set('X-Masterino-Stream-Protocol', 'terminal-v1');
-
-    const execute = () =>
-      callWithUpstreamTimeouts({
-        operation: (signal, abortSignals) =>
-          modelRuntime.chat(data, {
-            ...traceOptions,
-            abortSignals,
-            callback: {
-              ...traceOptions?.callback,
-              onError: async (error) => {
-                await recordContextWindowRejection(error);
-                await traceOptions?.callback?.onError?.(error);
+    const execute = async () => {
+      const traceOptions =
+        inboundTracePayload?.enabled || ENABLE_LANGFUSE
+          ? createTraceOptions(data, {
+              requestSignal: req.signal,
+              metadata: { operationId },
+              provider,
+              trace: {
+                ...inboundTracePayload,
+                enabled: true,
+                traceId: operationId,
+                userId,
               },
-            },
-            headers: Object.fromEntries(responseHeaders.entries()),
-            metadata: { operationId, provider },
-            requestHeaders: { 'X-Request-ID': requestId },
-            signal,
-            user: userId,
-          }),
-        requestSignal: req.signal,
-      });
+            })
+          : undefined;
+
+      const responseHeaders = new Headers(traceOptions?.headers);
+      responseHeaders.set('X-Request-ID', requestId);
+      if (provider === 'newapi') responseHeaders.set('X-Masterino-Stream-Protocol', 'terminal-v1');
+
+      try {
+        return await callWithUpstreamTimeouts({
+          operation: (signal, abortSignals) =>
+            modelRuntime.chat(data, {
+              ...traceOptions,
+              abortSignals,
+              callback: {
+                ...traceOptions?.callback,
+                onError: async (error) => {
+                  await recordContextWindowRejection(error);
+                  await traceOptions?.callback?.onError?.(error);
+                },
+              },
+              headers: Object.fromEntries(responseHeaders.entries()),
+              metadata: { operationId, provider },
+              requestHeaders: { 'X-Request-ID': requestId },
+              signal,
+              user: userId,
+            }),
+          requestSignal: req.signal,
+        });
+      } catch (error) {
+        // A failed attempt can be retried before the route-level catch runs.
+        const failure = { ...serializeProviderError(error), operationId, provider };
+        await traceOptions?.callback?.onError?.(failure);
+        await traceOptions?.callback?.onFinal?.({ error: failure, text: '' });
+        throw error;
+      }
+    };
 
     // A recovering client owns the three-attempt budget for this model call.
     // Avoid multiplying its retries by the provider's three attempts.
@@ -163,8 +173,6 @@ export const POST = checkAuth(async (req: Request, { params, userId, serverDB })
     const retryAfterMs = provider === 'newapi' ? getProviderRetryAfterMs(e) : undefined;
 
     await recordContextWindowRejection(error);
-    await traceOptions?.callback?.onError?.({ ...safeError, operationId, provider });
-    await traceOptions?.callback?.onFinal?.({} as any);
 
     const logMethod = AGENT_RUNTIME_ERROR_SET.has(errorType as string) ? 'warn' : 'error';
     // track the error at server side

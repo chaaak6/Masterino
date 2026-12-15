@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { after } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createTraceOptions } from './trace';
@@ -18,7 +19,7 @@ vi.mock('@/libs/traces', () => ({
   })),
 }));
 
-vi.mock('next/server', () => ({ after: vi.fn((callback) => callback()) }));
+vi.mock('next/server', () => ({ after: vi.fn() }));
 
 describe('createTraceOptions', () => {
   it('omits inline image bytes from trace input and output without modifying the request', async () => {
@@ -132,6 +133,137 @@ describe('createTraceOptions', () => {
           temperature: 0.2,
           thinking: '{"budget_tokens":4096,"type":"enabled"}',
         },
+      }),
+    );
+  });
+});
+
+describe('Langfuse stream lifecycle', () => {
+  const start = () =>
+    createTraceOptions(
+      { messages: [], model: 'test' },
+      { provider: 'newapi', shutdownMode: 'immediate' },
+    ).callback;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.generation.mockReturnValue({ id: 'generation', update: mocks.generationUpdate });
+    mocks.createTrace.mockReturnValue({
+      generation: mocks.generation,
+      id: 'trace',
+      update: mocks.traceUpdate,
+    });
+  });
+
+  it('records one combined output for 500 deltas and preserves both tool calls', async () => {
+    const cb = start();
+    const calls = ['A', 'B'].map((id) => ({
+      function: { arguments: '{"q":"深圳"}', name: 'lookup' },
+      id,
+      type: 'function' as const,
+    }));
+    for (let i = 0; i < 500; i++) await cb.onToolsCalling?.({ chunk: [], toolsCalling: calls });
+    expect(mocks.traceUpdate).not.toHaveBeenCalled();
+    await cb.onCompletion?.({ text: '', toolsCalling: calls });
+    expect(mocks.traceUpdate).toHaveBeenCalledExactlyOnceWith({
+      output: calls,
+      tags: ['Tools Calling'],
+    });
+    expect(mocks.generationUpdate).toHaveBeenCalledOnce();
+  });
+
+  it('retains the first error even when the stream flushes partial output afterwards', async () => {
+    const cb = start();
+    await cb.onToolsCalling?.({ chunk: [], toolsCalling: [] });
+    await cb.onError?.({ message: 'disconnected' });
+    await cb.onCompletion?.({ text: 'partial' });
+    await cb.onFinal?.({ text: '' });
+    await cb.onFinal?.({ text: '' });
+    expect(mocks.traceUpdate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ output: { error: 'disconnected' }, tags: ['Tools Calling'] }),
+    );
+    expect(mocks.generationUpdate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ level: 'ERROR' }),
+    );
+    expect(mocks.shutdownAsync).toHaveBeenCalledOnce();
+  });
+
+  it('reports an error supplied only by onCompletion and preserves timeout metadata', async () => {
+    const cb = start();
+    await cb.onCompletion?.({
+      text: 'partial',
+      error: { type: 'upstream_timeout', message: 'timed out' },
+    });
+    expect(mocks.generationUpdate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        level: 'ERROR',
+        metadata: expect.objectContaining({ errorType: 'upstream_timeout' }),
+      }),
+    );
+  });
+
+  it('distinguishes cancellation from upstream failure, without overwriting a later attempt', async () => {
+    const first = start();
+    await first.onError?.(new DOMException('cancelled', 'AbortError'));
+    await first.onFinal?.({ text: '' });
+    expect(mocks.generationUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        level: 'WARNING',
+        metadata: expect.objectContaining({ cancelled: true }),
+      }),
+    );
+    await start().onCompletion?.({ text: 'retry succeeded' });
+    expect(mocks.traceUpdate).toHaveBeenLastCalledWith({ output: 'retry succeeded' });
+  });
+
+  it('flushes on client disconnect without waiting for a stream flush callback', async () => {
+    const controller = new AbortController();
+    const cb = createTraceOptions(
+      { messages: [], model: 'test' },
+      { provider: 'newapi', requestSignal: controller.signal },
+    ).callback;
+    controller.abort();
+    await cb.onCompletion?.({ text: 'late' });
+    expect(mocks.generationUpdate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ level: 'WARNING' }),
+    );
+    expect(mocks.shutdownAsync).toHaveBeenCalledOnce();
+  });
+
+  it('reports a dropped HTTP stream without a completion, abort or final callback', async () => {
+    let finish: (() => Promise<void>) | undefined;
+    vi.mocked(after).mockImplementationOnce((task) => {
+      finish = task as () => Promise<void>;
+    });
+    createTraceOptions(
+      { messages: [], model: 'test' },
+      { provider: 'newapi', requestSignal: new AbortController().signal },
+    );
+    await finish?.();
+    expect(mocks.generationUpdate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ level: 'ERROR' }),
+    );
+    expect(mocks.shutdownAsync).toHaveBeenCalledOnce();
+  });
+
+  it('does not break a completed model response if the telemetry sink throws', async () => {
+    const cb = start();
+    mocks.traceUpdate.mockImplementationOnce(() => {
+      throw new Error('telemetry unavailable');
+    });
+    await cb.onCompletion?.({ text: 'ok' });
+    await cb.onFinal?.({ text: 'ok' });
+    expect(mocks.shutdownAsync).toHaveBeenCalledOnce();
+  });
+
+  it('marks a truncated tool stream and keeps partial output for diagnostics', async () => {
+    const cb = start();
+    await cb.onCompletion?.({ finishReason: 'length', text: 'partial' });
+    expect(mocks.generationUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        level: 'WARNING',
+        metadata: expect.objectContaining({ finishReason: 'length' }),
+        output: 'partial',
       }),
     );
   });

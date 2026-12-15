@@ -48,6 +48,7 @@ import {
   type ChatStreamPayload,
   consumeStreamUntilDone,
   type ModelExtendParams,
+  type OnFinishData,
 } from '@lobechat/model-runtime';
 import {
   context as otelContext,
@@ -2180,25 +2181,26 @@ export const createRuntimeExecutors = (
         ctx.createTraceOptions,
         'createTraceOptions',
       );
-      const runtimeTraceOptions = createTraceOptions(chatPayload as ChatStreamPayload, {
-        includeInput: false,
-        metadata: {
-          automationMode: state.metadata?.automationMode,
-          executionBudget: state.executionBudget ?? state.metadata?.executionBudget,
-          operationId,
-          stepIndex,
-          taskId: state.metadata?.taskId,
-          trigger: state.metadata?.trigger,
-        },
-        provider,
-        shutdownMode: 'immediate',
-        trace: {
-          topicId: state.metadata?.topicId ?? ctx.topicId,
-          traceId: operationId,
-          traceName: TraceNameMap.Conversation,
-          userId: ctx.userId,
-        },
-      });
+      const startAttemptTrace = (payload: ChatStreamPayload) =>
+        createTraceOptions(payload, {
+          includeInput: false,
+          metadata: {
+            automationMode: state.metadata?.automationMode,
+            executionBudget: state.executionBudget ?? state.metadata?.executionBudget,
+            operationId,
+            stepIndex,
+            taskId: state.metadata?.taskId,
+            trigger: state.metadata?.trigger,
+          },
+          provider,
+          shutdownMode: 'immediate',
+          trace: {
+            topicId: state.metadata?.topicId ?? ctx.topicId,
+            traceId: operationId,
+            traceName: TraceNameMap.Conversation,
+            userId: ctx.userId,
+          },
+        });
 
       // Buffer: accumulate text and reasoning, send every 50ms
       const BUFFER_INTERVAL = 50;
@@ -2575,6 +2577,30 @@ export const createRuntimeExecutors = (
             textBuffer = '';
             reasoningBuffer = '';
 
+            let pendingTrace:
+              | {
+                  callback: ReturnType<typeof startAttemptTrace>['callback'];
+                  completion?: OnFinishData;
+                }
+              | undefined;
+
+            const finishAttemptTrace = async (failure?: unknown) => {
+              if (!pendingTrace) return;
+              const { callback, completion } = pendingTrace;
+              pendingTrace = undefined;
+              const data = completion ?? {
+                text: content,
+                thinking: thinkingContent,
+                toolsCalling: tool_calls,
+              };
+              try {
+                if (failure !== undefined) await callback.onError?.(failure);
+                else await callback.onCompletion?.(data);
+              } finally {
+                await callback.onFinal?.(data);
+              }
+            };
+
             const clearAttemptBuffers = () => {
               if (textBufferTimer) {
                 clearTimeout(textBufferTimer);
@@ -2658,6 +2684,12 @@ export const createRuntimeExecutors = (
                   ...providerParams,
                   messages: stripContextMessageIdentity(messages),
                 };
+                // One observation per provider attempt, including context-window retries.
+                const runtimeTraceOptions = startAttemptTrace(
+                  providerPayload as unknown as ChatStreamPayload,
+                );
+                const traceCallbacks = runtimeTraceOptions.callback;
+                pendingTrace = { callback: traceCallbacks };
                 const response = await modelRuntime.chat(
                   providerPayload as unknown as ChatStreamPayload,
                   {
@@ -2681,9 +2713,9 @@ export const createRuntimeExecutors = (
                         if (data.finishReason) {
                           currentStepFinishReason = data.finishReason;
                         }
-                        await runtimeTraceOptions.callback.onCompletion?.(data);
+                        // A stream error can still follow this callback. Commit only after consumption.
+                        if (pendingTrace) pendingTrace.completion = data;
                       },
-                      onFinal: runtimeTraceOptions.callback.onFinal,
                       onGrounding: async (groundingData) => {
                         if (currentProviderAttemptEpoch !== providerAttemptEpoch) return;
                         log(`[${operationLogId}][grounding] %O`, groundingData);
@@ -2815,10 +2847,10 @@ export const createRuntimeExecutors = (
                           }, BUFFER_INTERVAL);
                         }
                       },
-                      onStart: runtimeTraceOptions.callback.onStart,
+                      onStart: traceCallbacks.onStart,
                       onToolsCalling: async ({ toolsCalling: raw }) => {
                         if (currentProviderAttemptEpoch !== providerAttemptEpoch) return;
-                        await runtimeTraceOptions.callback.onToolsCalling?.({
+                        await traceCallbacks.onToolsCalling?.({
                           chunk: [],
                           toolsCalling: raw,
                         });
@@ -2897,7 +2929,12 @@ export const createRuntimeExecutors = (
                 configuredWindowTokens: resolvedContextWindowTokens,
                 modelId: model,
                 onContextWindowObserved: ctx.onContextWindowObserved,
-                onProviderAttemptDiscard: async ({ attempt: providerAttempt, willRetry }) => {
+                onProviderAttemptDiscard: async ({
+                  attempt: providerAttempt,
+                  error,
+                  willRetry,
+                }) => {
+                  await finishAttemptTrace(streamError ?? error);
                   discardProviderAttempt();
                   if (!willRetry) return;
 
@@ -2984,6 +3021,8 @@ export const createRuntimeExecutors = (
                 );
                 throw new ModelEmptyError();
               }
+
+              await finishAttemptTrace();
 
               log(
                 `[${operationLogId}] finish model-runtime calling | content: %d chars | reasoning: %d chars | tools: %d | usage: %s`,
@@ -3209,13 +3248,18 @@ export const createRuntimeExecutors = (
             } catch (error) {
               clearAttemptBuffers();
 
+              const interrupted = await isOperationInterrupted(ctx);
+              await finishAttemptTrace(
+                interrupted
+                  ? new DOMException('Operation cancelled', 'AbortError')
+                  : (streamError ?? error),
+              );
               const runtimeBudgetReason = getExecutionBudgetReason(state);
               if (runtimeBudgetReason) {
                 throw new ExecutionBudgetExceededError(runtimeBudgetReason);
               }
 
               const classified = classifyLLMError(error);
-              const interrupted = await isOperationInterrupted(ctx);
 
               const retryBudget = resolveLLMRetryBudget(provider, error);
 
