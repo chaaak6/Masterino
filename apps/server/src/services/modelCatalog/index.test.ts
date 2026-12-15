@@ -36,7 +36,11 @@ const record = (id: string): ManagedModelRecord => ({
 const fixture = () => {
   const identity = randomUUID();
   const source = {
-    identity: identity as string,
+    scope: identity as string,
+    version: 'initial',
+    async readIds() {
+      return this.models.map(({ id }) => id);
+    },
     settings: {
       enabled: true,
       silentRefreshEnabled: true,
@@ -51,9 +55,8 @@ const fixture = () => {
   };
   const service = new EffectiveModelCatalog({
     settings: async () => source.settings,
-    identity: async () => source.identity,
+    source: async () => source,
     records: async () => source.records,
-    readModels: () => source.readModels(),
     now: () => source.now,
   });
   return { source, service };
@@ -91,7 +94,7 @@ describe('effective catalog business scenarios', () => {
     expect(response.status === 'changed' && response.models.map((item) => item.id)).toEqual(['b']);
   });
 
-  it('Given unchanged metadata, When another client checks, Then it returns unchanged without upstream reads', async () => {
+  it('rechecks grants but reuses unchanged model descriptions', async () => {
     const { source, service } = fixture();
     const reads = vi.spyOn(source, 'readModels');
     const first = await service.read();
@@ -151,11 +154,13 @@ describe('effective catalog business scenarios', () => {
       expect(source.models[0].contextWindowTokens).toBe(32_000);
     },
   );
-  it('Given revoked permissions, When cache expires, Then an authoritative empty list replaces old models', async () => {
+  it('updates grants, revocations and authoritative empty permissions inside the metadata TTL', async () => {
     const { source, service } = fixture();
-    await service.read();
+    const first = await service.read();
+    source.models = [model('new-grant')];
+    const next = await service.read(first.status === 'changed' ? first.revision : undefined);
+    expect(next.status === 'changed' && next.models.map((m) => m.id)).toEqual(['new-grant']);
     source.models = [];
-    source.now += 300001;
     const empty = await service.read();
     expect(empty.status === 'changed' && empty.models).toEqual([]);
   });
@@ -163,33 +168,37 @@ describe('effective catalog business scenarios', () => {
     const { source, service } = fixture();
     await service.read();
     source.settings.generation = 'new';
-    vi.spyOn(source, 'readModels').mockRejectedValue(new Error('bridge offline'));
+    vi.spyOn(source, 'readIds').mockRejectedValue(new Error('bridge offline'));
     const stale = await service.read();
     expect(stale.status === 'changed' && stale.stale).toBe(true);
     expect(stale.status === 'changed' && stale.models.map((m) => m.id)).toEqual(['a']);
   });
   it('keeps a prior snapshot after preference changes without crossing token bindings', async () => {
     const { source, service } = fixture();
-    source.identity = 'user:7:12:binding-old:models-old';
+    source.scope = 'user:7:12';
     await service.read();
-    vi.spyOn(source, 'readModels').mockRejectedValue(new Error('bridge offline'));
-    source.identity = 'user:7:12:binding-new:models-new';
+    vi.spyOn(source, 'readIds').mockRejectedValue(new Error('bridge offline'));
+    source.version = 'binding-new:models-new';
     const stale = await service.read();
     expect(stale.status).toBe('changed');
     if (stale.status !== 'changed') return;
     expect(stale.stale).toBe(true);
     expect(stale.models.map((item) => item.id)).toEqual(['a']);
-    source.identity = 'user:7:13:binding-new:models-new';
+    source.scope = 'user:7:13';
     expect(await service.read()).toEqual({ status: 'unavailable' });
   });
-  it('Given a disabled switch, Then no upstream request happens', async () => {
+  it('disabling background checks or descriptions never disables authorization', async () => {
     const { source, service } = fixture();
     const read = vi.spyOn(source, 'readModels');
     source.settings.silentRefreshEnabled = false;
     expect(await service.read()).toEqual({ status: 'disabled' });
     expect(read).not.toHaveBeenCalled();
     vi.stubEnv('MASTERINO_MODEL_CATALOG_ENABLED', 'false');
-    expect(await service.read(undefined, false)).toEqual({ status: 'disabled' });
+    expect(await service.read(undefined, false)).toMatchObject({
+      status: 'changed',
+      models: [{ id: 'a' }],
+    });
+    expect(read).toHaveBeenCalledTimes(1);
   });
   it('Given simultaneous cache misses, Then only one source request rebuilds the snapshot', async () => {
     const { source, service } = fixture();

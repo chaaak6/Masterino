@@ -1,6 +1,6 @@
 // @vitest-environment node
 import type { ModelRuntime } from '@lobechat/model-runtime';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import type { LobeChatDatabase } from '@/database/type';
 import { NewApiService } from '@/server/services/newApi';
@@ -8,22 +8,24 @@ import { NewApiService } from '@/server/services/newApi';
 import { ModelCatalogRepository } from './repository';
 import { withCurrentModelAccess } from './runtimeGuard';
 
+beforeEach(() => {
+  vi.stubEnv('AIHUB_PROXY_URL', 'http://localhost:19327');
+  vi.stubEnv('KEY_VAULTS_SECRET', 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=');
+  vi.spyOn(NewApiService.prototype, 'assertCurrentModelAccess').mockResolvedValue(undefined);
+});
+
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
 
 it('checks current model availability and Aihub access before every call', async () => {
-  vi.stubEnv('AIHUB_PROXY_URL', 'http://localhost:19327');
-  vi.stubEnv('KEY_VAULTS_SECRET', 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=');
   const settings = vi.spyOn(ModelCatalogRepository.prototype, 'settings').mockResolvedValue({
     enabled: true,
     generation: 'test',
     silentRefreshEnabled: true,
   });
-  const access = vi
-    .spyOn(NewApiService.prototype, 'assertCurrentModelAccess')
-    .mockResolvedValue(undefined);
+  const access = vi.mocked(NewApiService.prototype.assertCurrentModelAccess);
   const runtime = { chat: vi.fn(async () => ({ ok: true })) } as unknown as ModelRuntime;
   const renewed = { chat: vi.fn() } as unknown as ModelRuntime;
   const guarded = withCurrentModelAccess(
@@ -73,6 +75,10 @@ it('rejects a retired model even when published descriptions are disabled', asyn
   });
   expect(chat).not.toHaveBeenCalled();
   await (guarded as any).chat({ model: 'model-b' });
+  expect(NewApiService.prototype.assertCurrentModelAccess).toHaveBeenCalledExactlyOnceWith(
+    'model-b',
+    undefined,
+  );
   expect(chat).toHaveBeenCalledTimes(1);
 });
 

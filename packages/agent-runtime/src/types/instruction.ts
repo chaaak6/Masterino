@@ -4,7 +4,6 @@ import type {
   RuntimeInitialContext,
   RuntimeStepContext,
 } from '@lobechat/types';
-
 import type { ContextBudgetTrigger } from '@lobechat/types/src/contextBudget';
 
 import type { RuntimeContextBudgetInput } from '../utils/contextBudget/generalAgentBudget';

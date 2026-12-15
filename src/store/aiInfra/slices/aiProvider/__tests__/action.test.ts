@@ -55,7 +55,7 @@ describe('aiProvider action helpers', () => {
       controller.requestCheck('retry');
       const action = new AiProviderActionImpl(
         vi.fn() as any,
-        () => ({ silentModelCatalog: undefined }) as AiInfraStore,
+        () => ({ catalogUserId: undefined }) as AiInfraStore,
       );
       action.clearSilentModelCatalog(false);
       expect(signal?.aborted).toBe(true);

@@ -301,7 +301,7 @@
   "providerModels.list.disabledActions.sortDefault": "默认排序",
   "providerModels.list.disabledActions.sortReleasedAt": "按最早发布时间排序",
   "providerModels.list.disabledActions.sortReleasedAtDesc": "按最新发布时间排序",
-  "providerModels.list.empty.desc": "请创建自定义模型或拉取模型后开始使用吧",
+  "providerModels.list.empty.desc": "请点击上方的「刷新模型」。如果列表仍为空，请联系管理员检查你的 Aihub 授权。",
   "providerModels.list.empty.title": "暂无可用模型",
   "providerModels.list.enabled": "已启用",
   "providerModels.list.enabledActions.disableAll": "全部禁用",

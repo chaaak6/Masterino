@@ -301,7 +301,7 @@
   "providerModels.list.disabledActions.sortDefault": "Default Sort",
   "providerModels.list.disabledActions.sortReleasedAt": "Sort by Earliest Release Date",
   "providerModels.list.disabledActions.sortReleasedAtDesc": "Sort by Latest Release Date",
-  "providerModels.list.empty.desc": "Please create a custom model or pull a model to get started.",
+  "providerModels.list.empty.desc": "Refresh the model list above. If it is still empty, ask your administrator to check your Aihub access.",
   "providerModels.list.empty.title": "No available models",
   "providerModels.list.enabled": "Enabled",
   "providerModels.list.enabledActions.disableAll": "Disable All",

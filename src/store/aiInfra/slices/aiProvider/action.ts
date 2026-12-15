@@ -224,7 +224,7 @@ const buildProviderModelLists = async (
   return groups.filter(({ children }) => children.length > 0);
 };
 
-// One projection for initial load, background refresh and cached overlays.
+// One projection for initial load and background refresh.
 const buildModelLists = async (providers: EnabledProvider[], models: EnabledAiModel[]) => {
   const [chat, image, video] = await Promise.all([
     buildProviderModelLists(providers, models, getChatModelList),
@@ -251,7 +251,7 @@ enum AiProviderSwrKey {
 }
 
 type AiProviderRuntimeStateWithBuiltinModels = AiProviderRuntimeState & {
-  silentCatalogRevision?: string;
+  runtimeUserId?: string;
   builtinAiModelList: LobeDefaultAiModelListItem[];
   enabledChatModelList?: EnabledProviderWithModels[];
   enabledImageModelList?: EnabledProviderWithModels[];
@@ -323,7 +323,6 @@ export class AiProviderActionImpl {
 
   applySilentModelCatalog = async (
     models: EnabledAiModel[],
-    revision: string,
     userId: string,
     signal?: AbortSignal,
     availabilityVersion = 0,
@@ -337,7 +336,7 @@ export class AiProviderActionImpl {
     this.#set(
       {
         aihubAvailabilityVersion: availabilityVersion,
-        silentModelCatalog: { availabilityVersion, models, revision, userId },
+        catalogUserId: userId,
         ...lists,
       },
       false,
@@ -347,11 +346,11 @@ export class AiProviderActionImpl {
   };
 
   clearSilentModelCatalog = (refreshRuntime = true): void => {
-    const hasCatalog = !!this.#get().silentModelCatalog;
+    const hasCatalog = !!this.#get().catalogUserId;
     if (typeof window !== 'undefined' && (hasCatalog || getCatalogCheckStatus() === 'checking'))
       window.dispatchEvent(new Event(MODEL_CATALOG_RESET_EVENT));
     if (!hasCatalog) return;
-    this.#set({ silentModelCatalog: undefined }, false, 'clearSilentModelCatalog');
+    this.#set({ catalogUserId: undefined }, false, 'clearSilentModelCatalog');
     if (refreshRuntime) void this.#get().refreshAiProviderRuntimeState();
   };
 
@@ -532,22 +531,12 @@ export class AiProviderActionImpl {
         const builtinAiModelList = await loadModels();
 
         if (isLogin) {
+          const runtimeUserId = useUserStore.getState().user?.id;
           const data = await aiProviderService.getAiProviderRuntimeState();
-          const cached = this.#get().silentModelCatalog;
-          const overlay =
-            cached &&
-            cached.userId === useUserStore.getState().user?.id &&
-            cached.availabilityVersion >= (data.aihubAvailabilityVersion ?? 0)
-              ? cached
-              : undefined;
-          const models = overlay
-            ? mergeSilentCatalogModels(data.enabledAiModels, overlay.models)
-            : data.enabledAiModels;
           return {
             ...data,
-            ...(await buildModelLists(data.enabledAiProviders, models)),
-            aihubAvailabilityVersion: overlay?.availabilityVersion ?? data.aihubAvailabilityVersion,
-            silentCatalogRevision: overlay?.revision,
+            ...(await buildModelLists(data.enabledAiProviders, data.enabledAiModels)),
+            runtimeUserId,
             builtinAiModelList,
           };
         }
@@ -568,17 +557,9 @@ export class AiProviderActionImpl {
         onSuccess: (data) => {
           if (!data) return;
           const current = this.#get();
-          const overlay = current.silentModelCatalog;
-          const supersedesOverlay =
-            overlay && (data.aihubAvailabilityVersion ?? 0) > overlay.availabilityVersion;
-          if (
-            isLogin &&
-            ((data.aihubAvailabilityVersion ?? 0) < (current.aihubAvailabilityVersion ?? 0) ||
-              (!supersedesOverlay &&
-                data.silentCatalogRevision !== overlay?.revision &&
-                (data.silentCatalogRevision || overlay)))
-          ) {
-            // A normal SWR read started before a newer silent snapshot was applied.
+          if (isLogin && data.runtimeUserId !== useUserStore.getState().user?.id) return;
+          // After initialization the catalog controller owns the model list until invalidated.
+          if (isLogin && current.catalogUserId === data.runtimeUserId && current.catalogUserId) {
             this.#set({ aiProviderRuntimeConfig: data.runtimeConfig }, false, 'runtimeConfigOnly');
             return;
           }
@@ -594,7 +575,7 @@ export class AiProviderActionImpl {
               enabledImageModelList: data.enabledImageModelList || [],
               enabledVideoModelList: data.enabledVideoModelList || [],
               isInitAiProviderRuntimeState: true,
-              ...((supersedesOverlay || !isLogin) && { silentModelCatalog: undefined }),
+              catalogUserId: undefined,
             },
             false,
             'useFetchAiProviderRuntimeState',

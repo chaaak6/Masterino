@@ -776,7 +776,7 @@ export class AiAgentService {
     requireChatEligibility?: boolean;
   }): Promise<ModelCatalogSnapshot> {
     const { builtinModels, model, operationId, provider, requireChatEligibility = true } = params;
-    if (provider === 'newapi' && process.env.MASTERINO_MODEL_CATALOG_ENABLED !== 'false') {
+    if (provider === 'newapi') {
       const effective = await createEffectiveModelCatalog(this.db, this.userId).read(
         undefined,
         false,

@@ -6,13 +6,13 @@ import type {
 import type { ModelCatalogSnapshot } from '@lobechat/types/src/modelCatalog';
 
 import type {
-  AgentInstruction,
   AgentEvent,
+  AgentInstruction,
   AgentInstructionCompressContext,
   AgentState,
-  InstructionExecutor,
   GeneralAgentCallLLMInstructionPayload,
   GeneralAgentCompressionResultPayload,
+  InstructionExecutor,
 } from '../../types';
 import type { evaluateContextBudget } from './preflight';
 import type { FinalPayloadMediaEstimate } from './types';

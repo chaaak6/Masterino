@@ -706,8 +706,7 @@ describe('AiAgentService.execAgent - device auto-activation', () => {
       );
       const catalogService = await import('@/server/services/modelCatalog');
       const effective = new catalogService.EffectiveModelCatalog({
-        identity: vi.fn(),
-        readModels: vi.fn(),
+        source: vi.fn(),
         records: vi.fn(),
         settings: vi.fn(),
       });
