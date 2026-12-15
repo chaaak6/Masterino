@@ -101,11 +101,6 @@ export default function UsersPage() {
               title: '绑定 Token',
             },
             {
-              render: (_: unknown, record) =>
-                availabilityByUserId.get(record.id)?.modelCount ?? '-',
-              title: '聊天模型',
-            },
-            {
               render: (_: unknown, record) => (
                 <Space size="small">
                   <Button type="link" onClick={() => setSelectedAvailabilityUserId(record.id)}>

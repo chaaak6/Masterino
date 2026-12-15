@@ -1,16 +1,7 @@
 import { trpc } from '@admin/lib/trpc';
 import type { LambdaRouter } from '@masterlion/server/routers/lambda';
 import type { inferRouterOutputs } from '@trpc/server';
-import {
-  Alert,
-  Button,
-  Descriptions,
-  Drawer,
-  Popconfirm,
-  Space,
-  Tag,
-  Typography,
-} from 'antd';
+import { Alert, Button, Descriptions, Drawer, Popconfirm, Space, Tag, Typography } from 'antd';
 import { useEffect, useLayoutEffect, useState } from 'react';
 
 import BoundTokenEditor from './BoundTokenEditor';
@@ -82,7 +73,10 @@ export default function UserAvailabilityDrawer({
           : { message: result.errorMessage || `Readiness 状态：${result.status}`, type: 'warning' },
       );
     } catch (error) {
-      setFeedback({ message: error instanceof Error ? error.message : String(error), type: 'error' });
+      setFeedback({
+        message: error instanceof Error ? error.message : String(error),
+        type: 'error',
+      });
     }
   };
 
@@ -93,11 +87,14 @@ export default function UserAvailabilityDrawer({
       const result = await sync.mutateAsync({ userId });
       await refresh();
       setFeedback({
-        message: `已同步 ${result.modelCount} 个各类模型；上方仅统计可用的聊天模型。用户重启 App 或刷新网页后获取最新列表`,
+        message: `已同步 ${result.modelCount} 个模型，包含聊天和其他类型。`,
         type: 'success',
       });
     } catch (error) {
-      setFeedback({ message: error instanceof Error ? error.message : String(error), type: 'error' });
+      setFeedback({
+        message: error instanceof Error ? error.message : String(error),
+        type: 'error',
+      });
     }
   };
 
@@ -139,7 +136,7 @@ export default function UserAvailabilityDrawer({
               detail.token.status !== 'active'
                 ? `绑定 Token：${tokenLabels[detail.token.status]}`
                 : detail.models.count === 0
-                  ? '当前没有可用模型记录'
+                  ? '当前没有已启用的聊天模型'
                   : undefined
             }
             type={
@@ -172,10 +169,7 @@ export default function UserAvailabilityDrawer({
               <Descriptions.Item label="最近错误">{detail.binding.errorMessage}</Descriptions.Item>
             )}
             <Descriptions.Item label="聊天模型">
-              {detail.models.count} 个 · 最近更新{' '}
-              {detail.models.lastUpdatedAt
-                ? new Date(detail.models.lastUpdatedAt).toLocaleString('zh-CN')
-                : '未知'}
+              {detail.models.count === null ? '暂未确认' : `${detail.models.count} 个`}
             </Descriptions.Item>
           </Descriptions>
           <Space wrap>
