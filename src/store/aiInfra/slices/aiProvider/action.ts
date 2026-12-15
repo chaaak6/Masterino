@@ -221,32 +221,28 @@ const buildProviderModelLists = async (
       name: provider.name || provider.id,
     })),
   );
-  return groups.filter(({ id, children }) => id !== 'newapi' || children.length > 0);
+  return groups.filter(({ children }) => children.length > 0);
 };
 
-/**
- * Build image provider model lists with proper async handling
- */
-const buildImageProviderModelLists = async (
-  providers: EnabledProvider[],
-  enabledAiModels: EnabledAiModel[],
-) => buildProviderModelLists(providers, enabledAiModels, getImageModelList);
-
-/**
- * Build chat provider model lists with proper async handling
- */
-const buildChatProviderModelLists = async (
-  providers: EnabledProvider[],
-  enabledAiModels: EnabledAiModel[],
-) => buildProviderModelLists(providers, enabledAiModels, getChatModelList);
-
-/**
- * Build video provider model lists with proper async handling
- */
-const buildVideoProviderModelLists = async (
-  providers: EnabledProvider[],
-  enabledAiModels: EnabledAiModel[],
-) => buildProviderModelLists(providers, enabledAiModels, getVideoModelList);
+// One projection for initial load, background refresh and cached overlays.
+const buildModelLists = async (providers: EnabledProvider[], models: EnabledAiModel[]) => {
+  const [chat, image, video] = await Promise.all([
+    buildProviderModelLists(providers, models, getChatModelList),
+    buildProviderModelLists(providers, models, getImageModelList),
+    buildProviderModelLists(providers, models, getVideoModelList),
+  ]);
+  const withModels = (groups: EnabledProviderWithModels[]) =>
+    providers.filter(({ id }) => groups.some((group) => group.id === id));
+  return {
+    enabledAiModels: models,
+    enabledChatAiProviders: withModels(chat),
+    enabledChatModelList: chat,
+    enabledImageAiProviders: withModels(image),
+    enabledImageModelList: image,
+    enabledVideoAiProviders: withModels(video),
+    enabledVideoModelList: video,
+  };
+};
 
 enum AiProviderSwrKey {
   fetchAiProviderItem = 'FETCH_AI_PROVIDER_ITEM',
@@ -335,21 +331,14 @@ export class AiProviderActionImpl {
     const current = this.#get();
     const providers = current.enabledAiProviders ?? [];
     const enabled = mergeSilentCatalogModels(current.enabledAiModels ?? [], models);
-    const [chat, image, video] = await Promise.all([
-      buildChatProviderModelLists(providers, enabled),
-      buildImageProviderModelLists(providers, enabled),
-      buildVideoProviderModelLists(providers, enabled),
-    ]);
+    const lists = await buildModelLists(providers, enabled);
     if (signal?.aborted || useUserStore.getState().user?.id !== userId) return false;
     if (availabilityVersion < (this.#get().aihubAvailabilityVersion ?? 0)) return 'superseded';
     this.#set(
       {
         aihubAvailabilityVersion: availabilityVersion,
         silentModelCatalog: { availabilityVersion, models, revision, userId },
-        enabledAiModels: enabled,
-        enabledChatModelList: chat,
-        enabledImageModelList: image,
-        enabledVideoModelList: video,
+        ...lists,
       },
       false,
       'silentModelCatalog',
@@ -551,35 +540,15 @@ export class AiProviderActionImpl {
             cached.availabilityVersion >= (data.aihubAvailabilityVersion ?? 0)
               ? cached
               : undefined;
-          if (overlay) {
-            data.enabledAiModels = mergeSilentCatalogModels(data.enabledAiModels, overlay.models);
-            const forKind = (kind: string) =>
-              data.enabledAiProviders.filter((provider) =>
-                data.enabledAiModels.some(
-                  (model) => model.providerId === provider.id && model.type === kind,
-                ),
-              );
-            data.enabledChatAiProviders = forKind('chat');
-            data.enabledImageAiProviders = forKind('image');
-            data.enabledVideoAiProviders = forKind('video');
-          }
-
-          // Build model lists with proper async handling
-          const [enabledChatModelList, enabledImageModelList, enabledVideoModelList] =
-            await Promise.all([
-              buildChatProviderModelLists(data.enabledChatAiProviders, data.enabledAiModels),
-              buildImageProviderModelLists(data.enabledImageAiProviders, data.enabledAiModels),
-              buildVideoProviderModelLists(data.enabledVideoAiProviders, data.enabledAiModels),
-            ]);
-
+          const models = overlay
+            ? mergeSilentCatalogModels(data.enabledAiModels, overlay.models)
+            : data.enabledAiModels;
           return {
             ...data,
+            ...(await buildModelLists(data.enabledAiProviders, models)),
             aihubAvailabilityVersion: overlay?.availabilityVersion ?? data.aihubAvailabilityVersion,
             silentCatalogRevision: overlay?.revision,
             builtinAiModelList,
-            enabledChatModelList,
-            enabledImageModelList,
-            enabledVideoModelList,
           };
         }
 
@@ -587,49 +556,11 @@ export class AiProviderActionImpl {
           (provider) => provider.id === 'newapi' && provider.enabled,
         ).map((item) => ({ id: item.id, name: item.name, source: AiProviderSourceEnum.Builtin }));
 
-        const enabledChatAiProviders = enabledAiProviders.filter((provider) => {
-          return builtinAiModelList.some(
-            (model) => model.providerId === provider.id && isAiProviderModelChatEligible(model),
-          );
-        });
-
-        const enabledImageAiProviders = enabledAiProviders
-          .filter((provider) => {
-            return builtinAiModelList.some(
-              (model) => model.providerId === provider.id && model.type === 'image',
-            );
-          })
-          .map((item) => ({ id: item.id, name: item.name, source: AiProviderSourceEnum.Builtin }));
-
-        const enabledVideoAiProviders = enabledAiProviders
-          .filter((provider) => {
-            return builtinAiModelList.some(
-              (model) => model.providerId === provider.id && model.type === 'video',
-            );
-          })
-          .map((item) => ({ id: item.id, name: item.name, source: AiProviderSourceEnum.Builtin }));
-
-        // Build model lists for non-login state as well
-        const enabledAiModels = builtinAiModelList.filter(
-          (m) => m.providerId === 'newapi' && m.enabled,
-        );
-        const [enabledChatModelList, enabledImageModelList, enabledVideoModelList] =
-          await Promise.all([
-            buildChatProviderModelLists(enabledChatAiProviders, enabledAiModels),
-            buildImageProviderModelLists(enabledImageAiProviders, enabledAiModels),
-            buildVideoProviderModelLists(enabledVideoAiProviders, enabledAiModels),
-          ]);
-
+        const models = builtinAiModelList.filter((m) => m.providerId === 'newapi' && m.enabled);
         return {
           builtinAiModelList,
-          enabledAiModels,
           enabledAiProviders,
-          enabledChatAiProviders,
-          enabledChatModelList,
-          enabledImageAiProviders,
-          enabledImageModelList,
-          enabledVideoAiProviders,
-          enabledVideoModelList,
+          ...(await buildModelLists(enabledAiProviders, models)),
           runtimeConfig: {},
         };
       },

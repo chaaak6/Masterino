@@ -1073,7 +1073,7 @@ export class StreamingExecutorActionImpl {
         (initialAgentState.metadata?.modelCatalogSnapshot as ModelCatalogSnapshot | undefined) ??
         resolveClientModelCatalogSnapshot(model, provider!, operationId);
       const contextWindowTokens =
-        modelCatalogSnapshot.entry.contextWindowSource === 'unknown'
+        provider === 'newapi' && modelCatalogSnapshot.entry.contextWindowSource === 'unknown'
           ? undefined
           : modelCatalogSnapshot.entry.contextWindowTokens;
 

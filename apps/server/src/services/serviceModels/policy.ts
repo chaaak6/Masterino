@@ -12,7 +12,7 @@ export const createServiceModelProjection = (
 
 export const selectServiceModel = (
   { fallbackModel, ...task }: ManagedServiceModel,
-  allowed: ReadonlySet<string>,
+  allowed: Pick<ReadonlySet<string>, 'has'>,
 ) => {
   if (task.enabled === false) return;
   if (allowed.has(task.model)) return task;

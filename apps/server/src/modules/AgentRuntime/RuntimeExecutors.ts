@@ -2926,7 +2926,10 @@ export const createRuntimeExecutors = (
                 callProvider,
                 catalogSnapshot: operationModelCatalogSnapshot,
                 compress: compressFinalPayload,
-                configuredWindowTokens: resolvedContextWindowTokens,
+                configuredWindowTokens:
+                  provider === 'newapi' && operationCatalogEntry?.contextWindowSource === 'unknown'
+                    ? undefined
+                    : resolvedContextWindowTokens,
                 modelId: model,
                 onContextWindowObserved: ctx.onContextWindowObserved,
                 onProviderAttemptDiscard: async ({

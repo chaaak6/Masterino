@@ -18,6 +18,8 @@ import {
 } from '@/database/schemas';
 import type { LobeChatDatabase } from '@/database/type';
 
+let publishedCache: { generation: string; records: ManagedModelRecord[] } | undefined;
+
 const configKey = 'managed_model_catalog';
 export const defaultCatalogSettings: ModelCatalogSettings = {
   enabled: true,
@@ -60,12 +62,10 @@ export class ModelCatalogRepository {
   }
   list = async (): Promise<ManagedModelRecord[]> =>
     this.db.select().from(managedModelCatalog).orderBy(managedModelCatalog.modelId);
-  async publishedWindow(modelId: string) {
-    const [row] = await this.db
-      .select({ published: managedModelCatalog.published })
-      .from(managedModelCatalog)
-      .where(eq(managedModelCatalog.modelId, modelId));
-    return row?.published?.contextWindowTokens ?? undefined;
+  async recordsForGeneration(generation: string) {
+    if (publishedCache?.generation !== generation)
+      publishedCache = { generation, records: await this.list() };
+    return publishedCache.records;
   }
   history = async (modelId: string): Promise<ManagedModelRevision[]> =>
     this.db

@@ -28,7 +28,6 @@ interface Snapshot {
 const snapshots = new Map<string, Snapshot>();
 const failedUntil = new Map<string, number>();
 const inFlight = new Map<string, Promise<Snapshot>>();
-let publishedCache: { generation: string; records: ManagedModelRecord[] } | undefined;
 // A binding's update time and model preferences may change without changing its token identity.
 const snapshotScope = (identity: string) => identity.split(':').slice(0, 3).join(':');
 
@@ -176,9 +175,7 @@ export const createEffectiveModelCatalog = (db: LobeChatDatabase, userId: string
     settings: () => repository.settings(),
     records: async () => {
       const { generation } = await repository.settings();
-      if (publishedCache?.generation !== generation)
-        publishedCache = { generation, records: await repository.list() };
-      return publishedCache.records;
+      return repository.recordsForGeneration(generation);
     },
     readModels: (settings) =>
       new NewApiService({ db, userId }).readAuthorizedModelSnapshot(settings),
@@ -224,9 +221,8 @@ export const applyPublishedModelDescriptions = async <
   if (process.env.MASTERINO_MODEL_CATALOG_ENABLED === 'false' || !settings.enabled)
     return permitted;
   const repository = new ModelCatalogRepository(db);
-  if (publishedCache?.generation !== settings.generation)
-    publishedCache = { generation: settings.generation, records: await repository.list() };
-  const byId = new Map(publishedCache.records.map((record) => [record.modelId, record]));
+  const records = await repository.recordsForGeneration(settings.generation);
+  const byId = new Map(records.map((record) => [record.modelId, record]));
   let changed = false;
   const projected = permitted.map((model) => {
     if (model.providerId !== 'newapi') return model;

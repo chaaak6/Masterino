@@ -89,24 +89,24 @@ export default function UsersPage() {
             { dataIndex: 'employeeNumber', title: '工号' },
             { dataIndex: 'status', title: 'Masterino' },
             {
-              render: (_: unknown, record: { id: string }) =>
+              render: (_: unknown, record) =>
                 availabilityByUserId.get(record.id)?.bindingStatus ?? '-',
               title: 'Readiness',
             },
             {
-              render: (_: unknown, record: { id: string }) => {
+              render: (_: unknown, record) => {
                 const item = availabilityByUserId.get(record.id);
                 return item?.managedTokenId ? `#${item.managedTokenId}` : '未绑定';
               },
               title: '绑定 Token',
             },
             {
-              render: (_: unknown, record: { id: string }) =>
+              render: (_: unknown, record) =>
                 availabilityByUserId.get(record.id)?.modelCount ?? '-',
               title: '聊天模型',
             },
             {
-              render: (_: unknown, record: { id: string; name: string }) => (
+              render: (_: unknown, record) => (
                 <Space size="small">
                   <Button type="link" onClick={() => setSelectedAvailabilityUserId(record.id)}>
                     检查可用

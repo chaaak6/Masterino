@@ -1,3 +1,4 @@
+import { classifyModelKindById } from '@lobechat/business-model-bank';
 import {
   type ManagedServiceModelKey,
   type ManagedServiceModelOverrides,
@@ -45,6 +46,37 @@ export class ServiceModelAssignments {
     };
   }
 
+  // Every managed task consumes text. Catalog discovery itself must still
+  // show non-chat models so an admin can maintain their descriptions.
+  async available(userId?: string) {
+    const catalog = new ModelCatalogRepository(this.db);
+    const [ids, settings] = await Promise.all([
+      userId
+        ? new NewApiService({ db: this.db, userId }).listCurrentAuthorizedModelIds()
+        : new NewApiBridgeClient().listAvailableModelIds(),
+      catalog.settings(),
+    ]);
+    const excluded = getExcludedAihubModelIds(settings);
+    const records =
+      settings.enabled && process.env.MASTERINO_MODEL_CATALOG_ENABLED !== 'false'
+        ? await catalog.recordsForGeneration(settings.generation)
+        : [];
+    const published = new Map(records.map(({ modelId, published }) => [modelId, published]));
+    const allowed = new Map<string, number | undefined>();
+    for (const id of ids) {
+      if (excluded.has(id) || classifyModelKindById(id).kind !== 'chat') continue;
+      const card = published.get(id);
+      if (
+        card &&
+        ((card.kind !== 'unknown' && card.kind !== 'chat') ||
+          card.inputModalities.text === 'unsupported')
+      )
+        continue;
+      allowed.set(id, card?.contextWindowTokens ?? undefined);
+    }
+    return allowed;
+  }
+
   async publish(input: {
     actorId: string;
     assignments: ManagedServiceModelOverrides;
@@ -60,15 +92,8 @@ export class ServiceModelAssignments {
       .filter((assignment) => !('enabled' in assignment) || assignment.enabled)
       .flatMap(({ model, fallbackModel }) => (fallbackModel ? [model, fallbackModel] : [model]));
     if (models.length) {
-      const [ids, settings] = await Promise.all([
-        userId
-          ? new NewApiService({ db: this.db, userId }).listCurrentAuthorizedModelIds()
-          : new NewApiBridgeClient().listAvailableModelIds(),
-        new ModelCatalogRepository(this.db).settings(),
-      ]);
-      const excluded = getExcludedAihubModelIds(settings);
-      const allowed = new Set(ids);
-      const rejected = models.find((id) => !allowed.has(id) || excluded.has(id));
+      const allowed = await this.available(userId);
+      const rejected = models.find((id) => !allowed.has(id));
       if (rejected)
         throw new TRPCError({
           code: 'BAD_REQUEST',
@@ -112,24 +137,20 @@ export const resolveServiceModel = async (
   userId: string,
   task: ManagedServiceModelKey,
 ) => {
-  const { active, effective, revision } = await new ServiceModelAssignments(db).read(userId);
+  const assignments = new ServiceModelAssignments(db);
+  const { active, effective, revision } = await assignments.read(userId);
   if (!active) return null;
   const assignment = effective[task];
   if ('enabled' in assignment && !assignment.enabled) return;
-  const authorizedIds = new NewApiService({ db, userId }).listCurrentAuthorizedModelIds();
-  const [ids, settings] = await Promise.all([
-    authorizedIds.catch((error: unknown) => {
-      if (
-        error instanceof TRPCError &&
-        (error.code === 'FORBIDDEN' || error.code === 'PRECONDITION_FAILED')
-      )
-        return [];
-      throw error;
-    }),
-    new ModelCatalogRepository(db).settings(),
-  ]);
-  const excluded = getExcludedAihubModelIds(settings);
-  const selected = selectServiceModel(assignment, new Set(ids.filter((id) => !excluded.has(id))));
+  const allowed = await assignments.available(userId).catch((error: unknown) => {
+    if (
+      error instanceof TRPCError &&
+      (error.code === 'FORBIDDEN' || error.code === 'PRECONDITION_FAILED')
+    )
+      return new Map<string, number | undefined>();
+    throw error;
+  });
+  const selected = selectServiceModel(assignment, allowed);
   if (!selected) return;
-  return { ...selected, revision };
+  return { ...selected, revision, contextWindowTokens: allowed.get(selected.model) };
 };

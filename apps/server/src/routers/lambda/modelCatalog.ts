@@ -91,14 +91,10 @@ export const modelCatalogRouter = router({
       return new ServiceModelAssignments(ctx.serverDB).publish({ ...input, actorId: ctx.actorId });
     }),
   resolveServiceModel: read.input(managedServiceModelKeySchema).query(({ ctx, input }) =>
-    resolveServiceModel(ctx.serverDB, ctx.userId, input).then(async (result) => {
+    resolveServiceModel(ctx.serverDB, ctx.userId, input).then((result) => {
       if (result === undefined)
         throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Service model unavailable' });
-      if (!result || input !== 'historyCompress') return result;
-      const contextWindowTokens = await new ModelCatalogRepository(ctx.serverDB).publishedWindow(
-        result.model,
-      );
-      return { ...result, contextWindowTokens };
+      return result;
     }),
   ),
   list: manage.query(async ({ ctx }) => ({
@@ -129,13 +125,19 @@ export const modelCatalogRouter = router({
       }),
     );
   }),
-  discover: manage.input(userIdInput.optional()).query(({ ctx, input }) => {
-    if (!input?.userId) return new NewApiBridgeClient().listAvailableModelIds();
-    return new NewApiService({
-      db: ctx.serverDB,
-      userId: input.userId,
-    }).listCurrentAuthorizedModelIds();
-  }),
+  discover: manage
+    .input(userIdInput.extend({ serviceOnly: z.boolean().optional() }).optional())
+    .query(async ({ ctx, input }) => {
+      if (input?.serviceOnly)
+        return [
+          ...(await new ServiceModelAssignments(ctx.serverDB).available(input.userId)).keys(),
+        ];
+      if (!input?.userId) return new NewApiBridgeClient().listAvailableModelIds();
+      return new NewApiService({
+        db: ctx.serverDB,
+        userId: input.userId,
+      }).listCurrentAuthorizedModelIds();
+    }),
   history: manage
     .input(z.object({ modelId }))
     .query(({ ctx, input }) => ctx.catalog.history(input.modelId)),

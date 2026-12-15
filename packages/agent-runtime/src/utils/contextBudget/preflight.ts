@@ -261,7 +261,8 @@ export const evaluateContextBudget = (
   const result = evaluate(input);
   if (
     result.decision.kind !== 'fail' ||
-    result.decision.code !== 'TAIL_TOO_LARGE' ||
+    (result.decision.code !== 'TAIL_TOO_LARGE' &&
+      !(input.trigger === 'provider-error' && result.decision.code === 'NO_CANDIDATES')) ||
     input.trigger === 'manual'
   )
     return result;
@@ -289,7 +290,17 @@ export const evaluateContextBudget = (
         message.content.slice(-half),
     };
   });
-  return { ...evaluate({ ...input, messages }), fittedMessages: messages };
+  if (!messages.some((message, i) => message !== input.messages[i])) return result;
+  // A reduced tool result is already a recovery. If it fits, retry that
+  // payload once without requiring a separate historical turn to summarize.
+  return {
+    ...evaluate({
+      ...input,
+      messages,
+      trigger: input.trigger === 'provider-error' ? 'final-preflight' : input.trigger,
+    }),
+    fittedMessages: messages,
+  };
 };
 
 export const failureAfterCompression = (

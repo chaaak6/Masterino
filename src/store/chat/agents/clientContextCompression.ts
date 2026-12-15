@@ -8,9 +8,9 @@ import type {
 } from '@lobechat/types/src/contextBudget';
 import type { ModelCatalogSnapshot } from '@lobechat/types/src/modelCatalog';
 
-import { messageService } from '@/services/message';
 import { lambdaClient } from '@/libs/trpc/client';
 import { chatService, collectClientProviderMediaTokenEstimates } from '@/services/chat';
+import { messageService } from '@/services/message';
 
 const createAbortError = () =>
   Object.assign(new Error('Compression cancelled'), { name: 'AbortError' });

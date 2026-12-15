@@ -163,10 +163,11 @@ export const runContextBudgetedCall = async <TPayload extends FinalContextPayloa
       await observeContextWindow(rejection.observedLimitTokens);
       observedWindowTokens = rejection.observedLimitTokens ?? observedWindowTokens;
       ready = evaluate('provider-error', observedWindowTokens);
+      if (ready.decision.kind === 'send') compressionAttempt = 1;
       await input.onProviderAttemptDiscard?.({
         attempt,
         error,
-        willRetry: ready.decision.kind === 'compress',
+        willRetry: ready.decision.kind !== 'fail',
       });
       attempt = 2;
     }

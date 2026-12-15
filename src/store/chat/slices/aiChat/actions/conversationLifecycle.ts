@@ -36,7 +36,6 @@ import { message as antdMessage } from '@/components/AntdStaticMethods';
 import { resolveFrozenClientExecutionContext } from '@/helpers/executionContext';
 import { agentService } from '@/services/agent';
 import { aiChatService } from '@/services/aiChat';
-import { compressConversation } from '@/store/chat/agents/clientContextCompression';
 import { resolveClientSkillRegistry } from '@/services/chat/mecha/clientSkillRegistry';
 import { resolveSelectedSkillsWithContent } from '@/services/chat/mecha/skillPreload';
 import { resolveSelectedToolsWithContent } from '@/services/chat/mecha/toolPreload';
@@ -46,6 +45,7 @@ import { type ProjectWorkspaceItem, projectWorkspaceService } from '@/services/p
 import { getAgentStoreState, useAgentStore } from '@/store/agent';
 import { agentSelectors, chatConfigByIdSelectors } from '@/store/agent/selectors';
 import { agentGroupByIdSelectors, getChatGroupStoreState } from '@/store/agentGroup';
+import { compressConversation } from '@/store/chat/agents/clientContextCompression';
 import { selectConversationRuntime } from '@/store/chat/slices/aiChat/actions/agentDispatcher';
 import { resolveHeteroResume } from '@/store/chat/slices/aiChat/actions/heteroResume';
 import { dispatchNonHeteroSubAgent } from '@/store/chat/slices/aiChat/actions/nonHeteroSubAgentDispatcher';

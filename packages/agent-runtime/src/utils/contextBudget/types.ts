@@ -58,11 +58,11 @@ export interface EvaluateContextBudgetInput extends FinalContextPayload {
 }
 
 export interface ContextBudgetEvaluation {
-  /** Request-only tool previews. The persisted conversation always retains full results. */
-  fittedMessages?: UIChatMessage[];
   budgetTokens: number;
   decision: ContextBudgetDecision;
   estimatedPromptTokens: number;
+  /** Request-only tool previews. The persisted conversation always retains full results. */
+  fittedMessages?: UIChatMessage[];
   partition: ContextMessagePartition;
   payloadFingerprint: string;
   tailTokens: number;

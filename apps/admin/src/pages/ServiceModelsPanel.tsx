@@ -21,10 +21,13 @@ const labels: Record<ManagedServiceModelKey, string> = {
 
 export default function ServiceModelsPanel({ userId }: { userId?: string }) {
   const config = trpc.modelCatalog.serviceModels.useQuery({ userId });
-  const discover = trpc.modelCatalog.discover.useQuery(userId ? { userId } : undefined, {
-    refetchInterval: 120_000,
-    retry: 1,
-  });
+  const discover = trpc.modelCatalog.discover.useQuery(
+    { serviceOnly: true, userId },
+    {
+      refetchInterval: 120_000,
+      retry: 1,
+    },
+  );
   const catalog = trpc.modelCatalog.list.useQuery(undefined, { refetchInterval: 120_000 });
   const utils = trpc.useUtils();
   const publish = trpc.modelCatalog.publishServiceModels.useMutation({
@@ -44,12 +47,6 @@ export default function ServiceModelsPanel({ userId }: { userId?: string }) {
 
   const settings = config.data;
   const version = userId ? settings?.user : settings?.global;
-  const excluded = new Set([
-    ...(catalog.data?.environmentExcludedIds ?? []),
-    ...(catalog.data?.settings.availability
-      ?.filter(({ retired }) => retired)
-      .map(({ modelId }) => modelId) ?? []),
-  ]);
   const descriptions = new Map(
     catalog.data?.records.map((record) => [record.modelId, record.published?.displayName]),
   );
@@ -57,12 +54,10 @@ export default function ServiceModelsPanel({ userId }: { userId?: string }) {
     (discover.isLoading && !discover.isFetched) || (catalog.isLoading && !catalog.isFetched);
   const unavailable =
     discover.isError || catalog.isError || discover.isLoading || catalog.isLoading;
-  const options = (unavailable ? [] : (discover.data ?? []))
-    .filter((id) => !excluded.has(id))
-    .map((id) => ({
-      label: descriptions.get(id) ? `${descriptions.get(id)} · ${id}` : id,
-      value: id,
-    }));
+  const options = (unavailable ? [] : (discover.data ?? [])).map((id) => ({
+    label: descriptions.get(id) ? `${descriptions.get(id)} · ${id}` : id,
+    value: id,
+  }));
 
   return (
     <Space orientation="vertical" style={{ width: '100%' }}>
@@ -179,7 +174,7 @@ function AssignmentEditor({
         </Typography.Text>
       )}
       {managedServiceModelKeys.map((key) => {
-        const selected = draft[key] ?? inherited[key];
+        const selected: ManagedServiceModel = draft[key] ?? inherited[key];
         const values: Array<{ disabled?: boolean; label: string; value: string }> = [...options];
         for (const id of [selected.model, selected.fallbackModel]) {
           if (id && !values.some((item) => item.value === id))

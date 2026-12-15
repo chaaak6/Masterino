@@ -7,7 +7,7 @@ import type { LobeChatDatabase } from '@/database/type';
 
 import { ModelCatalogRepository } from '../modelCatalog/repository';
 import { NewApiService } from '../newApi';
-import { ServiceModelAssignments, resolveServiceModel } from './index';
+import { resolveServiceModel,ServiceModelAssignments } from './index';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -59,4 +59,34 @@ it('can save a disabled task while keeping its previous model selection', async 
   ).resolves.toEqual({ revision: 2 });
   expect(listModels).not.toHaveBeenCalled();
   expect(transaction).toHaveBeenCalledOnce();
+});
+
+it('skips incompatible primary models, retaining a new authorized chat model and its window', async () => {
+  vi.stubEnv('AIHUB_PROXY_URL', 'https://aihub.example.invalid');
+  vi.stubEnv('KEY_VAULTS_SECRET', Buffer.alloc(32, 1).toString('base64'));
+  vi.spyOn(NewApiService.prototype, 'listCurrentAuthorizedModelIds').mockResolvedValue([
+    'gpt-image-2.5-flare',
+    'qwen3-vl-rerank',
+    'new-model',
+    'text-embedding-3-large',
+    'custom',
+  ]);
+  vi.spyOn(ModelCatalogRepository.prototype, 'settings').mockResolvedValue({
+    enabled: true,
+    generation: 'test',
+    silentRefreshEnabled: true,
+  });
+  vi.spyOn(ModelCatalogRepository.prototype, 'recordsForGeneration').mockResolvedValue([
+    { modelId: 'custom', published: { kind: 'image' } },
+    {
+      modelId: 'new-model',
+      published: {
+        kind: 'chat',
+        inputModalities: { text: 'supported' },
+        contextWindowTokens: 128000,
+      },
+    },
+  ] as any);
+  const allowed = await new ServiceModelAssignments({} as LobeChatDatabase).available('user');
+  expect([...allowed]).toEqual([['new-model', 128000]]);
 });
