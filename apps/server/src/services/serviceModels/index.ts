@@ -1,5 +1,6 @@
 import { classifyModelKindById } from '@lobechat/business-model-bank';
 import {
+  type ManagedServiceModel,
   type ManagedServiceModelKey,
   type ManagedServiceModelOverrides,
   managedServiceModelOverridesSchema,
@@ -136,7 +137,9 @@ export const resolveServiceModel = async (
   db: LobeChatDatabase,
   userId: string,
   task: ManagedServiceModelKey,
-) => {
+): Promise<
+  (ManagedServiceModel & { contextWindowTokens?: number; revision: string }) | null | undefined
+> => {
   const assignments = new ServiceModelAssignments(db);
   const { active, effective, revision } = await assignments.read(userId);
   if (!active) return null;
