@@ -9,6 +9,7 @@ const workspace = vi.hoisted(() => ({
   target: 'none',
   targetDeviceId: undefined as string | undefined,
 }));
+const panel = vi.hoisted(() => ({ showRightPanel: true, workingSidebarTab: 'files' }));
 const runtime = vi.hoisted(() => ({ agentDevice: undefined as string | undefined, local: false }));
 
 vi.mock('@/hooks/useEffectiveWorkspace', () => ({
@@ -37,7 +38,7 @@ vi.mock('@/store/electron', () => ({
 }));
 vi.mock('@/store/global', () => ({
   useGlobalStore: (select: (state: unknown) => unknown) =>
-    select({ setWorkingSidebarTab: vi.fn(), status: { workingSidebarTab: 'files' } }),
+    select({ setWorkingSidebarTab: vi.fn(), status: panel }),
 }));
 vi.mock('@/features/ChatInput/ControlBar/useRepoType', () => ({
   useRepoType: (_cwd: string, deviceId?: string) => (deviceId === 'device-b' ? 'git' : undefined),
@@ -46,9 +47,15 @@ vi.mock('@/features/RightPanel', () => ({
   default: ({ children }: { children: ReactNode }) => children,
 }));
 vi.mock('./Files', () => ({
-  default: ({ deviceId, workingDirectory }: { deviceId?: string; workingDirectory: string }) => (
-    <output>{`${deviceId ?? 'local'}: ${workingDirectory}`}</output>
-  ),
+  default: ({
+    deviceId,
+    workingDirectory,
+    active = true,
+  }: {
+    deviceId?: string;
+    workingDirectory: string;
+    active?: boolean;
+  }) => active && <output>{`${deviceId ?? 'local'}: ${workingDirectory}`}</output>,
 }));
 vi.mock('./ProgressSection', () => ({ default: () => null }));
 vi.mock('./ResourcesSection', () => ({
@@ -69,8 +76,20 @@ vi.mock('./Review', () => ({
 describe('Agent workspace file panel', () => {
   beforeEach(() => {
     Object.assign(workspace, { cwd: undefined, target: 'none', targetDeviceId: undefined });
+    Object.assign(panel, { showRightPanel: true, workingSidebarTab: 'files' });
     runtime.local = false;
     runtime.agentDevice = undefined;
+  });
+
+  it.each([
+    { showRightPanel: false, workingSidebarTab: 'files' },
+    { showRightPanel: true, workingSidebarTab: 'resources' },
+  ])('keeps indexing inactive in a hidden pane ($workingSidebarTab)', (state) => {
+    runtime.local = true;
+    Object.assign(panel, state);
+    Object.assign(workspace, { cwd: '/workspace/docs', target: 'local' });
+    render(<WorkingSidebar />);
+    expect(screen.queryByRole('status', { hidden: true })).toBeNull();
   });
 
   it('opens files on the device associated with the active topic instead of the agent default', () => {

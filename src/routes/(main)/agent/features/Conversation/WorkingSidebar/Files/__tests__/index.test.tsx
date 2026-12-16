@@ -7,6 +7,7 @@ import { useGlobalStore } from '@/store/global';
 import { initialState } from '@/store/global/initialState';
 
 import Files from '../index';
+import { useProjectFiles } from '../useProjectFiles';
 
 // ─── shared mutable handle spies ──────────────────────────────────────────────
 
@@ -65,7 +66,7 @@ vi.mock('../useGitWorkingTreeFiles', () => ({
 }));
 
 vi.mock('../useProjectFiles', () => ({
-  useProjectFiles: () => ({
+  useProjectFiles: vi.fn(() => ({
     data: {
       entries: [
         { isDirectory: true, name: 'src', path: '/repo/src', relativePath: 'src/' },
@@ -91,7 +92,7 @@ vi.mock('../useProjectFiles', () => ({
     isLoading: false,
     isValidating: false,
     mutate: vi.fn(),
-  }),
+  })),
 }));
 
 vi.mock('@/store/chat', () => ({
@@ -298,4 +299,13 @@ describe('Files — reveal request integration', () => {
     expect(handleSpies.focus).not.toHaveBeenCalled();
     expect(messageSpy.warning).not.toHaveBeenCalled();
   });
+});
+
+it('requests a directory only while Files is active', () => {
+  const { rerender } = render(<Files active={false} workingDirectory="/repo" />);
+  expect(useProjectFiles).toHaveBeenLastCalledWith(undefined, undefined);
+  rerender(<Files active workingDirectory="/repo" />);
+  expect(useProjectFiles).toHaveBeenLastCalledWith(undefined, '/repo');
+  rerender(<Files active={false} workingDirectory="/other" />);
+  expect(useProjectFiles).toHaveBeenLastCalledWith(undefined, undefined);
 });

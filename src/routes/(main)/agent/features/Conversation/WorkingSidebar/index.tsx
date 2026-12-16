@@ -75,6 +75,7 @@ const AgentWorkingSidebar = memo(() => {
   const { t } = useTranslation(['chat', 'setting']);
   const toggleRightPanel = useGlobalStore((s) => s.toggleRightPanel);
   const setWorkingSidebarTab = useGlobalStore((s) => s.setWorkingSidebarTab);
+  const expanded = useGlobalStore((s) => s.status.showRightPanel);
   const storedTab = useGlobalStore((s) => s.status.workingSidebarTab);
   const activeAgentId = useAgentStore((s) => s.activeAgentId);
   const isLocalSystemEnabled = useAgentStore((s) =>
@@ -173,7 +174,11 @@ const AgentWorkingSidebar = memo(() => {
           )}
           {filesAvailable && (
             <Flexbox className={activeTab === 'files' ? styles.pane : styles.paneHidden}>
-              <Files deviceId={remoteDeviceId} workingDirectory={workingDirectory} />
+              <Files
+                active={!!expanded && activeTab === 'files'}
+                deviceId={remoteDeviceId}
+                workingDirectory={workingDirectory}
+              />
             </Flexbox>
           )}
           <Flexbox

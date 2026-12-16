@@ -26,6 +26,7 @@ import { buildGitStatusEntries, useGitWorkingTreeFiles } from './useGitWorkingTr
 import { useProjectFiles } from './useProjectFiles';
 
 interface FilesProps {
+  active?: boolean;
   /**
    * Target device the working directory lives on. Undefined for local desktop;
    * set for a remote / web-bound device so the tree + git status route through
@@ -111,10 +112,13 @@ const getAncestorIds = (filePath: string): string[] => {
   return ancestors;
 };
 
-const Files = memo<FilesProps>(({ deviceId, workingDirectory }) => {
+const Files = memo<FilesProps>(({ active = true, deviceId, workingDirectory }) => {
   const { t } = useTranslation('chat');
   const isRemote = !!deviceId;
-  const { data, isLoading, isValidating, mutate } = useProjectFiles(deviceId, workingDirectory);
+  const { data, isLoading, isValidating, mutate } = useProjectFiles(
+    deviceId,
+    active ? workingDirectory : undefined,
+  );
   const { data: gitFiles } = useGitWorkingTreeFiles(
     deviceId,
     workingDirectory,
@@ -142,12 +146,13 @@ const Files = memo<FilesProps>(({ deviceId, workingDirectory }) => {
   // Skip resyncs when defaultExpandedIds is structurally unchanged so the user's expansions survive re-renders.
   const prevDefaultRef = useRef<string[]>([]);
   useEffect(() => {
+    if (!data) return;
     const next = defaultExpandedIds.join('\0');
     const prev = prevDefaultRef.current.join('\0');
     if (next === prev) return;
     prevDefaultRef.current = defaultExpandedIds;
     setExpandedIds(defaultExpandedIds);
-  }, [defaultExpandedIds]);
+  }, [data, defaultExpandedIds]);
 
   const treeRef = useRef<ExplorerTreeHandle>(null);
 
