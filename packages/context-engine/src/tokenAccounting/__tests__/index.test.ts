@@ -145,6 +145,14 @@ describe('countContextTokens', () => {
       expect(r.messages[0].total).toBe(r.messages[0].bySource.content);
     });
 
+    it.each(['assistantGroup', 'supervisor'] as const)(
+      'counts the aggregated output of a folded %s once, even with empty display text',
+      (role) => {
+        const row = mkMsg({ role, usage: { totalOutputTokens: 36000 } });
+        expect(countContextTokens({ messages: [row] }).rawTotal).toBe(36000);
+      },
+    );
+
     it('uses recorded usage.totalOutputTokens for assistant when present', () => {
       const r = countContextTokens({
         messages: [

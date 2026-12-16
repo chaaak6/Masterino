@@ -168,11 +168,9 @@ export const countContextTokens = ({
   const messageBreakdowns: MessageTokenBreakdown[] = messages.map((msg, index) => {
     const bySource: Partial<Record<TokenSourceType, number>> = {};
 
-    // Assistant fast-path: recorded usage covers content + tool_calls + reasoning
-    // produced by THIS turn's generation. Use it directly when available. Prefer
-    // the dedicated `usage` field, falling back to legacy `metadata.usage`.
+    // Folded rows have empty display text. Their usage already sums child outputs.
     const recordedOutputTokens =
-      msg.role === 'assistant'
+      msg.role === 'assistant' || msg.role === 'assistantGroup' || msg.role === 'supervisor'
         ? (msg.usage?.totalOutputTokens ?? msg.metadata?.usage?.totalOutputTokens)
         : undefined;
 
