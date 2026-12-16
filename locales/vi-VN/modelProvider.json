@@ -301,7 +301,7 @@
   "providerModels.list.disabledActions.sortDefault": "Sắp xếp mặc định",
   "providerModels.list.disabledActions.sortReleasedAt": "Sắp xếp theo ngày phát hành sớm nhất",
   "providerModels.list.disabledActions.sortReleasedAtDesc": "Sắp xếp theo ngày phát hành mới nhất",
-  "providerModels.list.empty.desc": "Vui lòng tạo mô hình tùy chỉnh hoặc lấy mô hình để bắt đầu.",
+  "providerModels.list.empty.desc": "Hãy làm mới danh sách mô hình ở trên. Nếu danh sách vẫn trống, hãy nhờ quản trị viên kiểm tra quyền truy cập Aihub của bạn.",
   "providerModels.list.empty.title": "Không có mô hình khả dụng",
   "providerModels.list.enabled": "Đã bật",
   "providerModels.list.enabledActions.disableAll": "Tắt tất cả",
