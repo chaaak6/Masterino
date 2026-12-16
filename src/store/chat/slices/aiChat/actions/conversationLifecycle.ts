@@ -58,6 +58,7 @@ import {
 } from '@/store/chat/utils/activeTopicDocumentContext';
 import {
   createPendingCompressedGroup,
+  getRunCompressionIds,
   hasRunningCompressionOperation,
 } from '@/store/chat/utils/compression';
 import { DesktopDeviceIdentityUnavailableError } from '@/store/electron/deviceIdentity';
@@ -1838,10 +1839,12 @@ export class ConversationLifecycleActionImpl {
       // The page is only a cursor. Always partition the selected history and
       // leave the active user turn intact in threads and groups as well.
       const { candidateMessages } = partitionContextMessages(sourceMessages);
-      const messageIds = candidateMessages
-        .filter((m) => usesPagedHistory || m.role !== 'compressedGroup')
-        .map((m) => m.id);
-      if (!candidateMessages.some((m) => m.role !== 'compressedGroup')) {
+      const messageIds = getRunCompressionIds(
+        usesPagedHistory
+          ? candidateMessages
+          : candidateMessages.filter((m) => m.role !== 'compressedGroup'),
+      );
+      if (!messageIds.length) {
         this.#get().internal_dispatchMessage(
           { type: 'deleteMessages', ids: [tempId] },
           { operationId },

@@ -9,24 +9,38 @@ import { type Operation } from '../slices/operation/types';
 export const isCompressionOperationType = (type?: string) =>
   type === 'contextCompression' || type === 'generateSummary';
 
-/** Persisted row IDs represented inside a compressed group, including nested tool results. */
-export const getCompressedMessageIds = (group: UIChatMessage): string[] => {
-  if (group.compressedMessageIds) return group.compressedMessageIds;
-  const ids: string[] = [];
-  for (const message of group.compressedMessages ?? []) {
-    ids.push(message.id);
-    for (const tool of message.tools ?? []) {
-      if (tool.result_msg_id) ids.push(tool.result_msg_id);
-    }
-    for (const child of message.children ?? []) {
-      ids.push(child.id);
-      for (const tool of child.tools ?? []) {
-        if (tool.result_msg_id) ids.push(tool.result_msg_id);
-      }
-    }
-  }
-  return ids;
+const rowAndToolIds = ({ id, tools }: Pick<UIChatMessage, 'id' | 'tools'>) => [
+  id,
+  ...(tools ?? []).flatMap((tool) => (tool.result_msg_id ? [tool.result_msg_id] : [])),
+];
+
+// The group shares its ID with the first assistant. Its other rows are hidden by the renderer.
+export const getRunMessageIds = (row: UIChatMessage) =>
+  (row.role === 'assistantGroup' || row.role === 'supervisor') && row.children?.length
+    ? row.children.flatMap(rowAndToolIds)
+    : [row.id];
+
+export const getRunCompressionIds = (
+  messages: readonly UIChatMessage[],
+  candidateIds?: readonly string[],
+) => {
+  const requested = candidateIds && new Set(candidateIds);
+  const sources = messages.filter(
+    ({ id, role }) =>
+      id && !id.startsWith('tmp_') && role !== 'system' && (!requested || requested.has(id)),
+  );
+  // A previous summary alone has nothing new to compress.
+  return sources.some(({ role }) => role !== 'compressedGroup')
+    ? [...new Set(sources.flatMap(getRunMessageIds))]
+    : [];
 };
+
+export const getCompressedMessageIds = (group: UIChatMessage): string[] =>
+  group.compressedMessageIds ??
+  (group.compressedMessages ?? []).flatMap((message) => [
+    ...rowAndToolIds(message),
+    ...(message.children ?? []).flatMap(rowAndToolIds),
+  ]);
 
 export const createPendingCompressedGroup = ({
   agentId,

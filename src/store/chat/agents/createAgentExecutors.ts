@@ -51,6 +51,7 @@ import {
 import { messageService } from '@/services/message';
 import { recordMessageArchive } from '@/store/chat/slices/message/utils/pendingMessageWrites';
 import { type ChatStore } from '@/store/chat/store';
+import { getRunCompressionIds } from '@/store/chat/utils/compression';
 import { getFileStoreState } from '@/store/file/store';
 import { sleep } from '@/utils/sleep';
 
@@ -749,10 +750,7 @@ export const createAgentExecutors = (context: {
           return { outcome: failedOutcome, payload: budgetPayload };
         }
 
-        // The loaded page can be disjoint from the entire compression prefix.
-        // Only the selected run predates CE's injected memory/skill messages.
-        const candidates = new Set(evaluation.partition.candidateIds);
-        const messageIds = messages.filter(({ id }) => candidates.has(id)).map(({ id }) => id);
+        const messageIds = getRunCompressionIds(messages, evaluation.partition.candidateIds);
         if (messageIds.length === 0) {
           return { outcome: skippedOutcome, payload: budgetPayload };
         }
@@ -2401,17 +2399,17 @@ export const createAgentExecutors = (context: {
 
       const events: AgentEvent[] = [];
       const compressionTrigger = payload.trigger ?? 'threshold';
-      const requested = payload.candidateIds && new Set(payload.candidateIds);
-      const messageIds = messages
-        .filter(({ id, role }) => (requested ? requested.has(id) : role !== 'compressedGroup'))
-        .map(({ id }) => id);
+      const messageIds = getRunCompressionIds(messages, payload.candidateIds);
 
       if (!topicId || !messageIds.length)
         return compressionResult(payload, state, events, 'skipped');
 
       // Find the latest assistant message to attach the compression operation
-      const latestAssistantMessage = messages.findLast((m) => m.role === 'assistant');
-      const assistantMessageId = latestAssistantMessage?.id;
+      const latestAssistantMessage = messages.findLast(
+        (m) => m.role === 'assistant' || m.role === 'assistantGroup' || m.role === 'supervisor',
+      );
+      const assistantMessageId =
+        latestAssistantMessage?.children?.at(-1)?.id ?? latestAssistantMessage?.id;
 
       log(
         `${stagePrefix} Compressing %d db messages (display: %d), assistantMsgId=%s`,

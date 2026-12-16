@@ -11,6 +11,7 @@ import type { ModelCatalogSnapshot } from '@lobechat/types/src/modelCatalog';
 import { lambdaClient } from '@/libs/trpc/client';
 import { chatService, collectClientProviderMediaTokenEstimates } from '@/services/chat';
 import { messageService } from '@/services/message';
+import { getRunMessageIds } from '@/store/chat/utils/compression';
 
 const createAbortError = () =>
   Object.assign(new Error('Compression cancelled'), { name: 'AbortError' });
@@ -200,8 +201,10 @@ export const runClientContextCompressionTransaction = async (
       measureRequest: (request) =>
         countContextTokens({ messages: (request.messages ?? []) as UIChatMessage[] }).adjustedTotal,
       messages: input.sourceMessages,
-      renderMessage: (message) =>
-        renderClientMessageForCompression(sourceById.get(message.id) ?? message),
+      renderMessage: (message) => {
+        const rows = getRunMessageIds(message).flatMap((id) => sourceById.get(id) ?? []);
+        return (rows.length ? rows : [message]).map(renderClientMessageForCompression).join('\n');
+      },
       summarize: (request) =>
         summarizeClientCompressionRequest({
           abortController: input.abortController,

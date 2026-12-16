@@ -1,4 +1,5 @@
 import { countContextTokens } from '@lobechat/context-engine';
+import { parse } from '@lobechat/conversation-flow';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { lambdaClient } from '@/libs/trpc/client';
@@ -9,7 +10,12 @@ import {
   runClientContextCompressionTransaction,
 } from '@/store/chat/agents/clientContextCompression';
 
-import { createAssistantMessage, createMockStore, createUserMessage } from './fixtures';
+import {
+  createAssistantMessage,
+  createMockStore,
+  createToolMessage,
+  createUserMessage,
+} from './fixtures';
 import { createInitialState, createTestContext, executeWithMockContext } from './helpers';
 
 vi.mock('@/libs/trpc/client', () => ({
@@ -89,6 +95,84 @@ describe('compress_context executor', () => {
     expect(result.kind).toBe('failed');
     expect(cancelGroup).toHaveBeenCalledWith('temporary-group');
     expect(failGroup).not.toHaveBeenCalled();
+  });
+
+  it('summarizes the entire tool exchange behind a grouped candidate outside the page', async () => {
+    const context = createTestContext();
+    const question = createUserMessage({ id: 'question' });
+    const call = createAssistantMessage({
+      id: 'call',
+      parentId: question.id,
+      tools: [
+        { apiName: 'search', arguments: '{}', id: 'lookup', identifier: 'search', type: 'default' },
+      ],
+    });
+    const tool = createToolMessage({
+      content: 'lookup result',
+      id: 'tool',
+      parentId: call.id,
+      tool_call_id: 'lookup',
+    });
+    // Some providers reuse a tool call ID on the next step of a single assistant group.
+    const second = createAssistantMessage({ id: 'second', parentId: tool.id, tools: call.tools });
+    const other = createToolMessage({
+      content: 'second result',
+      id: 'other',
+      parentId: second.id,
+      tool_call_id: 'lookup',
+    });
+    const answer = createAssistantMessage({
+      content: 'original answer',
+      id: 'answer',
+      parentId: other.id,
+    });
+    const latest = createUserMessage({ id: 'latest', parentId: answer.id });
+    const history = [question, call, tool, second, other, answer];
+    const messages = parse([...history, latest]).flatList;
+    expect(messages.map(({ role }) => role)).toEqual(['user', 'assistantGroup', 'user']);
+    const mockStore = createMockStore({ replaceMessages: vi.fn() } as any);
+    mockStore.dbMessagesMap[context.messageKey] = [latest];
+    vi.mocked(messageService.createCompressionGroup).mockResolvedValue({
+      messageGroupId: 'group',
+      messages: [],
+      messagesToSummarize: history,
+    });
+    vi.mocked(messageService.finalizeCompression).mockResolvedValue({ messages: [latest] });
+    vi.mocked(chatService.getChatCompletion).mockImplementation(async (_, options) => {
+      await options?.onMessageHandle?.({ text: 'summary', type: 'text' });
+      return new Response();
+    });
+    await executeWithMockContext({
+      context,
+      executor: 'compress_context',
+      instruction: {
+        type: 'compress_context',
+        payload: {
+          candidateIds: ['question', 'call'],
+          currentTokenCount: 20000,
+          messages,
+          trigger: 'threshold',
+        },
+      } as any,
+      mockStore,
+      state: createInitialState({
+        modelRuntimeConfig: {
+          compressionModel: { model: 'compact', provider: 'newapi' },
+          model: 'gpt-4',
+          provider: 'openai',
+        },
+        operationId: context.operationId,
+      }),
+    });
+    expect(messageService.createCompressionGroup).toHaveBeenCalledWith(
+      expect.objectContaining({ messageIds: history.map(({ id }) => id) }),
+    );
+    const request = JSON.stringify(
+      vi.mocked(chatService.getChatCompletion).mock.calls[0][0].messages,
+    );
+    expect(request).toContain('lookup result');
+    expect(request.match(/second result/g)).toHaveLength(1);
+    expect(request).toContain('original answer');
   });
 
   it('uses bounded hierarchical requests and only replaces messages after finalize', async () => {

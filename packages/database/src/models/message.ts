@@ -1917,9 +1917,19 @@ export class MessageModel {
               row.role === 'user' &&
               row.parentId === null &&
               (!prior || (prior.role === 'assistant' && !prior.hasToolCalls));
+            // After parallel calls, either speaker can resume from the caller
+            // or a sibling result, regardless of the order results arrived.
+            const parent = row.parentId && byId.get(row.parentId);
+            const resumesBatch =
+              prior?.role === 'tool' &&
+              prior.parentId &&
+              (row.role === 'assistant' || row.role === 'user') &&
+              (row.parentId === prior.parentId ||
+                (parent && parent.role === 'tool' && parent.parentId === prior.parentId));
             const parentMatches =
               row.parentId === (index === 0 ? boundary : orderedIds[index - 1]) ||
               legacyRoot ||
+              resumesBatch ||
               (row.role === 'tool' && !!row.parentId && earlierIds.has(row.parentId));
             earlierIds.add(row.id);
             return parentMatches;

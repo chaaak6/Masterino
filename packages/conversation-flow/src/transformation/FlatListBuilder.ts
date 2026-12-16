@@ -859,20 +859,20 @@ export class FlatListBuilder {
   ): Message {
     const children: AssistantContentBlock[] = [];
 
-    // Create tool map for lookup
-    const toolMap = new Map<string, Message>();
-    allToolMessages.forEach((tm) => {
-      if (tm.tool_call_id) {
-        toolMap.set(tm.tool_call_id, tm);
-      }
-    });
+    // A provider may reuse a call ID in a later step of the same group.
+    const results = new Map(allToolMessages.map((message) => [message.id, message]));
+    const byCall = new Map(
+      allToolMessages.map((message) => [`${message.parentId}:${message.tool_call_id}`, message]),
+    );
 
     // Process each assistant in the chain
     for (const assistant of assistantChain) {
       // Build toolsWithResults for this assistant
       const toolsWithResults: ChatToolPayloadWithResult[] =
         assistant.tools?.map((tool) => {
-          const toolMsg = toolMap.get(tool.id);
+          const toolMsg =
+            (tool.result_msg_id && results.get(tool.result_msg_id)) ||
+            byCall.get(`${assistant.id}:${tool.id}`);
           if (toolMsg) {
             const result: any = {
               content: toolMsg.content || '',
@@ -962,7 +962,7 @@ export class FlatListBuilder {
         (errorCode === 'RESULT_SYNC_FAILED' || errorCode === 'RESULT_SYNC_RETRY_EXHAUSTED') &&
         toolsWithResults.length > 0 &&
         toolsWithResults.every((tool) => {
-          const message = toolMap.get(tool.id);
+          const message = tool.result_msg_id ? results.get(tool.result_msg_id) : undefined;
           return !!(
             !tool.resultPending &&
             (message?.metadata?.toolLifecycle?.resultFingerprint || message?.toolResultAcknowledged)

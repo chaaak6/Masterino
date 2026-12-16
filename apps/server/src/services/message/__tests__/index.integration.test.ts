@@ -854,7 +854,12 @@ describe('MessageService Integration Tests', () => {
       ]);
     });
 
-    it('restores a selected summary in committed order across simultaneous tool results', async () => {
+    it.each([
+      ['assistant', 'tool-z'],
+      ['assistant', 'call'],
+      ['user', 'call'],
+      ['user', 'tool-a'],
+    ])('reuses parallel results before %s resumes from %s', async (role, parent) => {
       const topicId = 'parallel-tools-checkpoint';
       const service = new MessageService(serverDB, userId);
       await serverDB.insert(topics).values({ id: topicId, userId });
@@ -863,7 +868,8 @@ describe('MessageService Integration Tests', () => {
         ['call', 'assistant', 'q'],
         ['tool-z', 'tool', 'call'],
         ['tool-a', 'tool', 'call'],
-        ['answer', 'assistant', 'tool-z'],
+        ...(role === 'user' ? [['followup', 'user', parent]] : []),
+        ['answer', 'assistant', role === 'user' ? 'followup' : parent],
         ['next', 'user', 'answer'],
       ] as const;
       await serverDB.insert(messages).values(
@@ -874,6 +880,7 @@ describe('MessageService Integration Tests', () => {
           topicId,
           userId,
           content: id,
+          tools: id === 'call' ? [{ id: 'z' }, { id: 'a' }] : null,
           createdAt: new Date(Date.UTC(2026, 0, 1) + (i === 3 ? 2 : i) * 1000),
         })),
       );
@@ -887,8 +894,13 @@ describe('MessageService Integration Tests', () => {
         { agentId: 'unused', topicId },
         false,
       );
-      const history = await service.queryAgentMessages({ topicId, historyHeadId: 'next' });
-      expect(history.map(({ content }) => content)).toEqual(['Both tools finished', 'next']);
+      for (const historyHeadId of ['next', undefined]) {
+        const history = await service.queryAgentMessages({ topicId, historyHeadId });
+        expect(
+          history.map(({ content }) => content),
+          historyHeadId ?? 'no head',
+        ).toEqual(['Both tools finished', 'next']);
+      }
     });
 
     it('reuses only the summary covered by the explicitly selected answer', async () => {
