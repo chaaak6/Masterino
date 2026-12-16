@@ -50,4 +50,33 @@ describe('localFileMentionIndex', () => {
       }),
     ]);
   });
+
+  it('keeps cached results when a background refresh fails and retries on the next search', async () => {
+    const scope = '/workspace/project';
+    const file = {
+      isDirectory: false,
+      name: 'old.txt',
+      path: scope + '/old.txt',
+      relativePath: 'old.txt',
+    };
+    getProjectFileIndexMock
+      .mockResolvedValueOnce({ entries: [file], root: scope })
+      .mockRejectedValueOnce(new Error('workspace unavailable'))
+      .mockResolvedValueOnce({ entries: [], root: scope });
+
+    const { searchProjectFileMentionIndex: search } = await import('./localFileMentionIndex');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    try {
+      expect(await search(scope, 'old', 20)).toEqual([file]);
+      clock.mockReturnValue(7000);
+      expect(await search(scope, 'old', 20)).toEqual([file]);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(await search(scope, 'old', 20)).toEqual([file]);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(await search(scope, 'old', 20)).toEqual([]);
+      expect(getProjectFileIndexMock).toHaveBeenCalledTimes(3);
+    } finally {
+      clock.mockRestore();
+    }
+  });
 });

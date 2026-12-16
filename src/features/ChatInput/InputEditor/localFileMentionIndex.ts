@@ -83,7 +83,7 @@ export const searchProjectFileMentionIndex = async (
   if (!entry.index) {
     await refreshIndex(scope, entry);
   } else if (isStale) {
-    void refreshIndex(scope, entry);
+    void refreshIndex(scope, entry).catch((error) => log('Background index refresh failed', error));
   }
 
   const index = entry.index;
