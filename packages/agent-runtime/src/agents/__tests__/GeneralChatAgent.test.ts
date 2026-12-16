@@ -2032,7 +2032,7 @@ describe('GeneralChatAgent', () => {
   });
 
   describe('compression_result phase', () => {
-    it('should return call_llm with compressed messages and force a new assistant message', async () => {
+    it('resumes the same turn with compressed messages without forcing a second reply', async () => {
       const agent = new GeneralChatAgent({
         agentConfig: { maxSteps: 100 },
         operationId: 'test-session',
@@ -2065,7 +2065,6 @@ describe('GeneralChatAgent', () => {
       expect(result).toEqual({
         type: 'call_llm',
         payload: {
-          createAssistantMessage: true,
           messages: compressedMessages,
           model: 'gpt-4o-mini',
           parentMessageId: 'assistant-msg-after-compression',

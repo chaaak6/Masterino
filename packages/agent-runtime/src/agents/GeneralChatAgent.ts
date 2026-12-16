@@ -794,9 +794,7 @@ export class GeneralChatAgent implements Agent {
         const messages = result.compressedMessages ?? state.messages;
         return this.toLLMCall(
           {
-            ...(result.assistantMessageId
-              ? { assistantMessageId: result.assistantMessageId }
-              : { createAssistantMessage: true }),
+            ...(result.assistantMessageId && { assistantMessageId: result.assistantMessageId }),
             messages,
             model,
             provider,

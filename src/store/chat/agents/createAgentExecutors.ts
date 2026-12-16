@@ -378,12 +378,8 @@ export const createAgentExecutors = (context: {
       let assistantMessageId: string;
       let assistantSeed: UIChatMessage | undefined;
 
-      // Check if we should skip message creation:
-      // - shouldSkipCreateMessage is true (e.g., regenerate mode)
-      // - BUT if createAssistantMessage is explicitly true, always create new message
-      //   (e.g., after compression we need a new assistant message)
-      if (shouldSkipCreateMessage && !llmPayload.createAssistantMessage) {
-        // Skip first creation, subsequent calls will not skip
+      // Compression can precede the first model call. It does not consume the reserved reply.
+      if (shouldSkipCreateMessage) {
         assistantMessageId = context.parentId;
         shouldSkipCreateMessage = false;
       } else {
