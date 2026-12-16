@@ -150,20 +150,22 @@ const Files = memo<FilesProps>(({ active = true, deviceId, workingDirectory }) =
   const revealRequest = useGlobalStore((s) => s.status.workingSidebarRevealRequest);
   const setWorkingSidebarTab = useGlobalStore((s) => s.setWorkingSidebarTab);
 
+  // Review issues a new nonce for each click. A request already present on
+  // mount belongs to the previous workspace, even if both share the path.
+  const lastReveal = useRef(revealRequest?.nonce);
   useEffect(() => {
-    if (!revealRequest) return;
-    const { path, nonce: _nonce } = revealRequest;
+    if (!revealRequest || lastReveal.current === revealRequest.nonce || !data) return;
+    lastReveal.current = revealRequest.nonce;
 
-    const nodeIds = new Set(nodes.map((n) => n.id));
-    if (!nodeIds.has(path)) return;
+    const { path } = revealRequest;
+    if (!nodes.some((node) => node.id === path)) return;
 
     const ancestors = getAncestorIds(path);
     const nextExpanded = Array.from(new Set([...expandedIds, ...ancestors]));
     treeRef.current?.setExpanded(nextExpanded);
     treeRef.current?.select(path);
     treeRef.current?.focus(path);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [revealRequest?.nonce, nodes]);
+  }, [data, expandedIds, nodes, revealRequest]);
 
   const openLocalFile = useChatStore((s) => s.openLocalFile);
 

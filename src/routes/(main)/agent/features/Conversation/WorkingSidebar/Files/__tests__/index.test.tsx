@@ -325,3 +325,29 @@ it.each([['src/', 'src/foo/'], []].map((ids) => ({ ids })))(
     expect(explorerTreeProps.current?.expandedIds).toEqual(ids);
   },
 );
+
+it('only reveals once and does not focus the same path in a different workspace', async () => {
+  const view = render(<Files workingDirectory="/repo" />);
+  act(() => setReveal('src/foo/bar.ts', 101));
+  await vi.waitFor(() => expect(handleSpies.focus).toHaveBeenCalledTimes(1));
+  view.rerender(<Files active={false} workingDirectory="/repo" />);
+  view.rerender(<Files workingDirectory="/repo" />);
+  expect(handleSpies.focus).toHaveBeenCalledTimes(1);
+  view.rerender(<Files key="other" workingDirectory="/other" />);
+  expect(handleSpies.select).toHaveBeenCalledTimes(1);
+  expect(handleSpies.focus).toHaveBeenCalledTimes(1);
+});
+
+it('waits for the requested index but drops a pending reveal when changing workspaces', () => {
+  const view = render(<Files active={false} workingDirectory="/repo" />);
+  act(() => setReveal('src/foo/bar.ts', 201));
+  expect(handleSpies.focus).not.toHaveBeenCalled();
+  view.rerender(<Files workingDirectory="/repo" />);
+  expect(handleSpies.focus).toHaveBeenCalledTimes(1);
+  view.rerender(<Files active={false} workingDirectory="/repo" />);
+  act(() => setReveal('src/foo/bar.ts', 202));
+  view.rerender(<Files key="other" workingDirectory="/other" />);
+  expect(handleSpies.focus).toHaveBeenCalledTimes(1);
+  act(() => setReveal('src/foo/bar.ts', 203));
+  expect(handleSpies.focus).toHaveBeenCalledTimes(2);
+});
