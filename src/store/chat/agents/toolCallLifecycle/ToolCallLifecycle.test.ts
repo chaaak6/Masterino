@@ -540,7 +540,11 @@ describe('ToolCallLifecycle', () => {
     batchController.abort(new Error('sibling lifecycle failed'));
 
     await expect(promise).rejects.toThrow('sibling lifecycle failed');
-    expect(dependencies.messages.cancelPrepared).toHaveBeenCalledTimes(1);
+    expect(dependencies.messages.cancelPrepared).toHaveBeenCalledWith(
+      'tool-message-cancelled-execution',
+      expect.any(String),
+      'batch',
+    );
     expect([...operations.values()].map(({ status }) => status)).toEqual([
       'cancelled',
       'completed',

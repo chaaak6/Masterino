@@ -1,9 +1,11 @@
 import { mergeModelCatalogEntry } from '@lobechat/business-model-bank';
 import * as runtimeModule from '@lobechat/model-runtime';
+import { renderHook } from '@testing-library/react';
 import type { AIImageModelCard, EnabledAiModel, ModelParamsSchema, Pricing } from 'model-bank';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SilentModelRefreshController } from '@/features/SilentModelRefresh/controller';
+import * as swr from '@/libs/swr';
 import type { AiInfraStore } from '@/store/aiInfra/store';
 
 import {
@@ -40,6 +42,26 @@ const createImageModel = (overrides: Partial<ImageEnabledModel> = {}): ImageEnab
 });
 
 describe('aiProvider action helpers', () => {
+  it.each([true, false])(
+    'recovers failed startup on focus or reconnect until initialized (login=%s)',
+    (login) => {
+      const fetch = vi.spyOn(swr, 'useClientDataSWR').mockReturnValue({} as never);
+      const action = new AiProviderActionImpl(vi.fn() as any, () => ({}) as AiInfraStore);
+      const { rerender } = renderHook(
+        (initialized: boolean) => action.useFetchAiProviderRuntimeState(login, initialized),
+        { initialProps: false },
+      );
+      expect(fetch.mock.calls.at(-1)?.[2]).toMatchObject({
+        revalidateOnFocus: true,
+        revalidateOnReconnect: true,
+      });
+      rerender(true);
+      expect(fetch.mock.calls.at(-1)?.[2]).toMatchObject({
+        revalidateOnFocus: false,
+        revalidateOnReconnect: false,
+      });
+    },
+  );
   it('aborts an in-flight silent check when a manual refresh clears an empty catalog', () => {
     let signal: AbortSignal | undefined;
     const controller = new SilentModelRefreshController({

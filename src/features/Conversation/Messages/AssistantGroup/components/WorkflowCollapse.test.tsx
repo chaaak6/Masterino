@@ -368,6 +368,16 @@ describe('WorkflowCollapse', () => {
     expect(getExpandedKeys()).toBe('["workflow"]');
   });
 
+  it('shows a stop icon rather than success for cancelled tools', () => {
+    mockIsGenerating = false;
+    render(
+      <WorkflowCollapse
+        assistantMessageId="msg"
+        blocks={makeBlocks({ intervention: { status: 'aborted' }, result: { content: 'stopped' } })}
+      />,
+    );
+    expect(screen.getByTestId('icon')).toHaveAttribute('data-icon', 'CircleStop');
+  });
   it('shows green check when all tools succeed after completion', () => {
     mockIsGenerating = false;
     const blocks: AssistantContentBlock[] = [

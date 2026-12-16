@@ -68,6 +68,7 @@ export const runContextBudgetedCall = async <TPayload extends FinalContextPayloa
   const evaluate = (
     trigger: EvaluateContextBudgetInput['trigger'],
     observedWindowTokens?: number,
+    rejectedPayloadFingerprint?: string,
   ) => {
     const evaluation = evaluateContextBudget({
       ...input,
@@ -78,6 +79,7 @@ export const runContextBudgetedCall = async <TPayload extends FinalContextPayloa
         sentPayloadFingerprints,
       },
       observedWindowTokens,
+      rejectedPayloadFingerprint,
       trigger,
     });
     if (evaluation.fittedMessages) payload = { ...payload, messages: evaluation.fittedMessages };
@@ -140,7 +142,11 @@ export const runContextBudgetedCall = async <TPayload extends FinalContextPayloa
       }
       compressionAttempt = 1;
       const before = ready;
-      ready = evaluate('final-preflight', observedWindowTokens);
+      ready = evaluate(
+        'final-preflight',
+        observedWindowTokens,
+        ready.decision.trigger === 'provider-error' ? ready.payloadFingerprint : undefined,
+      );
       if (
         !managed &&
         (ready.payloadFingerprint === before.payloadFingerprint ||

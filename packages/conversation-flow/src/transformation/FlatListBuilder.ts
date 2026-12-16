@@ -1002,9 +1002,11 @@ export class FlatListBuilder {
       }
       Object.assign((children[0] as any).metadata, groupMetadata);
 
-      // Remove metadata from subsequent children (keep only in first child)
-      for (let i = 1; i < children.length; i++) {
-        delete (children[i] as any).metadata;
+      // Stop belongs to the actual step, not an earlier block in the group.
+      for (const child of children.slice(1)) {
+        const finishType = child.metadata?.finishType;
+        if (finishType) child.metadata = { finishType };
+        else delete child.metadata;
       }
     }
 

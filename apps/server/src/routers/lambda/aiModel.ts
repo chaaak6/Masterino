@@ -152,7 +152,12 @@ export const aiModelRouter = router({
       );
       const offset = input.offset ?? 0;
       const end = input.limit === undefined ? undefined : offset + input.limit;
-      if (snapshot.status !== 'changed') throw new TRPCError({ code: 'SERVICE_UNAVAILABLE' });
+      if (snapshot.status !== 'changed')
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message:
+            'Aihub model access could not be verified. Check the account binding and bridge, then retry.',
+        });
       const models = snapshot.models as unknown as AiProviderModelListItem[];
       const filtered = models.filter(
         (model) =>

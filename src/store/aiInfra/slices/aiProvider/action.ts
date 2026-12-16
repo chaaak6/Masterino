@@ -512,9 +512,8 @@ export class AiProviderActionImpl {
 
   useFetchAiProviderRuntimeState = (
     isLoginOnInit: boolean | undefined,
-    isSyncActive?: boolean,
+    initialized = false,
   ): SWRResponse<AiProviderRuntimeStateWithBuiltinModels | undefined> => {
-    void isSyncActive;
     const isLogin = isLoginOnInit;
     const isAuthLoaded = useUserStore(authSelectors.isLoaded);
     // Only fetch when auth is loaded and login status is explicitly defined (true or false)
@@ -554,9 +553,9 @@ export class AiProviderActionImpl {
         };
       },
       {
-        // SilentModelRefresh owns resume events for the managed catalog.
-        revalidateOnFocus: false,
-        revalidateOnReconnect: false,
+        // SilentModelRefresh takes over only after the hydration gate opens.
+        revalidateOnFocus: !initialized,
+        revalidateOnReconnect: !initialized,
         onSuccess: (data) => {
           if (!data) return;
           const current = this.#get();

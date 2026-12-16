@@ -155,6 +155,17 @@ describe('aiModelRouter', () => {
     expect(mockFindById).toHaveBeenCalledWith('model-1');
   });
 
+  it('reports a retryable catalog outage to settings and CLI without exposing stored rows', async () => {
+    vi.mocked(EffectiveModelCatalog.prototype.read).mockResolvedValueOnce({
+      status: 'unavailable',
+    });
+    await expect(
+      aiModelRouter.createCaller(mockCtx).getAiProviderModelList({ id: newApiProvider }),
+    ).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: expect.stringMatching(/Aihub.*retry/i),
+    });
+  });
   it('paginates the same authorized models used at startup', async () => {
     const caller = aiModelRouter.createCaller(mockCtx);
     const result = await caller.getAiProviderModelList({ id: newApiProvider, offset: 1, limit: 1 });

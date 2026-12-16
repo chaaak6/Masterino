@@ -241,35 +241,34 @@ const evaluate = (input: EvaluateContextBudgetInput, recover = true): ContextBud
   if (
     resume &&
     decision.kind === 'fail' &&
-    decision.code !== 'TAIL_TOO_LARGE' &&
+    (decision.code === 'RETRY_EXHAUSTED' ||
+      (decision.code === 'DUPLICATE_REQUEST' &&
+        input.rejectedPayloadFingerprint === accounting.payloadFingerprint)) &&
+    partition.candidateIds.length > 0 &&
     sentPayloadFingerprints.length < 2
   ) {
-    const history = partition.candidateIds.length ? partition : initialPartition;
-    if (history.candidateIds.length) {
-      const omitted = new Set(history.candidateIds);
-      const messages = history.preservedMessages.slice();
-      const first = history.candidateMessages.find(
-        (m) => m.role === 'user' && typeof m.content === 'string',
-      );
-      const room = availablePromptTokens - countTail(history);
-      if (first && room > 1024) {
-        const prefix = input.messages.indexOf(history.candidateMessages[0]);
-        messages.splice(prefix, 0, {
-          id: first.id,
-          role: 'user',
-          createdAt: first.createdAt,
-          updatedAt: first.updatedAt,
-          content:
-            '[Earlier request excerpt. Intervening history omitted.]\n' +
-            first.content.slice(0, 512),
-        });
-      }
-      const providerMedia = input.providerMedia?.filter(
-        (m) => !m.messageId || !omitted.has(m.messageId),
-      );
-      const fitted = evaluate({ ...input, messages, providerMedia }, false);
-      return { ...fitted, fittedMessages: messages };
+    const omitted = new Set(partition.candidateIds);
+    const messages = partition.preservedMessages.slice();
+    const first = partition.candidateMessages.find(
+      (m) => m.role === 'user' && typeof m.content === 'string',
+    );
+    const room = availablePromptTokens - tailTokens;
+    if (first && room > 1024) {
+      const prefix = input.messages.indexOf(partition.candidateMessages[0]);
+      messages.splice(prefix, 0, {
+        id: first.id,
+        role: 'user',
+        createdAt: first.createdAt,
+        updatedAt: first.updatedAt,
+        content:
+          '[Earlier request excerpt. Intervening history omitted.]\n' + first.content.slice(0, 512),
+      });
     }
+    const providerMedia = input.providerMedia?.filter(
+      (m) => !m.messageId || !omitted.has(m.messageId),
+    );
+    const fitted = evaluate({ ...input, messages, providerMedia }, false);
+    return { ...fitted, fittedMessages: messages };
   }
 
   return {
@@ -336,14 +335,12 @@ export const evaluateContextBudget = (
   if (!messages.some((message, i) => message !== input.messages[i])) return result;
   // A reduced tool result is already a recovery. If it fits, retry that
   // payload once without requiring a separate historical turn to summarize.
-  return {
-    ...evaluate({
-      ...input,
-      messages,
-      trigger: input.trigger === 'provider-error' ? 'final-preflight' : input.trigger,
-    }),
-    fittedMessages: messages,
-  };
+  const fitted = evaluate({
+    ...input,
+    messages,
+    trigger: input.trigger === 'provider-error' ? 'final-preflight' : input.trigger,
+  });
+  return fitted.fittedMessages ? fitted : { ...fitted, fittedMessages: messages };
 };
 
 export const failureAfterCompression = (

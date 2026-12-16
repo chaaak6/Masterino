@@ -1858,9 +1858,9 @@ export class ConversationLifecycleActionImpl {
       // leave the active user turn intact in threads and groups as well.
       const { candidateMessages } = partitionContextMessages(sourceMessages);
       const messageIds = getRunCompressionIds(
-        usesPagedHistory
-          ? candidateMessages
-          : candidateMessages.filter((m) => m.role !== 'compressedGroup'),
+        context.threadId
+          ? candidateMessages.filter((m) => m.threadId === context.threadId)
+          : candidateMessages,
       );
       if (!messageIds.length) {
         this.#get().internal_dispatchMessage(

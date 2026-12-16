@@ -97,15 +97,18 @@ export default function ServiceModelsPanel({ userId }: { userId?: string }) {
         <AssignmentEditor
           active={Object.keys(version.assignments).length > 0}
           hasGlobal={Object.keys(settings.global.assignments).length > 0}
-          inherited={{ ...DEFAULT_MANAGED_SERVICE_MODELS, ...settings.global.assignments }}
           initial={userId ? version.assignments : settings.effective}
           key={`${userId ?? 'global'}:${settings.revision}`}
           options={options}
           pending={publish.isPending}
-          previous={version.previous}
+          previous={version.previous && normalizeAssignments(version.previous)}
           revision={version.revision}
           scoped={!!userId}
           unavailable={unavailable}
+          inherited={{
+            ...DEFAULT_MANAGED_SERVICE_MODELS,
+            ...normalizeAssignments(settings.global.assignments),
+          }}
           onPublish={(assignments, reason) =>
             publish.mutate({
               assignments,
@@ -118,6 +121,15 @@ export default function ServiceModelsPanel({ userId }: { userId?: string }) {
       )}
     </Space>
   );
+}
+
+function normalizeAssignments(input: ManagedServiceModelOverrides) {
+  return Object.fromEntries(
+    Object.entries(input).map(([key, value]) => [
+      key,
+      value && value.model === value.fallbackModel ? { ...value, fallbackModel: undefined } : value,
+    ]),
+  ) as ManagedServiceModelOverrides;
 }
 
 function AssignmentEditor({
@@ -145,13 +157,15 @@ function AssignmentEditor({
   scoped: boolean;
   unavailable: boolean;
 }) {
-  const [draft, setDraft] = useState(initial);
+  const [draft, setDraft] = useState(() => normalizeAssignments(initial));
   const [reason, setReason] = useState('');
   const update = (key: ManagedServiceModelKey, patch: Partial<ManagedServiceModel>) => {
-    setDraft((current) => ({
-      ...current,
-      [key]: { ...inherited[key], ...current[key], ...patch },
-    }));
+    setDraft((current) =>
+      normalizeAssignments({
+        ...current,
+        [key]: { ...(current[key] ?? inherited[key]), ...patch },
+      }),
+    );
   };
   const canPublish = (assignments: ManagedServiceModelOverrides) =>
     Object.values(assignments).every(
@@ -209,24 +223,18 @@ function AssignmentEditor({
                 options={values}
                 value={selected.model}
                 onChange={(value) => {
-                  if (typeof value === 'string')
-                    update(key, {
-                      model: value,
-                      ...(selected.fallbackModel === value && { fallbackModel: undefined }),
-                    });
+                  if (typeof value === 'string') update(key, { model: value });
                 }}
               />
               <Typography.Text>备用模型</Typography.Text>
               <Select
                 aria-label={`${labels[key]}备用模型`}
                 disabled={disabled || unavailable}
+                value={selected.fallbackModel ?? ''}
                 options={[
                   { label: '未设置备用模型', value: '' },
                   ...values.filter(({ value }) => value !== selected.model),
                 ]}
-                value={
-                  selected.fallbackModel === selected.model ? '' : (selected.fallbackModel ?? '')
-                }
                 onChange={(value) =>
                   update(key, {
                     fallbackModel: typeof value === 'string' && value ? value : undefined,

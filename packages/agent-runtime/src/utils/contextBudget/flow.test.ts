@@ -322,3 +322,25 @@ describe('runContextBudgetedCall', () => {
     expect(callProvider).not.toHaveBeenCalled();
   });
 });
+
+it('retries a provider-rejected request below the local estimate with a smaller window when summarization fails', async () => {
+  const recent = [user('q2', 'invoice'), assistant('a2', 500), user('latest', 'continue')];
+  const payload = { messages: [user('q1', 'archive'), assistant('a1', 27_000), ...recent] };
+  const callProvider = vi
+    .fn(async (p: FinalContextPayload) => p.messages)
+    .mockRejectedValueOnce({ code: 'ExceededContextWindow', contextWindowTokens: 32_000 });
+  const result = await runContextBudgetedCall({
+    ...base,
+    providerId: 'newapi',
+    configuredWindowTokens: 32_000,
+    payload,
+    callProvider,
+    compress: async () => {
+      throw new Error('summary timed out');
+    },
+  });
+  expect(result.kind).toBe('success');
+  expect(callProvider).toHaveBeenCalledTimes(2);
+  expect(callProvider.mock.calls[1][0].messages.slice(1)).toEqual(recent);
+  expect(callProvider.mock.calls[1][0].messages.some((m) => m.id === 'a1')).toBe(false);
+});

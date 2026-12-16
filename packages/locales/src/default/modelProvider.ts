@@ -379,6 +379,8 @@ export default {
   'providerModels.list.disabledActions.sortDefault': 'Default Sort',
   'providerModels.list.disabledActions.sortReleasedAt': 'Sort by Earliest Release Date',
   'providerModels.list.disabledActions.sortReleasedAtDesc': 'Sort by Latest Release Date',
+  'providerModels.list.unavailable':
+    'Could not verify available models. Check your Aihub connection and try again.',
   'providerModels.list.empty.desc':
     'Refresh the model list above. If it is still empty, ask your administrator to check your Aihub access.',
   'providerModels.list.empty.title': 'No available models',

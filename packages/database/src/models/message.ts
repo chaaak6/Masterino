@@ -450,8 +450,9 @@ export class MessageModel {
         pageSize,
         postProcessUrl: options.postProcessUrl,
         timing,
+        topicId: topicId ?? undefined,
+        restrictMessageGroupsToMatches: true,
         // Thread queries optionally add agent/session scope if provided
-        ...messageGroupOptions,
         where: and(agentCondition, threadCondition, idCondition),
       });
       logTiming(timing, 'db.message.query:done', {
@@ -951,6 +952,7 @@ export class MessageModel {
       options.timing,
       options.compactSummaries,
       selected,
+      options.where,
     );
     const combined = options.compactSummaries ? [...groups, ...rows] : [...rows, ...groups];
     return combined.sort(
@@ -1065,7 +1067,14 @@ export class MessageModel {
               where,
             )
           : Promise.resolve([])
-        : this.queryMessageGroupNodesForPage({ current, postProcessUrl, result, timing, topicId });
+        : this.queryMessageGroupNodesForPage({
+            current,
+            postProcessUrl,
+            result,
+            timing,
+            topicId,
+            where,
+          });
 
     const taskMessageIds = result
       .filter((message) => message.role === 'task')
@@ -1201,6 +1210,7 @@ export class MessageModel {
     result,
     timing,
     topicId,
+    where,
   }: {
     current: number;
     postProcessUrl?: (
@@ -1210,28 +1220,28 @@ export class MessageModel {
     result: { createdAt: Date }[];
     timing?: ModelTimingContext;
     topicId?: string;
+    where?: SQL;
   }): Promise<UIChatMessage[]> => {
     if (!topicId) return [];
-
-    if (result.length === 0) {
-      if (current !== 0) return [];
-
-      return runTimedStage(
-        timing,
-        'db.message.queryWithWhere.messageGroups',
-        () => this.queryMessageGroupNodes(topicId, undefined, postProcessUrl, timing),
-        { current, hasMessages: false, topicId },
-      );
-    }
 
     if (current === 0) {
       return runTimedStage(
         timing,
         'db.message.queryWithWhere.messageGroups',
-        () => this.queryMessageGroupNodes(topicId, undefined, postProcessUrl, timing),
-        { current, hasMessages: true, topicId },
+        () =>
+          this.queryMessageGroupNodes(
+            topicId,
+            undefined,
+            postProcessUrl,
+            timing,
+            false,
+            undefined,
+            where,
+          ),
+        { current, hasMessages: result.length > 0, topicId },
       );
     }
+    if (!result.length) return [];
 
     const firstMessageTime = result[0].createdAt;
     const lastMessageTime = result.at(-1)!.createdAt;
@@ -1248,6 +1258,9 @@ export class MessageModel {
           },
           postProcessUrl,
           timing,
+          false,
+          undefined,
+          where,
         ),
       { current, hasMessages: true, topicId },
     );
@@ -1773,10 +1786,7 @@ export class MessageModel {
         .select({ id: messages.messageGroupId })
         .from(messages)
         .where(and(this.ownership(), matchingMessages));
-      whereConditions.push(
-        eq(messageGroups.type, MessageGroupType.Compression),
-        inArray(messageGroups.id, matchingGroups),
-      );
+      whereConditions.push(inArray(messageGroups.id, matchingGroups));
     }
 
     // Add time range filter if provided (for pagination)
@@ -1805,11 +1815,14 @@ export class MessageModel {
     // Failed compression attempts remain in message_groups for audit/retry diagnosis, but their
     // original messages have been restored and the failed placeholder must not enter the visible
     // conversation trajectory.
+    const checkpoints = new Map<string, CompressionGroupMetadata>();
     const groups = queriedGroups.filter((group) => {
       if (!group.description) return true;
       try {
         const metadata = JSON.parse(group.description) as CompressionGroupMetadata;
-        return metadata.compressionStatus !== 'failed' && !metadata.stagedSources;
+        if (metadata.compressionStatus === 'failed' || metadata.stagedSources) return false;
+        checkpoints.set(group.id, metadata);
+        return true;
       } catch {
         return true;
       }
@@ -1836,6 +1849,7 @@ export class MessageModel {
             messageGroupId: messages.messageGroupId,
             parentId: messages.parentId,
             role: messages.role,
+            threadId: messages.threadId,
             updatedAt: messages.updatedAt,
           })
           .from(messages)
@@ -1861,7 +1875,7 @@ export class MessageModel {
     const replacedGroupIds = new Set<string>();
     const compactParents = new Map<string, string | null>();
     if (compactSummaries) {
-      const path = selected && [...selected];
+      const path = selected && new Map([...selected].map((id, index) => [id, index]));
       let covered = 0;
       const active: { id: string; updatedAt: string }[] = [];
       let previousBoundary: (typeof groupMessageRecords)[number] | undefined;
@@ -1870,13 +1884,7 @@ export class MessageModel {
         if (group.type !== MessageGroupType.Compression) continue;
         const rows = groupRecords.get(group.id) ?? [];
         if (!rows.length || !group.content) continue;
-        let checkpoint: CompressionGroupMetadata;
-        try {
-          checkpoint = JSON.parse(group.description ?? '{}');
-        } catch {
-          continue;
-        }
-        const { coverage, previousSummaries } = checkpoint;
+        const { coverage, previousSummaries } = checkpoints.get(group.id) ?? {};
         if (!Array.isArray(coverage?.ids) || coverage.ids.length !== rows.length) continue;
         const byId = new Map(rows.map((row) => [row.id, row]));
         const orderedIds = coverage.ids;
@@ -1901,12 +1909,19 @@ export class MessageModel {
         )
           continue;
         if (path) {
-          // The path already resolves forks and includes parallel tools. Compare the
-          // whole contiguous prefix as a set: equal timestamps need not sort in the
-          // order the model saw. A missing, edited or late row invalidates coverage.
-          const prefix = path.slice(covered, covered + rows.length);
-          if (prefix.length !== rows.length || prefix.some((id) => !byId.has(id))) continue;
-          covered += rows.length;
+          // Retained rows (e.g. pinned messages) stay in the request. Every
+          // summary member must still belong to this path after the prior group.
+          let end = covered;
+          for (const row of rows) {
+            const position = path.get(row.id);
+            if (position === undefined || position < covered) {
+              end = covered;
+              break;
+            }
+            end = Math.max(end, position + 1);
+          }
+          if (end === covered) continue;
+          covered = end;
         } else {
           const earlierIds = new Set<string>();
           const verified = members.every((row, index) => {
@@ -1944,8 +1959,8 @@ export class MessageModel {
             .where(
               and(
                 this.ownership(),
-                eq(messages.topicId, topicId),
-                isNull(messages.threadId),
+                this.matchTopic(topicId),
+                this.matchThread(last.threadId),
                 notInArray(messages.id, orderedIds),
                 or(
                   boundary ? eq(messages.parentId, boundary) : undefined,
@@ -1974,6 +1989,23 @@ export class MessageModel {
           updatedAt: group.updatedAt.toISOString(),
         });
         previousBoundary = last;
+      }
+    } else {
+      // The timeline expands original messages. Fold earlier checkpoints into
+      // the replacement so expanding it still shows the complete conversation.
+      const revisions = new Map(groups.map((group) => [group.id, group.updatedAt.toISOString()]));
+      for (const group of groups) {
+        if (group.type !== MessageGroupType.Compression) continue;
+        const previous = checkpoints.get(group.id)?.previousSummaries;
+        if (
+          !Array.isArray(previous) ||
+          !previous.length ||
+          !previous.every((ref) => revisions.get(ref.id) === ref.updatedAt)
+        )
+          continue;
+        const earlier = previous.flatMap((ref) => groupRecords.get(ref.id) ?? []);
+        for (const ref of previous) replacedGroupIds.add(ref.id);
+        groupRecords.set(group.id, [...earlier, ...(groupRecords.get(group.id) ?? [])]);
       }
     }
 
@@ -2015,7 +2047,7 @@ export class MessageModel {
 
       if (group.type === MessageGroupType.Compression) {
         const compact = compactGroupIds.has(group.id);
-        if (compactSummaries && replacedGroupIds.has(group.id)) return [];
+        if (replacedGroupIds.has(group.id)) return [];
         if (compactSummaries && !compact) return groupMsgs;
         // compressedGroup: extract pinnedMessages (favorite=true)
         const pinnedMessages = groupMsgIds
@@ -2047,7 +2079,8 @@ export class MessageModel {
           compressedMessageIds: groupMsgIds,
           compressedMessages,
           content: group.content,
-          createdAt: compact ? members.at(-1)!.createdAt : group.createdAt,
+          createdAt: members.at(-1)?.createdAt ?? group.createdAt,
+          threadId: members.at(-1)?.threadId,
           id: group.id,
           lastMessageId,
           metadata: group.metadata,

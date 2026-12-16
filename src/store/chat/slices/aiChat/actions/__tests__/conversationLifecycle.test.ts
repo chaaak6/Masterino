@@ -1,4 +1,5 @@
 import type * as LobechatConstModule from '@lobechat/const';
+import type { UIChatMessage } from '@lobechat/types';
 import { act, renderHook } from '@testing-library/react';
 import { TRPCClientError } from '@trpc/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -498,6 +499,34 @@ describe('ConversationLifecycle actions', () => {
             existingMessages.map((message) =>
               message.id === 'assistant-1' ? { ...message, compressionBoundary: true } : message,
             ),
+          );
+        },
+      );
+
+      it.each([{ groupId: 'room' }, { threadId: 'thread' }])(
+        'includes the previous summary when compacting $groupId $threadId',
+        async (scope) => {
+          const { result } = renderHook(() => useChatStore());
+          const context = { ...createTestContext(), topicId: TEST_IDS.TOPIC_ID, ...scope };
+          const key = messageMapKey(context);
+          const rows = ['compressedGroup', 'user', 'assistant', 'user'].map((role, index) => ({
+            ...createMockMessage({ id: 'row-' + index }),
+            ...scope,
+            role,
+          })) as UIChatMessage[];
+          if (context.threadId)
+            rows.unshift(createMockMessage({ id: 'main-parent', role: 'user' }));
+          act(() =>
+            useChatStore.setState({ dbMessagesMap: { [key]: rows }, messagesMap: { [key]: rows } }),
+          );
+          const create = vi
+            .spyOn(messageService, 'createCompressionGroup')
+            .mockRejectedValueOnce(new Error('stop after selection'));
+          await act(async () => {
+            await result.current.executeCompression(context, 'manual');
+          });
+          expect(create).toHaveBeenCalledWith(
+            expect.objectContaining({ messageIds: ['row-0', 'row-1', 'row-2'] }),
           );
         },
       );

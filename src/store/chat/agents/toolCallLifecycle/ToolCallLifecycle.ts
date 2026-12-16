@@ -99,7 +99,11 @@ export interface ToolCallLifecycleDependencies {
   };
   ids?: { createExecutionAttemptId: () => string };
   messages: {
-    cancelPrepared?: (messageId: string, operationId: string) => Promise<void>;
+    cancelPrepared?: (
+      messageId: string,
+      operationId: string,
+      reason: 'batch' | 'user',
+    ) => Promise<void>;
     /** Track renderer visibility from local execution through the final acknowledgement. */
     trackResultWrite?: (input: {
       executionAttemptId: string;
@@ -580,8 +584,11 @@ export class ToolCallLifecycle {
         (error instanceof Error && error.name === 'AbortError') ||
         ownedOperationIds.some((operationId) => operations.get(operationId)?.signal.aborted);
       if (cancelled && ownsRunReservation) {
+        const parentStopped =
+          command.parentOperationId && operations.get(command.parentOperationId)?.signal.aborted;
+        const reason = command.signal?.aborted && !parentStopped ? 'batch' : 'user';
         void messages
-          .cancelPrepared?.(command.message.messageId, toolOperation.id)
+          .cancelPrepared?.(command.message.messageId, toolOperation.id, reason)
           .catch((cause) => {
             console.warn('Could not save the stopped tool message', cause);
           });

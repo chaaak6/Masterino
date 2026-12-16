@@ -49,6 +49,16 @@ describe('parse', () => {
       },
     );
 
+    it('keeps finishType on the last assistant in a multi-step turn', () => {
+      const input = inputs.assistantChainWithFollowup;
+      const messages = input.map((m) =>
+        m.id === 'msg-3' ? { ...m, metadata: { finishType: 'abort' as const } } : m,
+      );
+      const group = parse(messages).flatList.find((m) => m.role === 'assistantGroup');
+      expect(group?.children?.at(-1)?.id).toBe('msg-3');
+      expect(group?.children?.at(-1)?.metadata?.finishType).toBe('abort');
+    });
+
     it('should include follow-up messages after assistant chain', () => {
       const result = parse(inputs.assistantChainWithFollowup);
 

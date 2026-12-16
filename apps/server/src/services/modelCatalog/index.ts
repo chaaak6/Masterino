@@ -69,12 +69,13 @@ export class EffectiveModelCatalog {
     const now = this.deps.now?.() ?? Date.now();
     let snapshot = snapshots.get(scope);
     let stale = false;
-    let ids: string[] | undefined;
+    const granted = await source.readIds().catch(() => undefined);
+    if (!granted) return { status: 'unavailable' };
+    const excluded = getExcludedAihubModelIds(settings);
+    const ids = granted.filter((id) => !excluded.has(id));
     try {
       // Cache model descriptions, never permissions. A grant or revocation can
       // change without touching the local binding or catalog generation.
-      const excluded = getExcludedAihubModelIds(settings);
-      ids = (await source.readIds()).filter((id) => !excluded.has(id));
       const key = JSON.stringify([scope, version, generation, ids]);
       if (snapshot?.key !== key || snapshot.expiresAt <= now) {
         let pending = inFlight.get(key);
@@ -95,10 +96,11 @@ export class EffectiveModelCatalog {
     // The previous snapshot can predate a retirement, including when an upstream read failed.
     const currentSettings = await this.deps.settings();
     // A publication raced the upstream read. Never label old specs with a newer revision.
-    if (settings.generation !== currentSettings.generation) return { status: 'unavailable' };
+    if (settings.generation !== currentSettings.generation) stale = true;
     const availabilityVersion = currentSettings.availabilityVersion ?? 0;
-    const permitted = filterAihubModels(snapshot.models, currentSettings).filter(
-      (model) => !stale || !ids || ids.includes(model.id),
+    const authorized = new Set(ids);
+    const permitted = filterAihubModels(snapshot.models, currentSettings).filter((model) =>
+      authorized.has(model.id),
     );
     const fingerprint = createHash('sha256')
       .update(JSON.stringify(stableContent(permitted)))

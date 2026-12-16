@@ -571,3 +571,29 @@ describe('countContextTokens', () => {
     });
   });
 });
+
+it.each(['assistantGroup', 'supervisor'] as const)(
+  'counts interrupted %s children without usage, including their arguments',
+  (role) => {
+    const child = {
+      id: 'child',
+      content: 'answer',
+      reasoning: { content: 'reason' },
+      tools: [
+        {
+          apiName: 'read',
+          arguments: 'file'.repeat(300),
+          id: 'call',
+          identifier: 'files',
+          type: 'builtin' as const,
+          thoughtSignature: 'signature',
+        },
+      ],
+    };
+    const folded = (content: string) =>
+      countContextTokens({ messages: [mkMsg({ role, children: [{ ...child, content }] })] });
+    const flat = countContextTokens({ messages: [mkMsg({ ...child, role: 'assistant' })] });
+    expect(folded(child.content).bySource).toEqual(flat.bySource);
+    expect(folded('edited').payloadFingerprint).not.toBe(folded(child.content).payloadFingerprint);
+  },
+);

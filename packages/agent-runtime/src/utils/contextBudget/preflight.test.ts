@@ -254,3 +254,52 @@ describe('provider error parsing', () => {
     expect(parseExceededContextWindowError(new Error('network timeout'))).toBeUndefined();
   });
 });
+
+describe('AIHub recovery payload', () => {
+  const input = {
+    ...baseInput,
+    providerId: 'newapi',
+    configuredWindowTokens: 4000,
+    trigger: 'final-preflight' as const,
+    attemptState: {
+      compressionAttempt: 1 as const,
+      sentPayloadFingerprints: [],
+      payloadFingerprint: '',
+    },
+  };
+  it.each([500, 3500])('does not drop earlier turns on a duplicate with %i tokens', (tokens) => {
+    const messages = [
+      message('first', 'user', 0, 'project'),
+      message('answer', 'assistant', tokens, 'context'),
+      message('now', 'user', 0, 'continue'),
+    ];
+    const first = evaluateContextBudget({ ...input, messages });
+    expect(first.decision.kind).toBe('send');
+    const retry = evaluateContextBudget({
+      ...input,
+      messages,
+      attemptState: { ...input.attemptState, sentPayloadFingerprints: [first.payloadFingerprint] },
+    });
+    expect(retry.decision).toMatchObject({ kind: 'fail', code: 'DUPLICATE_REQUEST' });
+    expect(retry.fittedMessages).toBeUndefined();
+  });
+  it('sends the measured window when tool shortening and history reduction are both needed', () => {
+    const messages = [
+      message('old', 'assistant', 12000),
+      message('recent', 'user', 0, 'file'),
+      message('answer', 'assistant', 200),
+      message('now', 'user', 0, 'continue'),
+      message('result', 'tool', 0, 'huge data '.repeat(9000)),
+    ];
+    const result = evaluateContextBudget({ ...input, messages });
+    expect(result.decision.kind).toBe('send');
+    const actual = evaluateContextBudget({
+      ...input,
+      messages: result.fittedMessages!,
+      attemptState: undefined,
+    });
+    expect(actual.payloadFingerprint).toBe(result.payloadFingerprint);
+    expect(actual.estimatedPromptTokens).toBeLessThanOrEqual(result.budgetTokens);
+    expect(result.fittedMessages?.map((m) => m.id)).toEqual(['recent', 'answer', 'now', 'result']);
+  });
+});

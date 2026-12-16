@@ -387,7 +387,7 @@ export class GeneralChatAgent implements Agent {
     payload: GeneralAgentCallLLMInstructionPayload,
     state: AgentState,
     trigger: ContextBudgetTrigger = 'threshold',
-    runtimeOverride?: RuntimeContextBudgetInput,
+    runtimeOverride?: RuntimeContextBudgetInput & { rejectedPayloadFingerprint?: string },
   ): AgentInstruction {
     const compressionEnabled = this.config.compressionConfig?.enabled ?? true;
     // Mirror RuntimeExecutors.callLlm: when state.forceFinish is set, the
@@ -418,6 +418,7 @@ export class GeneralChatAgent implements Agent {
       operationId: this.config.operationId,
       outputReserveTokens: runtimeInput.outputReserveTokens,
       preservedIds: runtimeInput.preservedIds,
+      rejectedPayloadFingerprint: runtimeOverride?.rejectedPayloadFingerprint,
       providerId,
       providerMedia: runtimeInput.providerMedia,
       thresholdRatio: this.config.compressionConfig?.thresholdRatio,
@@ -805,6 +806,8 @@ export class GeneralChatAgent implements Agent {
           'final-preflight',
           {
             ...runtime,
+            rejectedPayloadFingerprint:
+              result.trigger === 'provider-error' ? result.payloadFingerprint : undefined,
             attemptState: {
               compressionAttempt: 1,
               payloadFingerprint: compressed ? result.payloadFingerprint : undefined,

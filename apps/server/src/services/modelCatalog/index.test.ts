@@ -164,28 +164,56 @@ describe('effective catalog business scenarios', () => {
     const empty = await service.read();
     expect(empty.status === 'changed' && empty.models).toEqual([]);
   });
-  it('Given a bridge outage after publication, Then last successful data remains stale rather than becoming empty', async () => {
+  it('never replays revoked access when the permission lookup fails, even with a warm cache', async () => {
     const { source, service } = fixture();
+    source.models = [model('a'), model('b')];
     await service.read();
-    source.settings.generation = 'new';
-    vi.spyOn(source, 'readIds').mockRejectedValue(new Error('bridge offline'));
-    const stale = await service.read();
-    expect(stale.status === 'changed' && stale.stale).toBe(true);
-    expect(stale.status === 'changed' && stale.models.map((m) => m.id)).toEqual(['a']);
-  });
-  it('keeps a prior snapshot after preference changes without crossing token bindings', async () => {
-    const { source, service } = fixture();
-    source.scope = 'user:7:12';
-    await service.read();
-    vi.spyOn(source, 'readIds').mockRejectedValue(new Error('bridge offline'));
-    source.version = 'binding-new:models-new';
-    const stale = await service.read();
-    expect(stale.status).toBe('changed');
-    if (stale.status !== 'changed') return;
-    expect(stale.stale).toBe(true);
-    expect(stale.models.map((item) => item.id)).toEqual(['a']);
-    source.scope = 'user:7:13';
+    source.models = [model('a')];
+    vi.spyOn(source, 'readIds').mockRejectedValueOnce(new Error('bridge offline'));
     expect(await service.read()).toEqual({ status: 'unavailable' });
+    const next = await service.read();
+    expect(next.status === 'changed' && next.models.map((m) => m.id)).toEqual(['a']);
+  });
+  it('only reuses descriptions for currently authorized ids within the same binding', async () => {
+    const { source, service } = fixture();
+    source.models = [model('a'), model('b')];
+    await service.read();
+    source.models = [model('a')];
+    vi.spyOn(source, 'readModels').mockRejectedValue(new Error('metadata offline'));
+    expect(await service.read()).toMatchObject({
+      status: 'changed',
+      stale: true,
+      models: [{ id: 'a' }],
+    });
+    source.scope += ':different-binding';
+    expect(await service.read()).toEqual({ status: 'unavailable' });
+  });
+  it('keeps authorized models across an in-flight publication and refreshes their descriptions next check', async () => {
+    const { source, service } = fixture();
+    const read = vi.spyOn(source, 'readModels').mockImplementationOnce(async () => {
+      source.settings = { ...source.settings, generation: 'b', availabilityVersion: 2 };
+      return source.models;
+    });
+    const during = await service.read();
+    expect(during).toMatchObject({
+      status: 'changed',
+      models: [{ id: 'a' }],
+      availabilityVersion: 2,
+      stale: true,
+    });
+    expect(await service.read()).toMatchObject({
+      status: 'changed',
+      stale: false,
+      models: [{ id: 'a' }],
+    });
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+  it('distinguishes an unavailable cold catalog from zero authorized models', async () => {
+    const { source, service } = fixture();
+    vi.spyOn(source, 'readIds').mockRejectedValueOnce(new Error('bridge offline'));
+    expect(await service.read()).toEqual({ status: 'unavailable' });
+    source.models = [];
+    expect(await service.read()).toMatchObject({ status: 'changed', models: [] });
   });
   it('disabling background checks or descriptions never disables authorization', async () => {
     const { source, service } = fixture();

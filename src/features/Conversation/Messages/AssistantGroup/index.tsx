@@ -35,6 +35,7 @@ const EditState = dynamic(() => import('./components/EditState'), {
   ssr: false,
 });
 
+const noReactions: EmojiReaction[] = [];
 const actionBarHolder = (
   <div
     {...{ [MESSAGE_ACTION_BAR_PORTAL_ATTRIBUTES.assistantGroup]: '' }}
@@ -89,23 +90,16 @@ const GroupMessage = memo<GroupMessageProps>(
 
     // Get editing and interrupted state from ConversationStore
     const editing = useConversationStore(messageStateSelectors.isMessageEditing(contentId || ''));
-    // Check interrupted on both the group root and the active block, because
-    // continuation runs attach their operations to lastBlockId (contentId),
-    // not the group root.
-    const groupInterrupted = useConversationStore(messageStateSelectors.isMessageInterrupted(id));
-    const blockInterrupted = useConversationStore(
-      messageStateSelectors.isMessageInterrupted(
-        contentId || '',
-        lastAssistantMsg?.metadata?.finishType,
-      ),
+    // Editing requires a text block. A stopped turn can also end in a tool block.
+    const interrupted = useConversationStore(
+      messageStateSelectors.isGroupInterrupted(id, children?.at(-1)),
     );
-    const interrupted = groupInterrupted || blockInterrupted;
 
     const isDevMode = useUserStore((s) => userGeneralSettingsSelectors.config(s).isDevMode);
     const addReaction = useConversationStore((s) => s.addReaction);
     const removeReaction = useConversationStore((s) => s.removeReaction);
     const userId = useUserStore(userProfileSelectors.userId)!;
-    const reactions: EmojiReaction[] = metadata?.reactions || [];
+    const reactions: EmojiReaction[] = metadata?.reactions ?? noReactions;
 
     const handleReactionClick = useCallback(
       (emoji: string) => {
@@ -116,7 +110,7 @@ const GroupMessage = memo<GroupMessageProps>(
           addReaction(id, emoji);
         }
       },
-      [id, reactions, addReaction, removeReaction],
+      [id, reactions, addReaction, removeReaction, userId],
     );
 
     const isReactionActive = useCallback(
@@ -124,7 +118,7 @@ const GroupMessage = memo<GroupMessageProps>(
         const reaction = reactions.find((r) => r.emoji === emoji);
         return !!reaction && reaction.users.includes(userId);
       },
-      [reactions],
+      [reactions, userId],
     );
 
     const setMessageItemActionElementPortialContext =
@@ -152,7 +146,7 @@ const GroupMessage = memo<GroupMessageProps>(
       } else {
         openChatSettings();
       }
-    }, [isInbox]);
+    }, [isInbox, openChatSettings, toggleSystemRole]);
 
     return (
       <ChatItem

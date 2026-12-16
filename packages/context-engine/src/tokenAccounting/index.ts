@@ -51,31 +51,38 @@ const projectProviderTextContent = (content: unknown): unknown => {
   });
 };
 
-const messagePayloadProjection = (message: CountContextTokensParams['messages'][number]) => ({
+type InputMessage = CountContextTokensParams['messages'][number];
+
+const projectOutput = (message: Pick<InputMessage, 'content' | 'reasoning' | 'tools'>) => ({
   content: projectProviderTextContent(message.content),
   reasoning: message.reasoning,
-  role: message.role,
-  toolCallId: message.tool_call_id,
-  toolResults:
-    message.role === 'assistantGroup' || message.role === 'supervisor'
-      ? message.children?.flatMap(
-          (child) =>
-            child.tools?.flatMap((tool) =>
-              tool.result ? [{ content: tool.result.content, id: tool.id }] : [],
-            ) ?? [],
-        )
-      : undefined,
-  tools:
-    message.role === 'assistant'
-      ? message.tools?.map((tool) => ({
-          apiName: tool.apiName,
-          arguments: tool.arguments,
-          id: tool.id,
-          thoughtSignature: tool.thoughtSignature,
-          type: tool.type,
-        }))
-      : undefined,
+  tools: message.tools?.map(({ apiName, arguments: args, id, thoughtSignature, type }) => ({
+    apiName,
+    arguments: args,
+    id,
+    thoughtSignature,
+    type,
+  })),
 });
+
+const messagePayloadProjection = (message: InputMessage) => {
+  const children =
+    message.role === 'assistantGroup' || message.role === 'supervisor'
+      ? message.children
+      : undefined;
+  return {
+    ...projectOutput(message),
+    children: children?.map(projectOutput),
+    role: message.role,
+    toolCallId: message.tool_call_id,
+    toolResults: children?.flatMap(
+      (child) =>
+        child.tools?.flatMap((tool) =>
+          tool.result ? [{ content: tool.result.content, id: tool.id }] : [],
+        ) ?? [],
+    ),
+  };
+};
 
 const fingerprintPayload = ({
   messages,
@@ -189,35 +196,28 @@ export const countContextTokens = ({
     if (recordedOutputTokens && recordedOutputTokens > 0) {
       bumpSource(bySource, 'content', recordedOutputTokens);
     } else {
-      // Per-field estimation
-      bumpSource(bySource, 'content', estimate(projected[index].content));
-
-      // Tool calls: lobe stores these on `msg.tools` (NOT OpenAI's `tool_calls`)
-      // We project to what's actually sent: id + apiName + arguments + type.
-      // Skipping internal-only fields (intervention, source, executor, result_msg_id)
-      // which don't ship to the provider.
-      // Gemini's `thoughtSignature` is preserved by ToolCallProcessor and
-      // forwarded by the Google context builder — count it under its own
-      // bucket since it's provider-specific and can be sizeable on every call.
-      if (msg.role === 'assistant' && Array.isArray(msg.tools) && msg.tools.length > 0) {
-        let tcSum = 0;
-        let sigSum = 0;
-        for (const tc of msg.tools) {
-          tcSum += estimate(tc.id);
-          tcSum += estimate(tc.apiName);
-          tcSum += estimate(tc.arguments);
-          tcSum += estimate(tc.type);
-          sigSum += estimate(tc.thoughtSignature);
+      const row = projected[index];
+      // Interrupted groups may lack usage. Count the same assistant fields as flat rows.
+      for (const output of row.children?.length ? row.children : [row]) {
+        bumpSource(bySource, 'content', estimate(output.content));
+        const reasoning = output.reasoning;
+        bumpSource(
+          bySource,
+          'reasoning',
+          estimate(typeof reasoning === 'string' ? reasoning : reasoning?.content),
+        );
+        if (row.role !== 'assistant' && !row.children) continue;
+        for (const tool of output.tools ?? []) {
+          bumpSource(
+            bySource,
+            'toolCalls',
+            estimate(tool.id) +
+              estimate(tool.apiName) +
+              estimate(tool.arguments) +
+              estimate(tool.type),
+          );
+          bumpSource(bySource, 'thoughtSignature', estimate(tool.thoughtSignature));
         }
-        bumpSource(bySource, 'toolCalls', tcSum);
-        bumpSource(bySource, 'thoughtSignature', sigSum);
-      }
-
-      // Reasoning trace (thinking-mode models echo this back next turn)
-      const reasoning = msg.reasoning;
-      if (reasoning) {
-        const reasoningContent = typeof reasoning === 'string' ? reasoning : reasoning.content;
-        bumpSource(bySource, 'reasoning', estimate(reasoningContent));
       }
     }
 

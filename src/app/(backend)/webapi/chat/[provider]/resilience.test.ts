@@ -151,3 +151,33 @@ describe('NewAPI resilience', () => {
     ).rejects.toBeInstanceOf(UpstreamCircuitOpenError);
   });
 });
+
+it('does not time out buffered output when the reader pauses', async () => {
+  vi.useFakeTimers();
+  try {
+    let signal!: AbortSignal;
+    const response = await callWithUpstreamTimeouts({
+      requestSignal: new AbortController().signal,
+      operation: async (s) => {
+        signal = s;
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(c) {
+              c.enqueue(new Uint8Array([1]));
+              c.enqueue(new Uint8Array([2]));
+              c.close();
+            },
+          }),
+        );
+      },
+    });
+    const reader = response.body!.getReader();
+    expect((await reader.read()).value?.[0]).toBe(1);
+    await vi.advanceTimersByTimeAsync(150000);
+    expect(signal.aborted).toBe(false);
+    expect((await reader.read()).value?.[0]).toBe(2);
+    expect((await reader.read()).done).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});

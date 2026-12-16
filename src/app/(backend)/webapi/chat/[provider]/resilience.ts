@@ -202,21 +202,27 @@ export const callWithUpstreamTimeouts = async <T>({
     );
     if (!(response instanceof Response) || !response.body || !response.ok) return response;
 
-    // Progress includes reasoning, text and tool chunks. Preserve cancellation
-    // and the existing timeout signal contract for the upstream stream adapter.
-    const timer = setTimeout(
-      () => idle.abort(new DOMException('No stream progress', 'TimeoutError')),
-      STREAM_IDLE_MS,
-    );
-    const stop = () => clearTimeout(timer);
-    const progress = new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, controller) {
-        if (chunk.byteLength) timer.refresh();
-        controller.enqueue(chunk);
+    // Only time an outstanding upstream read. A full downstream queue is not a stall.
+    const reader = response.body.getReader();
+    const body = new ReadableStream<Uint8Array>({
+      cancel: (reason) => reader.cancel(reason),
+      async pull(controller) {
+        const timer = setTimeout(
+          () => idle.abort(new DOMException('No stream progress', 'TimeoutError')),
+          STREAM_IDLE_MS,
+        );
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) return controller.close();
+            if (value.byteLength) return controller.enqueue(value);
+          }
+        } finally {
+          clearTimeout(timer);
+        }
       },
     });
-    void response.body.pipeTo(progress.writable).then(stop, stop);
-    return new Response(progress.readable, response) as T;
+    return new Response(body, response) as T;
   } catch (error) {
     if (firstByteController.signal.aborted && !requestSignal.aborted && !totalSignal.aborted) {
       throw new UpstreamFirstByteTimeoutError();

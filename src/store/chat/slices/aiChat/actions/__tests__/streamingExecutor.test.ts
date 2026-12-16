@@ -1142,9 +1142,13 @@ describe('StreamingExecutor actions', () => {
       streamSpy.mockRestore();
     });
 
-    it.each([true, false])(
-      'reports a rejected step only without a user stop (stopped=%s)',
-      async (stopped) => {
+    it.each([
+      [true, true],
+      [false, true],
+      [true, false],
+    ])(
+      'keeps real failures and suppresses only a stopped abort (stopped=%s, abort=%s)',
+      async (stopped, abort) => {
         const context = { agentId: TEST_IDS.SESSION_ID, topicId: TEST_IDS.TOPIC_ID };
         const user = createMockMessage({ id: TEST_IDS.USER_MESSAGE_ID, role: 'user' });
         const assistant = createMockMessage({
@@ -1162,6 +1166,7 @@ describe('StreamingExecutor actions', () => {
               useChatStore
                 .getState()
                 .cancelOperations({ ...context, status: 'running', type: 'execAgentRuntime' });
+            if (!abort) throw new Error('provider failed');
             throw new DOMException('Tool call batch cancelled', 'AbortError');
           });
 
@@ -1173,8 +1178,9 @@ describe('StreamingExecutor actions', () => {
         });
 
         expect(stream).toHaveBeenCalledTimes(1);
-        expect(messageService.updateMessageError).toHaveBeenCalledTimes(stopped ? 0 : 1);
-        if (stopped) expect(result?.error).toBeUndefined();
+        expect(messageService.updateMessageError).toHaveBeenCalledTimes(stopped && abort ? 0 : 1);
+        if (stopped && abort) expect(result?.error).toBeUndefined();
+        if (!abort) expect(result?.error).toBe('provider failed');
       },
     );
 

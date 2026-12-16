@@ -79,10 +79,7 @@ export const createChatStoreToolCallMessageAdapter = ({
   messageAgentId,
   messageGroupId,
 }: CreateMessageAdapterInput): MessagePort => {
-  // Once submitted, a write can commit even if the user stops the run. Keep its
-  // acknowledgement so cancellation updates only a prepared, unfinished row.
   let preparation: ReturnType<typeof messageService.ensureToolMessage> | undefined;
-  let resultWrite: ReturnType<typeof messageService.commitToolResult> | undefined;
   const preparedLocally = new Set<string>();
   const projectedExecutions = new Set<string>();
   const committedResults = new Map<string, BuiltinToolResult & { content: string }>();
@@ -90,12 +87,25 @@ export const createChatStoreToolCallMessageAdapter = ({
   const key = messageMapKey(context);
 
   return {
-    cancelPrepared: async (messageId, operationId) => {
-      if (!preparation || (await preparation).id !== messageId) return;
-      if (resultWrite && (await resultWrite.catch(() => undefined))) return;
+    cancelPrepared: async (messageId, operationId, reason) => {
+      // A failed acknowledgement does not undo a completed tool execution.
+      if (!preparation || projectedExecutions.size) return;
+      const prepared = await preparation.catch(() => undefined);
+      if (prepared ? prepared.id !== messageId : !preparedLocally.has(messageId)) return;
       await get().optimisticUpdateToolMessage(
         messageId,
-        { content: 'Tool execution was cancelled by user.', intervention: { status: 'aborted' } },
+        reason === 'batch'
+          ? {
+              content: 'Tool execution interrupted because another tool in the batch failed.',
+              pluginError: {
+                type: 'ToolBatchInterrupted',
+                message: 'Another tool in the batch failed.',
+              },
+            }
+          : {
+              content: 'Tool execution was cancelled by user.',
+              intervention: { status: 'aborted' },
+            },
         { operationId },
         { returnUpdatedMessage: true },
       );
@@ -281,12 +291,11 @@ export const createChatStoreToolCallMessageAdapter = ({
       const pending =
         tracked ?? trackMessageWrite(key, messageId, get().dbMessagesMap?.[key] ?? []);
       try {
-        resultWrite = messageService.commitToolResult({
+        const acknowledgement = await messageService.commitToolResult({
           executionAttemptId,
           id: messageId,
           result: committedResult,
         });
-        const acknowledgement = await resultWrite;
         throwIfAborted(signal);
         if (acknowledgement.id !== messageId) {
           throw new Error(

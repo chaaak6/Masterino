@@ -1,6 +1,7 @@
 'use client';
 
 import { Flexbox, Icon, Tabs } from '@lobehub/ui';
+import { Button } from '@lobehub/ui/base-ui';
 import { cssVar } from 'antd-style';
 import isEqual from 'fast-deep-equal';
 import {
@@ -44,7 +45,7 @@ const Content = memo<ContentProps>(({ id }) => {
 
   const allModels = useAiInfraStore(aiModelSelectors.filteredAiProviderModelList, isEqual);
 
-  const { isLoading } = useFetchAiProviderModels(id);
+  const { error, isLoading, mutate } = useFetchAiProviderModels(id);
 
   // Count models by type (for all models, not just enabled)
   const modelCounts = useMemo(() => {
@@ -127,6 +128,14 @@ const Content = memo<ContentProps>(({ id }) => {
   const currentActiveTab = availableTabKeys.includes(activeTab) ? activeTab : 'all';
 
   if (isLoading) return <SkeletonList />;
+
+  if (error && isEmpty)
+    return (
+      <Flexbox align="center" gap={12} role="alert">
+        {t('providerModels.list.unavailable')}
+        <Button onClick={() => void mutate()}>{t('common:retry')}</Button>
+      </Flexbox>
+    );
 
   if (isSearching) return <SearchResult />;
 

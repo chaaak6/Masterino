@@ -1231,8 +1231,11 @@ export class StreamingExecutorActionImpl {
           await this.#get().refreshMessages(context);
         }
 
-        // A stopped tool can reject the step. Resolve cancellation before persisting its events.
-        if (this.#get().operations[operationId]?.status === 'cancelled') {
+        // Stop can race a real provider failure. Only discard cancellation errors.
+        const failed = result.events.some(
+          (event) => event.type === 'error' && event.error?.name !== 'AbortError',
+        );
+        if (this.#get().operations[operationId]?.status === 'cancelled' && !failed) {
           const stopped = await runtime.step(
             { ...state, error: undefined, status: 'interrupted' },
             result.nextContext ?? nextContext,
