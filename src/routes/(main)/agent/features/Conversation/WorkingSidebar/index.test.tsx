@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
+import { createContext, use } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import WorkingSidebar from './index';
@@ -9,11 +10,12 @@ const workspace = vi.hoisted(() => ({
   target: 'none',
   targetDeviceId: undefined as string | undefined,
 }));
+const WorkspaceContext = createContext(workspace);
 const panel = vi.hoisted(() => ({ showRightPanel: true, workingSidebarTab: 'files' }));
 const runtime = vi.hoisted(() => ({ agentDevice: undefined as string | undefined, local: false }));
 
 vi.mock('@/hooks/useEffectiveWorkspace', () => ({
-  useEffectiveWorkspace: () => workspace,
+  useEffectiveWorkspace: () => use(WorkspaceContext),
 }));
 vi.mock('@/const/version', () => ({
   get isDesktop() {
@@ -90,6 +92,21 @@ describe('Agent workspace file panel', () => {
     Object.assign(workspace, { cwd: '/workspace/docs', target: 'local' });
     render(<WorkingSidebar />);
     expect(screen.queryByRole('status', { hidden: true })).toBeNull();
+  });
+
+  it('resets file tree state when the directory or owning device changes', () => {
+    const sidebar = (cwd: string, targetDeviceId: string) => (
+      <WorkspaceContext value={{ cwd, target: 'device', targetDeviceId }}>
+        <WorkingSidebar />
+      </WorkspaceContext>
+    );
+    const view = render(sidebar('/repo', 'device-b'));
+    const first = screen.getByRole('status');
+    view.rerender(sidebar('/other', 'device-b'));
+    const second = screen.getByRole('status');
+    expect(second).not.toBe(first);
+    view.rerender(sidebar('/other', 'device-c'));
+    expect(screen.getByRole('status')).not.toBe(second);
   });
 
   it('opens files on the device associated with the active topic instead of the agent default', () => {

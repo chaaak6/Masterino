@@ -177,6 +177,7 @@ const AgentWorkingSidebar = memo(() => {
               <Files
                 active={!!expanded && activeTab === 'files'}
                 deviceId={remoteDeviceId}
+                key={JSON.stringify([remoteDeviceId, workingDirectory])}
                 workingDirectory={workingDirectory}
               />
             </Flexbox>

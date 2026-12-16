@@ -141,18 +141,9 @@ const Files = memo<FilesProps>(({ active = true, deviceId, workingDirectory }) =
     [nodes],
   );
 
-  const [expandedIds, setExpandedIds] = useState<string[]>([]);
-
-  // Skip resyncs when defaultExpandedIds is structurally unchanged so the user's expansions survive re-renders.
-  const prevDefaultRef = useRef<string[]>([]);
-  useEffect(() => {
-    if (!data) return;
-    const next = defaultExpandedIds.join('\0');
-    const prev = prevDefaultRef.current.join('\0');
-    if (next === prev) return;
-    prevDefaultRef.current = defaultExpandedIds;
-    setExpandedIds(defaultExpandedIds);
-  }, [data, defaultExpandedIds]);
+  // The tree unmounts while its index is inactive. Keep the user's expansion
+  // for this workspace, including an explicit collapse of every folder.
+  const [expandedIds = defaultExpandedIds, setExpandedIds] = useState<string[]>();
 
   const treeRef = useRef<ExplorerTreeHandle>(null);
 
@@ -291,7 +282,7 @@ const Files = memo<FilesProps>(({ active = true, deviceId, workingDirectory }) =
         <div className={styles.tree} style={treeStyleVars}>
           <ExplorerTree<ProjectFileIndexEntry>
             iconsColored
-            defaultExpandedIds={defaultExpandedIds}
+            expandedIds={expandedIds}
             getContextMenuItems={getContextMenuItems}
             gitStatus={gitStatus}
             iconSet="complete"
