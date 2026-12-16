@@ -56,6 +56,15 @@ const messagePayloadProjection = (message: CountContextTokensParams['messages'][
   reasoning: message.reasoning,
   role: message.role,
   toolCallId: message.tool_call_id,
+  toolResults:
+    message.role === 'assistantGroup' || message.role === 'supervisor'
+      ? message.children?.flatMap(
+          (child) =>
+            child.tools?.flatMap((tool) =>
+              tool.result ? [{ content: tool.result.content, id: tool.id }] : [],
+            ) ?? [],
+        )
+      : undefined,
   tools:
     message.role === 'assistant'
       ? message.tools?.map((tool) => ({
@@ -72,10 +81,12 @@ const fingerprintPayload = ({
   messages,
   providerMedia,
   tools,
-}: Pick<CountContextTokensParams, 'messages' | 'providerMedia' | 'tools'>): string =>
+}: Pick<CountContextTokensParams, 'providerMedia' | 'tools'> & {
+  messages: ReturnType<typeof messagePayloadProjection>[];
+}): string =>
   `ctx-v1-${Md5.hashStr(
     stableSerialize({
-      messages: messages.map(messagePayloadProjection),
+      messages,
       providerMedia: providerMedia?.map(({ estimatedTokens, id, messageId }) => ({
         estimatedTokens,
         id,
@@ -165,6 +176,7 @@ export const countContextTokens = ({
 }: CountContextTokensParams): ContextTokenAccounting => {
   const driftMultiplier = options?.driftMultiplier ?? DEFAULT_DRIFT_MULTIPLIER;
 
+  const projected = messages.map(messagePayloadProjection);
   const messageBreakdowns: MessageTokenBreakdown[] = messages.map((msg, index) => {
     const bySource: Partial<Record<TokenSourceType, number>> = {};
 
@@ -178,7 +190,7 @@ export const countContextTokens = ({
       bumpSource(bySource, 'content', recordedOutputTokens);
     } else {
       // Per-field estimation
-      bumpSource(bySource, 'content', estimate(projectProviderTextContent(msg.content)));
+      bumpSource(bySource, 'content', estimate(projected[index].content));
 
       // Tool calls: lobe stores these on `msg.tools` (NOT OpenAI's `tool_calls`)
       // We project to what's actually sent: id + apiName + arguments + type.
@@ -207,6 +219,12 @@ export const countContextTokens = ({
         const reasoningContent = typeof reasoning === 'string' ? reasoning : reasoning.content;
         bumpSource(bySource, 'reasoning', estimate(reasoningContent));
       }
+    }
+
+    // Folded usage covers assistant output. Tool responses are separate model inputs.
+    for (const result of projected[index].toolResults ?? []) {
+      bumpSource(bySource, 'content', estimate(result.content));
+      bumpSource(bySource, 'toolCallId', estimate(result.id));
     }
 
     // tool_call_id is sent regardless of fast-path (it's on `tool` role messages,
@@ -256,7 +274,7 @@ export const countContextTokens = ({
     bySource,
     driftMultiplier,
     messages: messageBreakdowns,
-    payloadFingerprint: fingerprintPayload({ messages, providerMedia, tools }),
+    payloadFingerprint: fingerprintPayload({ messages: projected, providerMedia, tools }),
     rawTotal,
     tools: toolBreakdowns,
   };

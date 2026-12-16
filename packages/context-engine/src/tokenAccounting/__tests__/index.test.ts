@@ -153,6 +153,48 @@ describe('countContextTokens', () => {
       },
     );
 
+    it.each(['assistantGroup', 'supervisor'] as const)(
+      'includes tool results exactly once when folding history into a %s',
+      (role) => {
+        const usage = { totalOutputTokens: 120 };
+        const tool = {
+          apiName: 'readFile',
+          arguments: '{}',
+          id: 'call-1',
+          identifier: 'files',
+          type: 'builtin' as const,
+        };
+        const content = '结算金额 3245 元。'.repeat(250);
+        const folded = (text: string) =>
+          countContextTokens({
+            messages: [
+              mkMsg({
+                role,
+                usage,
+                children: [
+                  {
+                    content: '正在核验',
+                    id: 'child',
+                    tools: [{ ...tool, result: { content: text, id: 'result' } }],
+                    usage,
+                  },
+                ],
+              }),
+            ],
+          });
+        const flat = countContextTokens({
+          messages: [
+            mkMsg({ role: 'assistant', tools: [tool], usage }),
+            mkMsg({ role: 'tool', content, tool_call_id: tool.id }),
+          ],
+        });
+
+        expect(folded(content).bySource).toEqual(flat.bySource);
+        expect(folded(content).messages[0].total).toBe(flat.rawTotal);
+        expect(folded(content).payloadFingerprint).not.toBe(folded('edited').payloadFingerprint);
+      },
+    );
+
     it('uses recorded usage.totalOutputTokens for assistant when present', () => {
       const r = countContextTokens({
         messages: [
