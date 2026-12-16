@@ -29,9 +29,16 @@ export const getRunCompressionIds = (
     ({ id, role }) =>
       id && !id.startsWith('tmp_') && role !== 'system' && (!requested || requested.has(id)),
   );
-  // A previous summary alone has nothing new to compress.
-  return sources.some(({ role }) => role !== 'compressedGroup')
-    ? [...new Set(sources.flatMap(getRunMessageIds))]
+  // History can reuse a checkpoint ending at an assistant without pending calls.
+  // Keep a trailing interrupted batch with the next turn when a complete prefix exists.
+  const end = sources.findLastIndex((row) => {
+    if (row.role === 'assistant') return !row.tools?.length;
+    const last = row.children?.at(-1);
+    return !!last && !last.tools?.length;
+  });
+  const prefix = end < 0 ? sources : sources.slice(0, end + 1);
+  return prefix.some(({ role }) => role !== 'compressedGroup')
+    ? [...new Set(prefix.flatMap(getRunMessageIds))]
     : [];
 };
 
