@@ -159,7 +159,6 @@ describe('ErrorMessageExtra', () => {
     render(
       <ErrorMessageExtra
         error={{ message: 'response.UnknownChatFetchError' }}
-        onRegenerate={retryGroup}
         data={{
           error: {
             body: { code: 'AGENT_HISTORY_UNAVAILABLE' },
@@ -167,6 +166,7 @@ describe('ErrorMessageExtra', () => {
           },
           id: 'saved-assistant',
         }}
+        onRegenerate={retryGroup}
       />,
     );
 
@@ -273,6 +273,25 @@ describe('ErrorMessageExtra', () => {
       expect(screen.getByText('dynamic')).toBeInTheDocument();
       expect(screen.queryByText(/context-budget:/)).toBeNull();
     });
+  });
+
+  it('renders the localized quota error for histories that saved an untranslated key', () => {
+    render(
+      <ErrorMessageExtra
+        error={{ message: '测试额度不足' }}
+        data={{
+          error: {
+            body: { message: '403 token quota is not enough' },
+            message: 'response.InsufficientQuota',
+            type: AgentRuntimeErrorType.InsufficientQuota,
+          },
+          id: 'quota-history',
+        }}
+      />,
+    );
+
+    expect(screen.getByText('测试额度不足')).toBeInTheDocument();
+    expect(screen.queryByText('response.InsufficientQuota')).toBeNull();
   });
 
   it('keeps the localized message for known error types even when a traceId exists', () => {

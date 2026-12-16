@@ -1,4 +1,4 @@
-import { getErrorCodeSpec } from '@lobechat/model-runtime';
+import { getRuntimeErrorMessageKey } from '@lobechat/fetch-sse/parseError';
 
 /**
  * Loose `t` shape that accepts any key / vars — the type-safe key inference in
@@ -25,9 +25,5 @@ export const getRuntimeErrorMessage = (
   vars?: Record<string, unknown>,
 ): string => {
   if (code === undefined || code === null || code === '') return '';
-  const key =
-    typeof code === 'string' && getErrorCodeSpec(code)
-      ? `modelRuntime:${code}`
-      : `response.${code}`;
-  return (t as LooseT)(key, vars);
+  return (t as LooseT)(getRuntimeErrorMessageKey(code), vars);
 };

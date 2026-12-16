@@ -54,6 +54,9 @@ const getRawErrorMessage = (error?: ChatMessageError | null) => {
     return error.body.message;
   }
 
+  // Older histories stored the missing translation key instead of a message.
+  if (error.message === `response.${error.type}`) return;
+
   if (typeof error.message === 'string' && error.message.trim()) {
     return error.message;
   }
