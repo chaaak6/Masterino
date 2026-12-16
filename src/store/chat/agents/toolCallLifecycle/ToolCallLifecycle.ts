@@ -99,6 +99,7 @@ export interface ToolCallLifecycleDependencies {
   };
   ids?: { createExecutionAttemptId: () => string };
   messages: {
+    cancelPrepared?: (messageId: string, operationId: string) => Promise<void>;
     /** Track renderer visibility from local execution through the final acknowledgement. */
     trackResultWrite?: (input: {
       executionAttemptId: string;
@@ -578,6 +579,13 @@ export class ToolCallLifecycle {
         command.signal?.aborted ||
         (error instanceof Error && error.name === 'AbortError') ||
         ownedOperationIds.some((operationId) => operations.get(operationId)?.signal.aborted);
+      if (cancelled && ownsRunReservation) {
+        void messages
+          .cancelPrepared?.(command.message.messageId, toolOperation.id)
+          .catch((cause) => {
+            console.warn('Could not save the stopped tool message', cause);
+          });
+      }
       if (cancelled && executionAttemptId) {
         markLocalToolRecoveryCancelled(command.message.messageId, executionAttemptId);
       }

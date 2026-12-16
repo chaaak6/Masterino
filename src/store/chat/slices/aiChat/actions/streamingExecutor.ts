@@ -1231,6 +1231,16 @@ export class StreamingExecutorActionImpl {
           await this.#get().refreshMessages(context);
         }
 
+        // A stopped tool can reject the step. Resolve cancellation before persisting its events.
+        if (this.#get().operations[operationId]?.status === 'cancelled') {
+          const stopped = await runtime.step(
+            { ...state, error: undefined, status: 'interrupted' },
+            result.nextContext ?? nextContext,
+          );
+          state = stopped.newState;
+          break;
+        }
+
         // Handle completion and error events
         for (const event of result.events) {
           switch (event.type) {
@@ -1301,28 +1311,6 @@ export class StreamingExecutorActionImpl {
               break;
             }
           }
-        }
-
-        // Check if operation was cancelled after step completion
-        const operationAfterStep = this.#get().operations[operationId];
-        if (operationAfterStep?.status === 'cancelled') {
-          log(
-            '[executeClientAgent] Operation cancelled after step %d, marking state as interrupted',
-            stepCount,
-          );
-
-          // Set state.status to 'interrupted' to trigger agent abort handling
-          state = { ...state, status: 'interrupted' };
-
-          // Let agent handle the abort (will clean up pending tools if needed)
-          // Use result.nextContext if available (e.g., llm_result with tool calls)
-          // otherwise fallback to current nextContext
-          const contextForAbort = result.nextContext || nextContext;
-          const abortResult = await runtime.step(state, contextForAbort);
-          state = abortResult.newState;
-
-          log('[executeClientAgent] Operation cancelled, stopping loop');
-          break;
         }
 
         // If no nextContext, stop execution

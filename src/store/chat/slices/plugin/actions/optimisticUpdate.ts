@@ -21,6 +21,7 @@ import { dbMessageSelectors, displayMessageSelectors } from '../../message/selec
  */
 export interface UpdateToolMessageParams {
   content?: string;
+  intervention?: { status: 'aborted' };
   /**
    * Metadata to attach to the tool message
    * Used to mark messages for special handling (e.g., agentCouncil for parallel display)
@@ -231,11 +232,20 @@ export class PluginOptimisticUpdateActionImpl {
     const { replaceMessages, internal_getConversationContext, internal_dispatchMessage } =
       this.#get();
 
-    const { content, metadata, pluginState, pluginError } = params;
+    const { content, intervention, metadata, pluginState, pluginError } = params;
 
     // Batch optimistic updates - update frontend immediately
     internal_dispatchMessage(
-      { id, type: 'updateMessage', value: { pluginState, content, metadata } },
+      {
+        id,
+        type: 'updateMessage',
+        value: {
+          pluginState,
+          content,
+          metadata,
+          ...(intervention && { pluginIntervention: intervention }),
+        },
+      },
       context,
     );
 
@@ -252,12 +262,7 @@ export class PluginOptimisticUpdateActionImpl {
 
     // Use single API call to update all fields in one transaction
     // This prevents race conditions that occurred with multiple parallel requests
-    const result = await messageService.updateToolMessage(
-      id,
-      { content, metadata, pluginError, pluginState },
-      ctx,
-      options,
-    );
+    const result = await messageService.updateToolMessage(id, params, ctx, options);
     if (context?.requireAcknowledgement && !result?.success) {
       throw new Error('Tool message update was not acknowledged');
     }

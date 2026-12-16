@@ -6,6 +6,7 @@ import {
   createAssistantMessage,
   createMockStore,
   createResolveAbortedToolsInstruction,
+  createToolMessage,
 } from './fixtures';
 import { createInitialState, createTestContext, executeWithMockContext } from './helpers';
 
@@ -31,7 +32,7 @@ describe('resolve_aborted_tools executor', () => {
       const state = createInitialState({ operationId: 'test-session' });
 
       // When
-      const result = await executeWithMockContext({
+      await executeWithMockContext({
         executor: 'resolve_aborted_tools',
         instruction,
         state,
@@ -55,6 +56,38 @@ describe('resolve_aborted_tools executor', () => {
         expect.objectContaining({
           operationId: expect.any(String),
         }),
+      );
+    });
+
+    it('only fills missing calls when the interrupted batch already created tool rows', async () => {
+      const mockStore = createMockStore();
+      const context = createTestContext();
+      const calls = ['started', 'not-started'].map(
+        (id): ChatToolPayload => ({
+          id,
+          identifier: 'lobe-web-browsing',
+          apiName: 'search',
+          arguments: '{}',
+          type: 'default',
+        }),
+      );
+      mockStore.dbMessagesMap[context.messageKey] = [
+        createToolMessage({ parentId: 'current', tool_call_id: 'started' }),
+        createToolMessage({ parentId: 'older', tool_call_id: 'not-started' }),
+      ];
+
+      await executeWithMockContext({
+        executor: 'resolve_aborted_tools',
+        context,
+        mockStore,
+        instruction: createResolveAbortedToolsInstruction(calls, 'current'),
+        state: createInitialState(),
+      });
+
+      expect(mockStore.optimisticCreateMessage).toHaveBeenCalledTimes(1);
+      expect(mockStore.optimisticCreateMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ parentId: 'current', tool_call_id: 'not-started' }),
+        expect.anything(),
       );
     });
 
@@ -91,7 +124,7 @@ describe('resolve_aborted_tools executor', () => {
       const state = createInitialState();
 
       // When
-      const result = await executeWithMockContext({
+      await executeWithMockContext({
         executor: 'resolve_aborted_tools',
         instruction,
         state,
@@ -367,7 +400,7 @@ describe('resolve_aborted_tools executor', () => {
       const context = createTestContext();
       const instruction = createResolveAbortedToolsInstruction();
       const state = createInitialState({ status: 'waiting_for_human' });
-      const originalState = JSON.parse(JSON.stringify(state));
+      const originalState = structuredClone(state);
 
       // When
       const result = await executeWithMockContext({
@@ -480,7 +513,7 @@ describe('resolve_aborted_tools executor', () => {
       const state = createInitialState();
 
       // When
-      const result = await executeWithMockContext({
+      await executeWithMockContext({
         executor: 'resolve_aborted_tools',
         instruction,
         state,

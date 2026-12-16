@@ -486,6 +486,10 @@ describe('ConversationControl actions', () => {
 
       expect(result.current.operations[operationId!].status).toBe('cancelled');
       expect(mockSetJSONState).toHaveBeenCalledWith(editorState);
+
+      // Stopping a later generation must not restore a previous send's draft.
+      act(() => result.current.cancelSendMessageInServer());
+      expect(mockSetJSONState).toHaveBeenCalledTimes(1);
     });
 
     it('should cancel operation for specified topic ID', () => {

@@ -561,6 +561,55 @@ describe('ConversationLifecycle actions', () => {
         expect(result.current.executeClientAgent).not.toHaveBeenCalled();
       });
 
+      it('closes a committed placeholder when Stop wins the race with the send acknowledgement', async () => {
+        const store = useChatStore.getState();
+        const context = { ...createTestContext(), topicId: TEST_IDS.TOPIC_ID };
+        vi.spyOn(aiChatService, 'sendMessageInServer').mockImplementation(async () => {
+          store.cancelOperations({ type: 'sendMessage', status: 'running' });
+          return {
+            assistantMessageId: TEST_IDS.ASSISTANT_MESSAGE_ID,
+            isCreateNewTopic: false,
+            messages: [
+              createMockMessage({ id: TEST_IDS.USER_MESSAGE_ID, role: 'user' }),
+              createMockMessage({
+                id: TEST_IDS.ASSISTANT_MESSAGE_ID,
+                role: 'assistant',
+                content: '...',
+              }),
+            ],
+            topicId: TEST_IDS.TOPIC_ID,
+            userMessageId: TEST_IDS.USER_MESSAGE_ID,
+          };
+        });
+
+        await store.sendMessage({ context, message: 'Stop after commit' });
+
+        expect(store.executeClientAgent).not.toHaveBeenCalled();
+        expect(messageService.updateMessage).toHaveBeenCalledWith(
+          TEST_IDS.ASSISTANT_MESSAGE_ID,
+          { content: '', metadata: { finishType: 'abort' } },
+          expect.objectContaining({ topicId: TEST_IDS.TOPIC_ID }),
+          { returnUpdatedMessage: true },
+        );
+      });
+
+      it('does not report a failed send when Stop cancels message persistence', async () => {
+        const store = useChatStore.getState();
+        const failed = vi.spyOn(store, 'failOperation');
+        const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+        vi.spyOn(aiChatService, 'sendMessageInServer').mockImplementation(async () => {
+          store.cancelOperations({ type: 'sendMessage', status: 'running' });
+          throw new TRPCClientError('This operation was aborted');
+        });
+
+        await store.sendMessage({ context: createTestContext(), message: 'Stop while sending' });
+
+        expect(aiChatService.sendMessageInServer).toHaveBeenCalledOnce();
+        expect(failed).not.toHaveBeenCalled();
+        expect(error).not.toHaveBeenCalled();
+        expect(store.executeClientAgent).not.toHaveBeenCalled();
+      });
+
       it('should restore the pre-send editor snapshot when server send fails', async () => {
         const { result } = renderHook(() => useChatStore());
         const inputEditorState = {

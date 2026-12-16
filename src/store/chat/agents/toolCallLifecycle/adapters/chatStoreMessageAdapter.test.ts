@@ -216,7 +216,6 @@ describe('createChatStoreToolCallMessageAdapter', () => {
           thoughtSignature: 'signed-thought',
         }),
       }),
-      { signal },
     );
   });
 
@@ -260,7 +259,6 @@ describe('createChatStoreToolCallMessageAdapter', () => {
     ).toBeUndefined();
     expect(messageService.ensureToolMessage).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'tool-message-existing', mode: 'confirm-existing' }),
-      expect.any(Object),
     );
   });
 
@@ -316,14 +314,11 @@ describe('createChatStoreToolCallMessageAdapter', () => {
       { operationId: input.operationId },
     );
     expect(messageService.commitToolResult).toHaveBeenCalledTimes(2);
-    expect(messageService.commitToolResult).toHaveBeenLastCalledWith(
-      {
-        executionAttemptId: 'execution-1',
-        id: 'tool-message-1',
-        result: { content: 'archived result', state: { value: 1 }, success: true },
-      },
-      { signal: input.signal },
-    );
+    expect(messageService.commitToolResult).toHaveBeenLastCalledWith({
+      executionAttemptId: 'execution-1',
+      id: 'tool-message-1',
+      result: { content: 'archived result', state: { value: 1 }, success: true },
+    });
   });
 
   it('projects the committed failure after a refresh between commit attempts', async () => {
@@ -397,7 +392,6 @@ describe('createChatStoreToolCallMessageAdapter', () => {
 
     expect(messageService.commitToolResult).toHaveBeenCalledWith(
       expect.objectContaining({ result: { content: 'raw result', success: true } }),
-      { signal },
     );
   });
 

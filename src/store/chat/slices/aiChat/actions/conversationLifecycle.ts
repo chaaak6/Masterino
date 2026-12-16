@@ -771,6 +771,23 @@ export class ConversationLifecycleActionImpl {
       inputSendErrorMsg: undefined,
     });
 
+    const finishStoppedSend = async (saved: SendMessageServerResponse) => {
+      const target = {
+        agentId: operationContext.agentId,
+        groupId: operationContext.groupId,
+        threadId: saved.createdThreadId ?? operationContext.threadId,
+        topicId: saved.topicId,
+      };
+      await messageService.updateMessage(
+        saved.assistantMessageId,
+        { content: '', metadata: { finishType: 'abort' } },
+        target,
+        { returnUpdatedMessage: true },
+      );
+      await this.#get().refreshMessages(target);
+      return undefined;
+    };
+
     // ── External agent mode: delegate to heterogeneous agent CLI (desktop only) ──
     // Per-agent heterogeneousProvider config takes priority over the global gateway mode.
     if (runtimeType === 'hetero' && heterogeneousProvider) {
@@ -847,6 +864,7 @@ export class ConversationLifecycleActionImpl {
           abortController,
         );
       } catch (e) {
+        if (abortController.signal.aborted) return;
         console.error('[HeterogeneousAgent] Failed to persist messages:', e);
         this.#get().failOperation(operationId, {
           message: e instanceof Error ? e.message : 'Unknown error',
@@ -909,6 +927,8 @@ export class ConversationLifecycleActionImpl {
         { ids: [tempId, tempAssistantId], type: 'deleteMessages' },
         { operationId },
       );
+
+      if (abortController.signal.aborted) return finishStoppedSend(heteroData);
 
       // Complete sendMessage operation, start ACP execution as child operation
       this.#get().completeOperation(operationId);
@@ -1240,6 +1260,7 @@ export class ConversationLifecycleActionImpl {
         }
       }
     } catch (e) {
+      if (abortController.signal.aborted) return;
       console.error(e);
       // Fail operation on error
       this.#get().failOperation(operationId, {
@@ -1248,16 +1269,12 @@ export class ConversationLifecycleActionImpl {
       });
 
       if (e instanceof TRPCClientError) {
-        const isAbort = e.message.includes('aborted') || e.name === 'AbortError';
-        // Check if error is due to cancellation
-        if (!isAbort) {
-          this.#get().updateOperationMetadata(operationId, { inputSendErrorMsg: e.message });
-          const op = this.#get().operations[operationId];
-          if (op?.metadata.inputEditorTempState) {
-            this.#get().mainInputEditor?.setJSONState(op.metadata.inputEditorTempState);
-          } else {
-            this.#get().mainInputEditor?.setDocument('markdown', message);
-          }
+        this.#get().updateOperationMetadata(operationId, { inputSendErrorMsg: e.message });
+        const op = this.#get().operations[operationId];
+        if (op?.metadata.inputEditorTempState) {
+          this.#get().mainInputEditor?.setJSONState(op.metadata.inputEditorTempState);
+        } else {
+          this.#get().mainInputEditor?.setDocument('markdown', message);
         }
       }
     } finally {
@@ -1280,6 +1297,7 @@ export class ConversationLifecycleActionImpl {
     }
 
     if (!data) return;
+    if (abortController.signal.aborted) return finishStoppedSend(data);
 
     if (data.topicId) this.#get().internal_updateTopicLoading(data.topicId, true);
 

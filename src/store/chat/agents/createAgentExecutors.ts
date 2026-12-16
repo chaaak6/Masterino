@@ -1203,36 +1203,6 @@ export const createAgentExecutors = (context: {
           get: context.get,
           messageAgentId: getEffectiveAgentId(),
           messageGroupId: assistantMessage?.groupId,
-          onOperationStart: (operation) => {
-            if (operation.type !== 'createToolMessage' && operation.type !== 'executeToolCall') {
-              return;
-            }
-
-            context.get().onOperationCancel(operation.id, async () => {
-              log(
-                '[%s][call_tool] %s cancelled; projecting aborted tool message',
-                sessionLogId,
-                operation.type,
-              );
-              await Promise.allSettled([
-                context
-                  .get()
-                  .optimisticUpdateMessageContent(
-                    toolMessageId,
-                    'Tool execution was cancelled by user.',
-                    undefined,
-                    { operationId: operation.id },
-                  ),
-                context
-                  .get()
-                  .optimisticUpdateMessagePlugin(
-                    toolMessageId,
-                    { intervention: { status: 'aborted' } },
-                    { operationId: operation.id },
-                  ),
-              ]);
-            });
-          },
         });
 
         log(
@@ -1658,8 +1628,15 @@ export const createAgentExecutors = (context: {
       // Get effective agentId (subAgentId for group orchestration)
       const effectiveAgentId = getEffectiveAgentId();
 
-      // Create tool messages for each aborted tool
+      // Started tools already own their rows and mark them aborted on cancellation.
+      const messages = context.get().dbMessagesMap[context.messageKey] ?? [];
+      const existing = new Set(
+        messages
+          .filter((message) => message.role === 'tool' && message.parentId === parentMessageId)
+          .map((message) => message.tool_call_id),
+      );
       await pMap(toolsCalling, async (toolPayload) => {
+        if (existing.has(toolPayload.id)) return;
         const toolName = `${toolPayload.identifier}/${toolPayload.apiName}`;
         log(
           '[%s][resolve_aborted_tools] Creating aborted tool message for %s',

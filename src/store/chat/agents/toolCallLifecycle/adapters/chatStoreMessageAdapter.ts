@@ -79,6 +79,10 @@ export const createChatStoreToolCallMessageAdapter = ({
   messageAgentId,
   messageGroupId,
 }: CreateMessageAdapterInput): MessagePort => {
+  // Once submitted, a write can commit even if the user stops the run. Keep its
+  // acknowledgement so cancellation updates only a prepared, unfinished row.
+  let preparation: ReturnType<typeof messageService.ensureToolMessage> | undefined;
+  let resultWrite: ReturnType<typeof messageService.commitToolResult> | undefined;
   const preparedLocally = new Set<string>();
   const projectedExecutions = new Set<string>();
   const committedResults = new Map<string, BuiltinToolResult & { content: string }>();
@@ -86,6 +90,16 @@ export const createChatStoreToolCallMessageAdapter = ({
   const key = messageMapKey(context);
 
   return {
+    cancelPrepared: async (messageId, operationId) => {
+      if (!preparation || (await preparation).id !== messageId) return;
+      if (resultWrite && (await resultWrite.catch(() => undefined))) return;
+      await get().optimisticUpdateToolMessage(
+        messageId,
+        { content: 'Tool execution was cancelled by user.', intervention: { status: 'aborted' } },
+        { operationId },
+        { returnUpdatedMessage: true },
+      );
+    },
     trackResultWrite: ({ executionAttemptId, messageId, parentMessageId }) => {
       const pending = trackMessageWrite(
         key,
@@ -131,40 +145,37 @@ export const createChatStoreToolCallMessageAdapter = ({
       }
       throwIfAborted(signal);
 
-      const acknowledgement = await messageService.ensureToolMessage(
-        {
-          agentId,
-          groupId,
-          id: messageId,
-          mode: projectLocally ? 'create-or-confirm' : 'confirm-existing',
-          parentMessageId,
-          threadId: messageContext.threadId,
-          toolCall: {
-            apiName: toolCall.apiName,
-            arguments: toolCall.arguments,
-            executor: toolCall.executor,
-            identifier: toolCall.identifier,
-            intervention: toolCall.intervention,
-            // Reconciliation backfills the tool row itself for display. That
-            // derived pointer was absent from the original execution intent.
-            result_msg_id:
-              toolCall.result_msg_id === messageId ? undefined : toolCall.result_msg_id,
-            // The builtin registry supplies this on first execution; the DB
-            // plugin projection omits it on approval resume. Keep the exact
-            // local-system origin stable across both paths.
-            source:
-              toolCall.source ??
-              (toolCall.type === 'builtin' && toolCall.identifier === 'lobe-local-system'
-                ? 'builtin'
-                : undefined),
-            thoughtSignature: toolCall.thoughtSignature,
-            toolCallId: toolCall.id,
-            type: toolCall.type,
-          },
-          topicId: messageContext.topicId,
+      preparation = messageService.ensureToolMessage({
+        agentId,
+        groupId,
+        id: messageId,
+        mode: projectLocally ? 'create-or-confirm' : 'confirm-existing',
+        parentMessageId,
+        threadId: messageContext.threadId,
+        toolCall: {
+          apiName: toolCall.apiName,
+          arguments: toolCall.arguments,
+          executor: toolCall.executor,
+          identifier: toolCall.identifier,
+          intervention: toolCall.intervention,
+          // Reconciliation backfills the tool row itself for display. That
+          // derived pointer was absent from the original execution intent.
+          result_msg_id: toolCall.result_msg_id === messageId ? undefined : toolCall.result_msg_id,
+          // The builtin registry supplies this on first execution; the DB
+          // plugin projection omits it on approval resume. Keep the exact
+          // local-system origin stable across both paths.
+          source:
+            toolCall.source ??
+            (toolCall.type === 'builtin' && toolCall.identifier === 'lobe-local-system'
+              ? 'builtin'
+              : undefined),
+          thoughtSignature: toolCall.thoughtSignature,
+          toolCallId: toolCall.id,
+          type: toolCall.type,
         },
-        { signal },
-      );
+        topicId: messageContext.topicId,
+      });
+      const acknowledgement = await preparation;
       throwIfAborted(signal);
 
       return {
@@ -270,10 +281,12 @@ export const createChatStoreToolCallMessageAdapter = ({
       const pending =
         tracked ?? trackMessageWrite(key, messageId, get().dbMessagesMap?.[key] ?? []);
       try {
-        const acknowledgement = await messageService.commitToolResult(
-          { executionAttemptId, id: messageId, result: committedResult },
-          { signal },
-        );
+        resultWrite = messageService.commitToolResult({
+          executionAttemptId,
+          id: messageId,
+          result: committedResult,
+        });
+        const acknowledgement = await resultWrite;
         throwIfAborted(signal);
         if (acknowledgement.id !== messageId) {
           throw new Error(

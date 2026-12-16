@@ -502,6 +502,8 @@ describe('ToolCallLifecycle', () => {
   it('cancels promptly but reserves the message until a non-cooperative executor settles', async () => {
     const { calls, dependencies, operations } = createHarness();
     const batchController = new AbortController();
+    // The database may acknowledge the stop after the next turn has already started.
+    dependencies.messages.cancelPrepared = vi.fn(() => new Promise<void>(() => {}));
     let executionCount = 0;
     let settleFirstExecution!: (result: { content: string; success: true }) => void;
     dependencies.executor.execute = async () => {
@@ -538,6 +540,7 @@ describe('ToolCallLifecycle', () => {
     batchController.abort(new Error('sibling lifecycle failed'));
 
     await expect(promise).rejects.toThrow('sibling lifecycle failed');
+    expect(dependencies.messages.cancelPrepared).toHaveBeenCalledTimes(1);
     expect([...operations.values()].map(({ status }) => status)).toEqual([
       'cancelled',
       'completed',
