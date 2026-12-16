@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
     AUTH_DISABLE_EMAIL_SIGNUP: false,
   },
   createAuth: vi.fn((options?: unknown) => ({ dynamicAuth: true, options })),
+  resolveIdentifier: vi.fn(),
   get: vi.fn<RouteHandler>(async () => Response.json({ ok: true })),
   post: vi.fn<RouteHandler>(async () => Response.json({ ok: true })),
 }));
@@ -26,6 +27,10 @@ vi.mock('better-auth/next-js', () => ({
 vi.mock('@/auth', () => ({
   auth: {},
   createAuth: mocks.createAuth,
+}));
+
+vi.mock('@/libs/better-auth/loginIdentifier', () => ({
+  resolveLoginIdentifier: mocks.resolveIdentifier,
 }));
 
 vi.mock('@/envs/auth', () => ({
@@ -106,6 +111,38 @@ describe('/api/auth/[...all] route', () => {
       password: 'secret',
     });
     expect(mocks.post).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['sign-in/email', 'request-password-reset', 'send-verification-email'])(
+    'keeps the resolved address inside the auth handler for %s',
+    async (path) => {
+      mocks.resolveIdentifier.mockResolvedValueOnce('linked@example.org');
+      const body = { email: 'matt', callbackURL: '/' };
+      const request = new Request('https://localhost/api/auth/' + path, {
+        body: JSON.stringify(body),
+        headers: { 'Content-Type': 'application/json', 'Content-Length': '99' },
+        method: 'POST',
+      }) as NextRequest;
+      const response = await POST(request);
+      const forwarded = mocks.post.mock.calls[0][0];
+
+      expect(mocks.resolveIdentifier).toHaveBeenCalledWith('matt');
+      expect(forwarded.method).toBe('POST');
+      expect(forwarded.headers.has('content-length')).toBe(false);
+      await expect(forwarded.json()).resolves.toEqual({ ...body, email: 'linked@example.org' });
+      await expect(response.json()).resolves.toEqual({ ok: true });
+    },
+  );
+
+  it('does not resolve usernames for registration', async () => {
+    await POST(
+      new Request('https://localhost/api/auth/sign-up/email', {
+        body: JSON.stringify({ email: 'matt' }),
+        headers: { 'Content-Type': 'application/json' },
+        method: 'POST',
+      }) as NextRequest,
+    );
+    expect(mocks.resolveIdentifier).not.toHaveBeenCalled();
   });
 
   it('delegates non-JSON auth requests to Better Auth', async () => {

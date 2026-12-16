@@ -6,6 +6,7 @@ metadata:
     app.kubernetes.io/name: masterino
     app.kubernetes.io/part-of: masterino
   annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: 'true'
     nginx.ingress.kubernetes.io/proxy-body-size: '100m'
     nginx.ingress.kubernetes.io/proxy-read-timeout: '300'
     nginx.ingress.kubernetes.io/proxy-send-timeout: '300'

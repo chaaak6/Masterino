@@ -11,7 +11,7 @@
     "@lobechat/model-runtime": "workspace:*",
     "@lobechat/types": "workspace:*",
     "debug": "^4.4.3",
-    "drizzle-orm": "^0.45.1",
+    "drizzle-orm": "^0.45.2",
     "formidable": "^3.5.0",
     "hono": "^4.11.1",
     "js-sha256": "^0.11.1",

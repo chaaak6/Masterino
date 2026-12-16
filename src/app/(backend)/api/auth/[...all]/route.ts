@@ -3,6 +3,7 @@ import type { NextRequest } from 'next/server';
 
 import { auth, createAuth } from '@/auth';
 import { authEnv } from '@/envs/auth';
+import { resolveLoginIdentifier } from '@/libs/better-auth/loginIdentifier';
 import { getRequestOrigin, isDynamicRequestOriginEnabled } from '@/libs/url/requestOrigin';
 
 const jsonContentTypeRegex = /^application\/(?:[a-z0-9.+-]*\+)?json/i;
@@ -70,20 +71,43 @@ const clearLegacySessionDataCookies = (request: Request, response: Response) => 
   });
 };
 
+const identifierPaths = new Set([
+  '/api/auth/sign-in/email',
+  '/api/auth/request-password-reset',
+  '/api/auth/send-verification-email',
+]);
+
 /**
  * better-call currently treats Request.json() SyntaxError as a server error.
  * Validate JSON bodies at the route boundary so malformed client payloads stay 400s.
  */
-const validateJsonBody = async (request: Request) => {
+const prepareAuthRequest = async (request: Request, pathname: string) => {
   const contentType = request.headers.get('content-type') || '';
-  if (!request.body || !jsonContentTypeRegex.test(contentType)) return;
+  if (!request.body || !jsonContentTypeRegex.test(contentType)) return request;
 
+  let body;
   try {
-    await request.clone().json();
+    body = await request.clone().json();
   } catch (error) {
     if (error instanceof SyntaxError) return malformedJsonResponse();
     throw error;
   }
+
+  if (
+    !identifierPaths.has(pathname) ||
+    typeof body?.email !== 'string' ||
+    !/^\w{1,64}$/.test(body.email)
+  )
+    return request;
+
+  const email = await resolveLoginIdentifier(body.email);
+  const headers = new Headers(request.headers);
+  headers.delete('content-length');
+  return new Request(request, {
+    body: JSON.stringify({ ...body, email }),
+    headers,
+    method: 'POST',
+  });
 };
 
 export const GET = async (request: NextRequest) =>
@@ -104,8 +128,9 @@ export const POST = async (request: NextRequest) => {
     );
   }
 
-  const invalidJsonResponse = await validateJsonBody(request);
-  if (invalidJsonResponse) return clearLegacySessionDataCookies(request, invalidJsonResponse);
+  const prepared = await prepareAuthRequest(request, pathname);
+  if (prepared instanceof Response) return clearLegacySessionDataCookies(request, prepared);
 
-  return clearLegacySessionDataCookies(request, await getHandler(request).POST(request));
+  const response = await getHandler(request).POST(prepared);
+  return clearLegacySessionDataCookies(request, response);
 };

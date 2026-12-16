@@ -4,8 +4,6 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 
-import type { CheckUserResponseData } from '@/app/(backend)/api/auth/check-user/route';
-import type { ResolveUsernameResponseData } from '@/app/(backend)/api/auth/resolve-username/route';
 import { useBusinessSignin } from '@/business/client/hooks/useBusinessSignin';
 import { message } from '@/components/AntdStaticMethods';
 import { useAuthServerConfigStore } from '@/features/AuthShell';
@@ -25,11 +23,6 @@ interface SignInFormValues {
   password: string;
 }
 
-interface ResolvedEmailResult {
-  email: string;
-  identifierType: 'email' | 'username';
-}
-
 export const useSignIn = () => {
   const { t } = useTranslation('auth');
   const navigate = useNavigate();
@@ -46,7 +39,6 @@ export const useSignIn = () => {
   const [socialLoading, setSocialLoading] = useState<string | null>(null);
   const [step, setStep] = useState<Step>('email');
   const [email, setEmail] = useState('');
-  const [isSocialOnly, setIsSocialOnly] = useState(false);
   const [lastAuthProvider] = useState(() => {
     try {
       return localStorage.getItem(LAST_AUTH_PROVIDER_KEY);
@@ -74,126 +66,40 @@ export const useSignIn = () => {
     }
   }, [searchParams, serverConfigInit]);
 
-  const handleSendMagicLink = async (targetEmail?: string) => {
+  const handleSendMagicLink = async () => {
+    if (!enableMagicLink || !EMAIL_REGEX.test(email)) return;
+    setLoading(true);
     try {
-      const emailValue =
-        targetEmail ||
-        (await form
-          .validateFields(['email'])
-          .then((v) => v.email as string)
-          .catch(() => null));
-      if (!emailValue) return;
-
       const callbackUrl = searchParams.get('callbackUrl') || '/';
       const { error } = await signIn.magicLink({
         callbackURL: callbackUrl,
-        email: emailValue,
-        // First-time magic-link users are signups — land them on onboarding first
+        email,
         newUserCallbackURL: buildOnboardingRedirectUrl(callbackUrl),
       });
       if (error) {
-        message.error(error.message || t('betterAuth.signin.magicLinkError'));
+        message.error(t('betterAuth.signin.magicLinkError'));
         return;
       }
       message.success(t('betterAuth.signin.magicLinkSent'));
-    } catch (error) {
-      if (!(error as any)?.errorFields) {
-        console.error('Magic link error:', error);
-        message.error(t('betterAuth.signin.magicLinkError'));
-      }
-    }
-  };
-
-  const resolveEmailFromIdentifier = async (
-    identifier: string,
-  ): Promise<ResolvedEmailResult | null> => {
-    const trimmedIdentifier = identifier.trim();
-    if (!trimmedIdentifier) return null;
-
-    const isEmailIdentifier = EMAIL_REGEX.test(trimmedIdentifier);
-    if (isEmailIdentifier)
-      return { email: trimmedIdentifier.toLowerCase(), identifierType: 'email' };
-
-    if (!USERNAME_REGEX.test(trimmedIdentifier)) {
-      message.error(t('betterAuth.errors.emailInvalid'));
-      return null;
-    }
-
-    try {
-      const response = await fetch('/api/auth/resolve-username', {
-        body: JSON.stringify({ username: trimmedIdentifier }),
-        headers: { 'Content-Type': 'application/json' },
-        method: 'POST',
-      });
-      const data: ResolveUsernameResponseData = await response.json();
-      if (!response.ok || !data.exists || !data.email) {
-        message.error(t('betterAuth.errors.usernameNotRegistered'));
-        return null;
-      }
-      return { email: data.email, identifierType: 'username' };
-    } catch (error) {
-      console.error('Error resolving username:', error);
-      message.error(t('betterAuth.signin.error'));
-      return null;
-    }
-  };
-
-  const handleCheckUser = async (values: Pick<SignInFormValues, 'email'>) => {
-    setLoading(true);
-    await trackLoginOrSignupClicked({ spm: 'signin.email_step.submit' });
-
-    try {
-      const resolvedEmail = await resolveEmailFromIdentifier(values.email);
-      if (!resolvedEmail) return;
-
-      const { email: targetEmail, identifierType } = resolvedEmail;
-      const response = await fetch('/api/auth/check-user', {
-        body: JSON.stringify({ email: targetEmail }),
-        headers: { 'Content-Type': 'application/json' },
-        method: 'POST',
-      });
-      const data: CheckUserResponseData = await response.json();
-
-      if (!data.exists) {
-        if (identifierType === 'username') {
-          message.error(t('betterAuth.errors.usernameNotRegistered'));
-          return;
-        }
-        if (disableEmailSignup) {
-          message.error(t('betterAuth.errors.emailSignupDisabled'));
-          return;
-        }
-        const callbackUrl = searchParams.get('callbackUrl') || '/';
-        const signupParams = new URLSearchParams();
-        signupParams.set('email', targetEmail);
-        signupParams.set('callbackUrl', callbackUrl);
-        const utmSource = searchParams.get('utm_source');
-        if (utmSource) signupParams.set('utm_source', utmSource);
-        const referral = searchParams.get('referral');
-        if (referral) signupParams.set('referral', referral);
-        navigate(`/signup?${signupParams.toString()}`);
-        return;
-      }
-
-      setEmail(targetEmail);
-      if (data.hasPassword) {
-        setStep('password');
-        return;
-      }
-
-      if (enableMagicLink) {
-        await handleSendMagicLink(targetEmail);
-        return;
-      }
-
-      // User has no password and magic link is disabled, they can only sign in via social
-      setIsSocialOnly(true);
-    } catch (error) {
-      console.error('Error checking user:', error);
-      message.error(t('betterAuth.signin.error'));
+    } catch {
+      message.error(t('betterAuth.signin.magicLinkError'));
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleIdentifier = async (values: Pick<SignInFormValues, 'email'>) => {
+    const identifier = values.email.trim();
+    const isEmail = EMAIL_REGEX.test(identifier);
+    if (!isEmail && !USERNAME_REGEX.test(identifier)) {
+      message.error(t('betterAuth.errors.emailInvalid'));
+      return;
+    }
+
+    // Advance locally for every valid identifier, independent of account state.
+    setEmail(isEmail ? identifier.toLowerCase() : identifier);
+    setStep('password');
+    await trackLoginOrSignupClicked({ spm: 'signin.email_step.submit' });
   };
 
   const handleSignIn = async (values: Pick<SignInFormValues, 'password'>) => {
@@ -206,7 +112,6 @@ export const useSignIn = () => {
         { callbackURL: callbackUrl, email, password: values.password },
         {
           onError: (ctx) => {
-            console.error('Sign in error:', ctx.error);
             if (ctx.error.status === 403) {
               navigate(
                 `/verify-email?email=${encodeURIComponent(email)}&callbackUrl=${encodeURIComponent(callbackUrl)}`,
@@ -221,7 +126,7 @@ export const useSignIn = () => {
       );
 
       if (result.error && result.error.status !== 403) {
-        message.error(result.error.message || t('betterAuth.signin.error'));
+        message.error(t('betterAuth.signin.error'));
       }
     } catch (error) {
       console.error('Sign in error:', error);
@@ -284,14 +189,13 @@ export const useSignIn = () => {
   const handleBackToEmail = () => {
     setStep('email');
     setEmail('');
-    setIsSocialOnly(false);
   };
 
   const handleGoToSignup = () => {
     const currentEmail = form.getFieldValue('email');
     const callbackUrl = searchParams.get('callbackUrl') || '/';
     const params = new URLSearchParams();
-    if (currentEmail) params.set('email', currentEmail);
+    if (currentEmail && EMAIL_REGEX.test(currentEmail)) params.set('email', currentEmail);
     params.set('callbackUrl', callbackUrl);
     const utmSource = searchParams.get('utm_source');
     if (utmSource) params.set('utm_source', utmSource);
@@ -304,10 +208,14 @@ export const useSignIn = () => {
 
   const handleForgotPassword = async () => {
     try {
-      await requestPasswordReset({
+      const result = await requestPasswordReset({
         email,
         redirectTo: `/reset-password?email=${encodeURIComponent(email)}`,
       });
+      if (result?.error) {
+        message.error(t('betterAuth.signin.forgotPasswordError'));
+        return;
+      }
       message.success(t('betterAuth.signin.forgotPasswordSent'));
     } catch {
       message.error(t('betterAuth.signin.forgotPasswordError'));
@@ -329,12 +237,12 @@ export const useSignIn = () => {
     email,
     form,
     handleBackToEmail,
-    handleCheckUser,
+    handleIdentifier,
     handleForgotPassword,
     handleGoToSignup,
     handleSignIn,
     handleSocialSignIn,
-    isSocialOnly,
+    sendMagicLink: enableMagicLink && EMAIL_REGEX.test(email) ? handleSendMagicLink : undefined,
     lastAuthProvider,
     loading,
     oAuthSSOProviders: sortedProviders,

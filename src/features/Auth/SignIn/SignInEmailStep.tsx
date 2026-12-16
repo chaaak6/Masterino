@@ -2,7 +2,6 @@ import { BRANDING_NAME } from '@lobechat/business-const';
 import { Alert, Button, Flexbox, Icon, Input, Skeleton, Text } from '@lobehub/ui';
 import { type FormInstance, type InputRef } from 'antd';
 import { Badge, Divider, Form } from 'antd';
-import { createStaticStyles } from 'antd-style';
 import { ChevronRight, Mail } from 'lucide-react';
 import { type CSSProperties, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -11,16 +10,8 @@ import AuthIcons from '@/components/AuthIcons';
 import AuthCard from '@/features/AuthCard';
 import { AuthAgreement } from '@/features/AuthShell';
 
-const styles = createStaticStyles(({ css, cssVar }) => ({
-  setPasswordLink: css`
-    cursor: pointer;
-    color: ${cssVar.colorPrimary};
-    text-decoration: underline;
-  `,
-}));
-
 export const EMAIL_REGEX = /^[^\s@]+@[^\s@][^\s.@]*\.[^\s@]+$/;
-export const USERNAME_REGEX = /^\w+$/;
+export const USERNAME_REGEX = /^\w{1,64}$/;
 
 // Pin both the provider logo and the loading spinner to the same spot so the
 // spinner doesn't jump when a social button enters its loading state.
@@ -33,12 +24,11 @@ const getProviderName = (provider: string) =>
 export interface SignInEmailStepProps {
   disableEmailPassword?: boolean;
   form: FormInstance<{ email: string }>;
-  isSocialOnly: boolean;
   lastAuthProvider?: string | null;
   loading: boolean;
   oAuthSSOProviders: string[];
-  onCheckUser: (values: { email: string }) => Promise<void>;
-  onSetPassword: () => void;
+  onIdentifier: (values: { email: string }) => Promise<void>;
+  onSignup?: () => void;
   onSocialSignIn: (provider: string) => void;
   serverConfigInit: boolean;
   socialLoading: string | null;
@@ -47,14 +37,13 @@ export interface SignInEmailStepProps {
 export const SignInEmailStep = ({
   disableEmailPassword,
   form,
-  isSocialOnly,
   lastAuthProvider,
   loading,
   oAuthSSOProviders,
   serverConfigInit,
   socialLoading,
-  onCheckUser,
-  onSetPassword,
+  onIdentifier,
+  onSignup,
   onSocialSignIn,
 }: SignInEmailStepProps) => {
   const { t } = useTranslation('auth');
@@ -131,7 +120,7 @@ export const SignInEmailStep = ({
         <Form
           form={form}
           layout="vertical"
-          onFinish={(values) => onCheckUser(values as { email: string })}
+          onFinish={(values) => onIdentifier(values as { email: string })}
         >
           <Form.Item
             name="email"
@@ -178,20 +167,10 @@ export const SignInEmailStep = ({
           </Form.Item>
         </Form>
       )}
-      {isSocialOnly && (
-        <Alert
-          showIcon
-          style={{ marginTop: 12 }}
-          type="info"
-          description={
-            <>
-              {t('betterAuth.signin.socialOnlyHint')}{' '}
-              <a className={styles.setPasswordLink} onClick={onSetPassword}>
-                {t('betterAuth.signin.setPassword')}
-              </a>
-            </>
-          }
-        />
+      {!disableEmailPassword && onSignup && (
+        <Button type="text" onClick={onSignup}>
+          {t('betterAuth.signin.signupLink')}
+        </Button>
       )}
       <AuthAgreement />
     </AuthCard>

@@ -231,6 +231,8 @@ export function defineConfig(customOptions: CustomBetterAuthOptions) {
       // experimental joins feature needs schema to pass full relation
       schema,
     }),
+    // Mobile verification consumes the OTP directly. No client needs a separate preflight.
+    disabledPaths: ['/email-otp/check-verification-otp'],
     secondaryStorage: createSecondaryStorage(),
     /**
      * Database joins is useful when Better-Auth needs to fetch related data from multiple tables in a single query.

@@ -134,130 +134,44 @@ describe('useSignIn', () => {
       expect(result.current.email).toBe('');
       expect(result.current.loading).toBe(false);
       expect(result.current.socialLoading).toBeNull();
-      expect(result.current.isSocialOnly).toBe(false);
       expect(result.current.disableEmailPassword).toBe(false);
       expect(result.current.disableEmailSignup).toBe(false);
     });
   });
 
-  describe('handleCheckUser', () => {
-    it('should redirect to signup when user does not exist', async () => {
-      mockFetch.mockResolvedValueOnce({
-        json: async () => ({ exists: false }),
-        ok: true,
-      });
+  describe('handleIdentifier', () => {
+    it.each(['person@example.org', 'employee_42'])(
+      'advances %s without requesting private account details',
+      async (email) => {
+        const { result } = renderHook(() => useSignIn());
+        await act(async () => result.current.handleIdentifier({ email }));
+        expect(result.current.step).toBe('password');
+        expect(result.current.email).toBe(email);
+        expect(mockFetch).not.toHaveBeenCalled();
+        expect(mockNavigate).not.toHaveBeenCalled();
+      },
+    );
 
+    it('rejects an invalid identifier locally', async () => {
       const { result } = renderHook(() => useSignIn());
-
-      await act(async () => {
-        await result.current.handleCheckUser({ email: 'new@example.com' });
-      });
-
-      expect(mockNavigate).toHaveBeenCalledWith(
-        expect.stringContaining('/signup?email=new%40example.com'),
-      );
-    });
-
-    it('should show an error instead of redirecting when email signup is disabled', async () => {
-      mockAuthServerConfig.disableEmailSignup = true;
-      mockFetch.mockResolvedValueOnce({
-        json: async () => ({ exists: false }),
-        ok: true,
-      });
-
-      const { result } = renderHook(() => useSignIn());
-
-      await act(async () => {
-        await result.current.handleCheckUser({ email: 'new@example.com' });
-      });
-
-      expect(mockMessageError).toHaveBeenCalled();
-      expect(mockNavigate).not.toHaveBeenCalled();
+      await act(async () => result.current.handleIdentifier({ email: 'bad name' }));
       expect(result.current.step).toBe('email');
-    });
-
-    it('should still allow an existing password user to continue when signup is disabled', async () => {
-      mockAuthServerConfig.disableEmailSignup = true;
-      mockFetch.mockResolvedValueOnce({
-        json: async () => ({ exists: true, hasPassword: true }),
-        ok: true,
-      });
-
-      const { result } = renderHook(() => useSignIn());
-
-      await act(async () => {
-        await result.current.handleCheckUser({ email: 'existing@example.com' });
-      });
-
-      expect(result.current.step).toBe('password');
-      expect(result.current.email).toBe('existing@example.com');
-    });
-
-    it('should go to password step when user exists with password', async () => {
-      mockFetch.mockResolvedValueOnce({
-        json: async () => ({ exists: true, hasPassword: true }),
-        ok: true,
-      });
-
-      const { result } = renderHook(() => useSignIn());
-
-      await act(async () => {
-        await result.current.handleCheckUser({ email: 'user@example.com' });
-      });
-
-      expect(result.current.step).toBe('password');
-      expect(result.current.email).toBe('user@example.com');
-    });
-
-    it('should resolve username to email before checking', async () => {
-      // First call: resolve-username
-      mockFetch
-        .mockResolvedValueOnce({
-          json: async () => ({ email: 'resolved@example.com', exists: true }),
-          ok: true,
-        })
-        // Second call: check-user
-        .mockResolvedValueOnce({
-          json: async () => ({ exists: true, hasPassword: true }),
-          ok: true,
-        });
-
-      const { result } = renderHook(() => useSignIn());
-
-      await act(async () => {
-        await result.current.handleCheckUser({ email: 'myusername' });
-      });
-
-      expect(mockFetch).toHaveBeenCalledWith('/api/auth/resolve-username', expect.any(Object));
-      expect(result.current.step).toBe('password');
-      expect(result.current.email).toBe('resolved@example.com');
-    });
-
-    it('should show error for unregistered username', async () => {
-      mockFetch.mockResolvedValueOnce({
-        json: async () => ({ exists: false }),
-        ok: true,
-      });
-
-      const { result } = renderHook(() => useSignIn());
-
-      await act(async () => {
-        await result.current.handleCheckUser({ email: 'unknownuser' });
-      });
-
-      expect(mockMessageError).toHaveBeenCalled();
-      expect(result.current.step).toBe('email');
-    });
-
-    it('should show error for invalid identifier', async () => {
-      const { result } = renderHook(() => useSignIn());
-
-      await act(async () => {
-        await result.current.handleCheckUser({ email: 'invalid email!@#' });
-      });
-
       expect(mockMessageError).toHaveBeenCalled();
       expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it('only sends a magic link when explicitly requested', async () => {
+      mockAuthServerConfig.enableMagicLink = true;
+      mockSignInMagicLink.mockResolvedValue({ error: null });
+      const { result } = renderHook(() => useSignIn());
+      await act(async () => result.current.handleIdentifier({ email: 'Name@example.org' }));
+      expect(mockSignInMagicLink).not.toHaveBeenCalled();
+      await act(async () => {
+        await result.current.sendMagicLink?.();
+      });
+      expect(mockSignInMagicLink).toHaveBeenCalledWith(
+        expect.objectContaining({ email: 'name@example.org' }),
+      );
     });
   });
 
@@ -268,16 +182,10 @@ describe('useSignIn', () => {
         return { error: null };
       });
 
-      mockFetch.mockResolvedValueOnce({
-        json: async () => ({ exists: true, hasPassword: true }),
-        ok: true,
-      });
-
       const { result } = renderHook(() => useSignIn());
 
-      // Set email first via handleCheckUser
       await act(async () => {
-        await result.current.handleCheckUser({ email: 'user@example.com' });
+        await result.current.handleIdentifier({ email: 'user@example.com' });
       });
 
       await act(async () => {
@@ -304,15 +212,11 @@ describe('useSignIn', () => {
           opts.onSuccess();
           return { error: null };
         });
-        mockFetch.mockResolvedValueOnce({
-          json: async () => ({ exists: true, hasPassword: true }),
-          ok: true,
-        });
 
         const { result } = renderHook(() => useSignIn());
 
         await act(async () => {
-          await result.current.handleCheckUser({ email: 'user@example.com' });
+          await result.current.handleIdentifier({ email: 'user@example.com' });
         });
 
         await act(async () => {
@@ -323,27 +227,42 @@ describe('useSignIn', () => {
       },
     );
 
+    it('submits the username only with the password and keeps recovery server-side', async () => {
+      mockSignInEmail.mockResolvedValue({ error: null });
+      mockRequestPasswordReset.mockResolvedValue({ error: null });
+      const { result } = renderHook(() => useSignIn());
+
+      await act(async () => result.current.handleIdentifier({ email: 'User_42' }));
+      await act(async () => result.current.handleSignIn({ password: 'password123' }));
+      await act(async () => result.current.handleForgotPassword());
+
+      expect(mockSignInEmail).toHaveBeenCalledWith(
+        expect.objectContaining({ email: 'User_42', password: 'password123' }),
+        expect.any(Object),
+      );
+      expect(mockRequestPasswordReset).toHaveBeenCalledWith({
+        email: 'User_42',
+        redirectTo: '/reset-password?email=User_42',
+      });
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
     it('should show error on sign in failure', async () => {
       mockSignInEmail.mockResolvedValue({
         error: { message: 'Invalid credentials', status: 401 },
       });
 
-      mockFetch.mockResolvedValueOnce({
-        json: async () => ({ exists: true, hasPassword: true }),
-        ok: true,
-      });
-
       const { result } = renderHook(() => useSignIn());
 
       await act(async () => {
-        await result.current.handleCheckUser({ email: 'user@example.com' });
+        await result.current.handleIdentifier({ email: 'user@example.com' });
       });
 
       await act(async () => {
         await result.current.handleSignIn({ password: 'wrong' });
       });
 
-      expect(mockMessageError).toHaveBeenCalledWith('Invalid credentials');
+      expect(mockMessageError).toHaveBeenCalledWith('betterAuth.signin.error');
     });
 
     it('should redirect to verify-email on 403', async () => {
@@ -352,15 +271,10 @@ describe('useSignIn', () => {
         return { error: { message: 'Email not verified', status: 403 } };
       });
 
-      mockFetch.mockResolvedValueOnce({
-        json: async () => ({ exists: true, hasPassword: true }),
-        ok: true,
-      });
-
       const { result } = renderHook(() => useSignIn());
 
       await act(async () => {
-        await result.current.handleCheckUser({ email: 'user@example.com' });
+        await result.current.handleIdentifier({ email: 'user@example.com' });
       });
 
       await act(async () => {
@@ -500,15 +414,10 @@ describe('useSignIn', () => {
 
   describe('handleBackToEmail', () => {
     it('should reset to email step', async () => {
-      mockFetch.mockResolvedValueOnce({
-        json: async () => ({ exists: true, hasPassword: true }),
-        ok: true,
-      });
-
       const { result } = renderHook(() => useSignIn());
 
       await act(async () => {
-        await result.current.handleCheckUser({ email: 'user@example.com' });
+        await result.current.handleIdentifier({ email: 'user@example.com' });
       });
 
       expect(result.current.step).toBe('password');
@@ -519,7 +428,6 @@ describe('useSignIn', () => {
 
       expect(result.current.step).toBe('email');
       expect(result.current.email).toBe('');
-      expect(result.current.isSocialOnly).toBe(false);
     });
   });
 
@@ -527,16 +435,11 @@ describe('useSignIn', () => {
     it('should call requestPasswordReset and show success', async () => {
       mockRequestPasswordReset.mockResolvedValue(undefined);
 
-      mockFetch.mockResolvedValueOnce({
-        json: async () => ({ exists: true, hasPassword: true }),
-        ok: true,
-      });
-
       const { result } = renderHook(() => useSignIn());
 
       // Set email first
       await act(async () => {
-        await result.current.handleCheckUser({ email: 'user@example.com' });
+        await result.current.handleIdentifier({ email: 'user@example.com' });
       });
 
       await act(async () => {

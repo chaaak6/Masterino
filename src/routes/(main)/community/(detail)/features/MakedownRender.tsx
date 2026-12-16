@@ -24,7 +24,7 @@ const MarkdownRender = memo<{ children?: string }>(({ children }) => {
 
   return (
     <Markdown
-      allowHtml
+      allowHtml={false}
       enableImageGallery={false}
       enableLatex={false}
       components={{
