@@ -81,15 +81,15 @@ export const createChatStoreToolCallMessageAdapter = ({
 }: CreateMessageAdapterInput): MessagePort => {
   let preparation: ReturnType<typeof messageService.ensureToolMessage> | undefined;
   const preparedLocally = new Set<string>();
-  const projectedExecutions = new Set<string>();
+  let resultWrite: { executionAttemptId: string; settle: () => Promise<void> } | undefined;
   const committedResults = new Map<string, BuiltinToolResult & { content: string }>();
   const pendingResultWrites = new Map<string, ReturnType<typeof trackMessageWrite>>();
   const key = messageMapKey(context);
 
   return {
     cancelPrepared: async (messageId, operationId, reason) => {
-      // A failed acknowledgement does not undo a completed tool execution.
-      if (!preparation || projectedExecutions.size) return;
+      if (resultWrite) return resultWrite.settle();
+      if (!preparation) return;
       const prepared = await preparation.catch(() => undefined);
       if (prepared ? prepared.id !== messageId : !preparedLocally.has(messageId)) return;
       await get().optimisticUpdateToolMessage(
@@ -260,7 +260,7 @@ export const createChatStoreToolCallMessageAdapter = ({
         pluginState: committedResult.state,
       };
       const pluginError = toPluginError(committedResult);
-      if (!projectedExecutions.has(executionAttemptId)) {
+      if (resultWrite?.executionAttemptId !== executionAttemptId) {
         get().internal_dispatchMessage(
           {
             id: messageId,
@@ -284,55 +284,67 @@ export const createChatStoreToolCallMessageAdapter = ({
           );
         }
         throwIfAborted(signal);
-        projectedExecutions.add(executionAttemptId);
       }
       throwIfAborted(signal);
-      const tracked = pendingResultWrites.get(executionAttemptId);
-      const pending =
-        tracked ?? trackMessageWrite(key, messageId, get().dbMessagesMap?.[key] ?? []);
-      try {
-        const acknowledgement = await messageService.commitToolResult({
-          executionAttemptId,
-          id: messageId,
-          result: committedResult,
-        });
-        throwIfAborted(signal);
-        if (acknowledgement.id !== messageId) {
-          throw new Error(
-            `Committed tool message ${acknowledgement.id} did not match ${messageId}`,
-          );
+      const payload = { executionAttemptId, id: messageId, result: committedResult };
+      const confirm = async (
+        request: ReturnType<typeof messageService.commitToolResult>,
+        signal?: AbortSignal,
+      ) => {
+        const tracked = pendingResultWrites.get(executionAttemptId);
+        const pending =
+          tracked ?? trackMessageWrite(key, messageId, get().dbMessagesMap?.[key] ?? []);
+        try {
+          const acknowledgement = await request;
+          if (acknowledgement.id !== messageId) {
+            throw new Error(
+              `Committed tool message ${acknowledgement.id} did not match ${messageId}`,
+            );
+          }
+          await projectAcknowledgedMessageWrite({
+            apply: ({ assistant, local, row }) => {
+              const event = {
+                id: messageId,
+                type: 'updateMessage' as const,
+                value: {
+                  ...projection,
+                  ...(pluginError && { pluginError }),
+                  toolResultAcknowledged: true,
+                },
+              };
+              const state = get();
+              if (!assistant && state.dbMessagesMap?.[key] === local && local.includes(row)) {
+                state.internal_dispatchMessage(event, { operationId });
+              } else {
+                const [acknowledged] = messagesReducer([row], event);
+                state.replaceMessages(putAcknowledgedMessage(local, acknowledged, assistant), {
+                  context,
+                });
+              }
+            },
+            context,
+            key,
+            readLocal: () => get().dbMessagesMap?.[key] ?? [],
+            replaceMessages: (rows) => get().replaceMessages(rows, { context }),
+            signal,
+            write: pending.write,
+          });
+        } finally {
+          if (!tracked) pending.release();
         }
-        await projectAcknowledgedMessageWrite({
-          apply: ({ assistant, local, row }) => {
-            const event = {
-              id: messageId,
-              type: 'updateMessage' as const,
-              value: {
-                ...projection,
-                ...(pluginError && { pluginError }),
-                toolResultAcknowledged: true,
-              },
-            };
-            const state = get();
-            if (!assistant && state.dbMessagesMap?.[key] === local && local.includes(row)) {
-              state.internal_dispatchMessage(event, { operationId });
-            } else {
-              const [acknowledged] = messagesReducer([row], event);
-              state.replaceMessages(putAcknowledgedMessage(local, acknowledged, assistant), {
-                context,
-              });
-            }
-          },
-          context,
-          key,
-          readLocal: () => get().dbMessagesMap?.[key] ?? [],
-          replaceMessages: (rows) => get().replaceMessages(rows, { context }),
-          signal,
-          write: pending.write,
-        });
-      } finally {
-        if (!tracked) pending.release();
-      }
+      };
+
+      // Stop ends normal retries. Finish an already executed tool with the same
+      // idempotent write, including when only the acknowledgement was lost.
+      const request = messageService.commitToolResult(payload);
+      resultWrite = {
+        executionAttemptId,
+        settle: async () => {
+          await request.catch(() => confirm(messageService.commitToolResult(payload)));
+        },
+      };
+      await confirm(request, signal);
+      throwIfAborted(signal);
       return { ...projection, pluginError };
     },
   };

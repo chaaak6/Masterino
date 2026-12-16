@@ -2020,6 +2020,34 @@ describe('call_tool executor', () => {
       expect(mockStore.internal_invokeDifferentTypePlugin).not.toHaveBeenCalled();
     });
 
+    it('finishes the same result on stop during backoff without executing the tool again', async () => {
+      const mockStore = createMockStore({ optimisticUpdateToolMessage: vi.fn() });
+      const context = createTestContext();
+      mockStore.dbMessagesMap[context.messageKey] = [createAssistantMessage()];
+      const commit = vi.mocked(messageService.commitToolResult);
+      commit
+        .mockImplementationOnce(async () => {
+          setTimeout(() => mockStore.cancelOperation(context.operationId), 0);
+          throw Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
+        })
+        .mockImplementationOnce(async ({ id }) => ({ disposition: 'committed', id }));
+
+      await expect(
+        executeWithMockContext({
+          executor: 'call_tool',
+          instruction: createCallToolInstruction(),
+          state: createInitialState(),
+          mockStore,
+          context,
+        }),
+      ).rejects.toMatchObject({ name: 'AbortError' });
+
+      await vi.waitFor(() => expect(commit).toHaveBeenCalledTimes(2));
+      expect(commit.mock.calls[1]).toEqual(commit.mock.calls[0]);
+      expect(mockStore.internal_invokeDifferentTypePlugin).toHaveBeenCalledOnce();
+      expect(mockStore.optimisticUpdateToolMessage).not.toHaveBeenCalled();
+    });
+
     it('keeps an already submitted tool result when stopped during its acknowledgement', async () => {
       const mockStore = createMockStore({ optimisticUpdateToolMessage: vi.fn() });
       const context = createTestContext();

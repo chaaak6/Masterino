@@ -129,7 +129,7 @@ const Content = memo<ContentProps>(({ id }) => {
 
   if (isLoading) return <SkeletonList />;
 
-  if (error && isEmpty)
+  if (error)
     return (
       <Flexbox align="center" gap={12} role="alert">
         {t('providerModels.list.unavailable')}

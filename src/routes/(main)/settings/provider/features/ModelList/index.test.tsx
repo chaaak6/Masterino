@@ -3,7 +3,11 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import ModelList from './index';
 
-const query = vi.hoisted(() => ({ error: undefined as Error | undefined, mutate: vi.fn() }));
+const query = vi.hoisted(() => ({
+  empty: true,
+  error: undefined as Error | undefined,
+  mutate: vi.fn(),
+}));
 vi.mock('@lobehub/ui/base-ui', () => ({
   Button: (props: React.ComponentProps<'button'>) => <button {...props} />,
 }));
@@ -11,7 +15,7 @@ vi.mock('@/hooks/useIsMobile', () => ({ useIsMobile: () => false }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/store/aiInfra', () => ({
   aiModelSelectors: {
-    isEmptyAiProviderModelList: () => true,
+    isEmptyAiProviderModelList: () => query.empty,
     filteredAiProviderModelList: () => [],
   },
   useAiInfraStore: (select: (s: unknown) => unknown) =>
@@ -19,11 +23,27 @@ vi.mock('@/store/aiInfra', () => ({
 }));
 vi.mock('./ModelTitle', () => ({ default: () => null }));
 vi.mock('./DisabledModels', () => ({ default: () => null }));
-vi.mock('./EnabledModelList', () => ({ default: () => null }));
+vi.mock('./EnabledModelList', () => ({ default: () => <div>model A</div> }));
 vi.mock('./SearchResult', () => ({ default: () => null }));
 vi.mock('./SkeletonList', () => ({ default: () => null }));
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  query.empty = true;
+  query.error = undefined;
+  query.mutate.mockClear();
+});
+it('hides the previous provider when the next provider fails to load', () => {
+  query.empty = false;
+  const { rerender } = render(<ModelList id="a" />);
+  expect(screen.getByText('model A')).toBeTruthy();
+  query.error = new Error('SERVICE_UNAVAILABLE');
+  rerender(<ModelList id="b" />);
+  expect(screen.queryByText('model A')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'common:retry' }));
+  expect(query.mutate).toHaveBeenCalledOnce();
+});
+
 it('distinguishes a failed lookup from an empty grant and offers retry', () => {
   query.error = new Error('SERVICE_UNAVAILABLE');
   const { unmount } = render(<ModelList id="newapi" />);

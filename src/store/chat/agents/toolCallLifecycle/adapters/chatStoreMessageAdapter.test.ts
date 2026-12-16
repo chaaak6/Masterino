@@ -18,19 +18,21 @@ vi.mock('@/services/toolResultArchive', () => ({
 
 describe('createChatStoreToolCallMessageAdapter', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
   });
 
-  it.each(['prepare', 'commit', 'batch'])(
+  it.each(['prepare', 'commit', 'lost-ack', 'batch'])(
     'settles a stopped tool after %s failure without losing its result',
     async (phase) => {
       const context = { agentId: 'agent', topicId: 'topic' };
+      const dbMessagesMap = { [messageMapKey(context)]: [{ id: 'tool', role: 'tool' }] };
       const optimisticUpdateToolMessage = vi.fn();
       const internal_dispatchMessage = vi.fn();
       const adapter = createChatStoreToolCallMessageAdapter({
         context,
         get: () =>
           ({
+            dbMessagesMap,
             optimisticCreateTmpMessage: vi.fn(),
             optimisticUpdateToolMessage,
             internal_dispatchMessage,
@@ -63,9 +65,14 @@ describe('createChatStoreToolCallMessageAdapter', () => {
         });
         await adapter.ensurePrepared(input);
       }
-      if (phase === 'commit') {
+      if (phase === 'commit' || phase === 'lost-ack') {
         vi.mocked(archiveToolResultViaServer).mockResolvedValueOnce('result');
-        vi.mocked(messageService.commitToolResult).mockRejectedValueOnce(new Error('ack failed'));
+        vi.mocked(messageService.commitToolResult)
+          .mockRejectedValueOnce(new Error('ack failed'))
+          .mockResolvedValueOnce({
+            disposition: phase === 'commit' ? 'committed' : 'existing',
+            id: 'tool',
+          });
         await expect(
           adapter.commitResult({
             ...input,
@@ -75,8 +82,18 @@ describe('createChatStoreToolCallMessageAdapter', () => {
         ).rejects.toThrow('ack failed');
       }
       await adapter.cancelPrepared!('tool', 'op', phase === 'batch' ? 'batch' : 'user');
-      if (phase === 'commit') {
+      if (phase === 'commit' || phase === 'lost-ack') {
         expect(optimisticUpdateToolMessage).not.toHaveBeenCalled();
+        const writes = vi.mocked(messageService.commitToolResult).mock.calls;
+        expect(writes).toHaveLength(2);
+        expect(writes[1]).toEqual(writes[0]);
+        expect(archiveToolResultViaServer).toHaveBeenCalledOnce();
+        expect(internal_dispatchMessage).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            value: expect.objectContaining({ content: 'result', toolResultAcknowledged: true }),
+          }),
+          expect.anything(),
+        );
         expect(internal_dispatchMessage).toHaveBeenCalledWith(
           expect.objectContaining({
             value: expect.objectContaining({ content: 'result', toolResultAcknowledged: false }),
