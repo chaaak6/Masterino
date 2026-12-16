@@ -27,10 +27,6 @@ const nextConfig = defineConfig({
 
 if (process.env.NODE_ENV === 'development' && process.env.MASTERINO_DEV_ENV === 'local') {
   nextConfig.distDir = '.local-dev/cache/next';
-  nextConfig.experimental = {
-    ...nextConfig.experimental,
-    turbopackMemoryLimit: 2 * 1024 * 1024 * 1024,
-  };
 }
 
 if (process.env.MASTERINO_BUILD_LOW_MEMORY === 'true') {
