@@ -248,10 +248,7 @@ export const runClientContextCompressionTransaction = async (
     let rollbackError: unknown;
     if (groupId) {
       try {
-        const cancelled =
-          input.abortController?.signal.aborted ||
-          (error instanceof Error && error.name === 'AbortError');
-        if (cancelled) {
+        if (input.abortController?.signal.aborted) {
           await input.rollbackGroup(groupId);
         } else {
           await input.failGroup(groupId);

@@ -99,8 +99,12 @@ const isMessageContinuing = (id: string) => (s: State) =>
 /**
  * Check if a message generation was interrupted by user
  */
-const isMessageInterrupted = (id: string) => (s: State) =>
-  s.operationState.getMessageOperationState(id).isInterrupted;
+const isMessageInterrupted = (id: string, finishType?: string) => (s: State) => {
+  const operation = s.operationState.getMessageOperationState(id);
+  if (operation.isGenerating || operation.isCreating) return false;
+
+  return operation.isInterrupted || finishType === 'abort';
+};
 
 /**
  * Check if a message is in reasoning state

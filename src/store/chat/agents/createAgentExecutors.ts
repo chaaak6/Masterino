@@ -147,13 +147,6 @@ const TOOL_PRICING: Record<string, number> = {
   'lobe-web-browsing/search': 0.001,
 };
 
-const isAbortError = (error: unknown, abortController?: AbortController) =>
-  !!abortController?.signal.aborted ||
-  (error instanceof Error &&
-    (error.name === 'AbortError' ||
-      error.message.includes('aborted') ||
-      error.message.includes('cancelled')));
-
 const getGoogleBlockedReason = (error: ChatMessageError): string | undefined => {
   const body = error.body as
     | {
@@ -245,6 +238,17 @@ export const createAgentExecutors = (context: {
   toolsEngine?: ToolsEngine;
 }) => {
   let shouldSkipCreateMessage = context.skipCreateFirstMessage;
+
+  // Cancellation before streaming has no onFinish callback to close the pending reply.
+  const finishStoppedReply = (id: string) =>
+    context
+      .get()
+      .optimisticUpdateMessageContent(
+        id,
+        '',
+        { metadata: { finishType: 'abort' } },
+        { operationId: context.operationId },
+      );
 
   /**
    * Get operation context via closure
@@ -778,6 +782,11 @@ export const createAgentExecutors = (context: {
           if (transaction.rollbackError) {
             log(`${stagePrefix} Final compression rollback failed: %O`, transaction.rollbackError);
           }
+          if (abortController.signal.aborted) {
+            context.get().completeOperation(compressionOperationId, { cancelled: true });
+            await finishStoppedReply(assistantMessageId);
+            throw new DOMException('Cancelled', 'AbortError');
+          }
           context.get().completeOperation(compressionOperationId, {
             error: {
               message:
@@ -787,8 +796,6 @@ export const createAgentExecutors = (context: {
               type: 'compression_failed',
             },
           });
-          if (isAbortError(transaction.error, abortController))
-            throw new DOMException('Cancelled', 'AbortError');
           return { outcome: transaction.outcome, payload: budgetPayload };
         }
 
@@ -2427,7 +2434,7 @@ export const createAgentExecutors = (context: {
 
       const opContext = getOperationContext();
       const agentId = getEffectiveAgentId();
-      let summaryOperationId: string | undefined;
+      let summaryOperation: ReturnType<ChatStore['startOperation']> | undefined;
 
       try {
         if (!agentId) throw new Error('SUMMARY_PERSISTENCE_REQUIRED');
@@ -2435,12 +2442,11 @@ export const createAgentExecutors = (context: {
         if (!compressionModel?.model || !compressionModel.provider) {
           throw new Error('SUMMARY_MODEL_REQUIRED');
         }
-        const summaryOperation = context.get().startOperation({
+        summaryOperation = context.get().startOperation({
           context: { ...opContext, messageId: assistantMessageId },
           parentOperationId: compressOperationId,
           type: 'generateSummary',
         });
-        summaryOperationId = summaryOperation.operationId;
         const transaction = await compressConversation(
           { agentId, groupId: opContext.groupId, threadId: opContext.threadId, topicId },
           {
@@ -2506,26 +2512,24 @@ export const createAgentExecutors = (context: {
           transaction.outcome.afterTokens,
         );
       } catch (error) {
+        if (summaryOperation?.abortController.signal.aborted) {
+          if (context.get().operations[compressOperationId]?.status === 'running') {
+            context.get().completeOperation(compressOperationId, { cancelled: true });
+          }
+          if (shouldSkipCreateMessage) await finishStoppedReply(context.parentId);
+          return compressionResult(payload, { ...state, status: 'interrupted' }, events, 'failed');
+        }
+
         if (
-          summaryOperationId &&
-          context.get().operations[summaryOperationId]?.status === 'running'
+          summaryOperation &&
+          context.get().operations[summaryOperation.operationId]?.status === 'running'
         ) {
-          context.get().completeOperation(summaryOperationId, {
+          context.get().completeOperation(summaryOperation.operationId, {
             error: {
               message: error instanceof Error ? error.message : String(error),
               type: 'summary_generation_failed',
             },
           });
-        }
-
-        if (isAbortError(error)) {
-          log(`${stagePrefix} Compression cancelled`);
-
-          if (context.get().operations[compressOperationId]?.status === 'running') {
-            context.get().completeOperation(compressOperationId, { cancelled: true });
-          }
-
-          return compressionResult(payload, { ...state, status: 'interrupted' }, events, 'failed');
         }
 
         log(`${stagePrefix} Compression failed: %O`, error);

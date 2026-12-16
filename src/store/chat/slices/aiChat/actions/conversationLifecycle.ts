@@ -1899,7 +1899,7 @@ export class ConversationLifecycleActionImpl {
         { type: 'deleteMessages', ids: [tempId] },
         { operationId },
       );
-      if (isAbortError(error, abortController)) {
+      if (abortController.signal.aborted) {
         this.#get().completeOperation(operationId);
         return false;
       }

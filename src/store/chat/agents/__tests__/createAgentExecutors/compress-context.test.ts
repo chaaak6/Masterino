@@ -97,6 +97,64 @@ describe('compress_context executor', () => {
     expect(failGroup).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { reserved: true, stopped: true },
+    { reserved: false, stopped: true },
+    { reserved: true, stopped: false },
+  ])(
+    'distinguishes a user stop from an aborted summary service (reserved=$reserved, stopped=$stopped)',
+    async ({ reserved, stopped }) => {
+      const context = createTestContext({ parentId: 'current' });
+      const mockStore = createMockStore();
+      const messages = [createUserMessage({ id: 'history' }), createUserMessage({ id: 'latest' })];
+      vi.mocked(messageService.createCompressionGroup).mockImplementationOnce(async () => {
+        const op = Object.values(mockStore.operations).find((op) => op.type === 'generateSummary')!;
+        if (stopped) op.abortController.abort('Parent operation cancelled');
+        throw new Error('Upstream request aborted');
+      });
+
+      const result = await executeWithMockContext({
+        context,
+        executor: 'compress_context',
+        instruction: {
+          type: 'compress_context',
+          payload: {
+            candidateIds: ['history'],
+            messages,
+            currentTokenCount: 20000,
+            trigger: 'threshold',
+          },
+        } as any,
+        mockStore,
+        skipCreateFirstMessage: reserved,
+        state: createInitialState({
+          modelRuntimeConfig: {
+            compressionModel: { model: 'compact', provider: 'newapi' },
+            model: 'chat',
+            provider: 'newapi',
+          },
+          operationId: context.operationId,
+        }),
+      });
+
+      if (stopped) expect(result.newState.status).toBe('interrupted');
+      else {
+        expect(result.newState.status).not.toBe('interrupted');
+        expect(result.nextContext?.phase).toBe('compression_result');
+      }
+      if (reserved && stopped) {
+        expect(mockStore.optimisticUpdateMessageContent).toHaveBeenCalledWith(
+          'current',
+          '',
+          { metadata: { finishType: 'abort' } },
+          { operationId: context.operationId },
+        );
+      } else {
+        expect(mockStore.optimisticUpdateMessageContent).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it('summarizes the entire tool exchange behind a grouped candidate outside the page', async () => {
     const context = createTestContext();
     const question = createUserMessage({ id: 'question' });

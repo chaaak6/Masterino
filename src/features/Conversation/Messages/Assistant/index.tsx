@@ -62,7 +62,9 @@ const AssistantMessage = memo<AssistantMessageProps>(
     const editing = useConversationStore(messageStateSelectors.isMessageEditing(id));
     const generating = useConversationStore(messageStateSelectors.isMessageGenerating(id));
     const isCreating = useConversationStore(messageStateSelectors.isMessageCreating(id));
-    const interrupted = useConversationStore(messageStateSelectors.isMessageInterrupted(id));
+    const interrupted = useConversationStore(
+      messageStateSelectors.isMessageInterrupted(id, metadata?.finishType),
+    );
 
     const errorContent = useErrorContent(error);
 

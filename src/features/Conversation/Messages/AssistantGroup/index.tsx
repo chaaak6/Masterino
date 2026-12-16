@@ -94,7 +94,10 @@ const GroupMessage = memo<GroupMessageProps>(
     // not the group root.
     const groupInterrupted = useConversationStore(messageStateSelectors.isMessageInterrupted(id));
     const blockInterrupted = useConversationStore(
-      messageStateSelectors.isMessageInterrupted(contentId || ''),
+      messageStateSelectors.isMessageInterrupted(
+        contentId || '',
+        lastAssistantMsg?.metadata?.finishType,
+      ),
     );
     const interrupted = groupInterrupted || blockInterrupted;
 
