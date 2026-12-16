@@ -21,7 +21,7 @@ describe('createChatStoreToolCallMessageAdapter', () => {
     vi.resetAllMocks();
   });
 
-  it.each(['prepare', 'commit', 'lost-ack', 'batch'])(
+  it.each(['prepare', 'commit', 'lost-ack', 'in-flight', 'batch'])(
     'settles a stopped tool after %s failure without losing its result',
     async (phase) => {
       const context = { agentId: 'agent', topicId: 'topic' };
@@ -38,13 +38,14 @@ describe('createChatStoreToolCallMessageAdapter', () => {
             internal_dispatchMessage,
           }) as any,
       });
+      const controller = new AbortController();
       const input = {
         context,
         messageId: 'tool',
         parentMessageId: 'assistant',
         operationId: 'op',
         projectLocally: true,
-        signal: new AbortController().signal,
+        signal: controller.signal,
         toolCall: {
           id: 'call',
           apiName: 'readFile',
@@ -65,28 +66,36 @@ describe('createChatStoreToolCallMessageAdapter', () => {
         });
         await adapter.ensurePrepared(input);
       }
-      if (phase === 'commit' || phase === 'lost-ack') {
+      const hasResult = phase !== 'prepare' && phase !== 'batch';
+      if (hasResult) {
         vi.mocked(archiveToolResultViaServer).mockResolvedValueOnce('result');
-        vi.mocked(messageService.commitToolResult)
-          .mockRejectedValueOnce(new Error('ack failed'))
-          .mockResolvedValueOnce({
+        const commit = vi.mocked(messageService.commitToolResult);
+        if (phase === 'in-flight') {
+          commit.mockImplementationOnce(async ({ id }) => {
+            controller.abort();
+            return { disposition: 'committed', id };
+          });
+        } else {
+          commit.mockRejectedValueOnce(new Error('ack failed')).mockResolvedValueOnce({
             disposition: phase === 'commit' ? 'committed' : 'existing',
             id: 'tool',
           });
-        await expect(
-          adapter.commitResult({
-            ...input,
-            executionAttemptId: 'attempt',
-            result: { content: 'result', success: true },
-          }),
-        ).rejects.toThrow('ack failed');
+        }
+        const operation = adapter.commitResult({
+          ...input,
+          executionAttemptId: 'attempt',
+          result: { content: 'result', success: true },
+        });
+        if (phase === 'in-flight')
+          await expect(operation).rejects.toMatchObject({ name: 'AbortError' });
+        else await expect(operation).rejects.toThrow('ack failed');
       }
       await adapter.cancelPrepared!('tool', 'op', phase === 'batch' ? 'batch' : 'user');
-      if (phase === 'commit' || phase === 'lost-ack') {
+      if (hasResult) {
         expect(optimisticUpdateToolMessage).not.toHaveBeenCalled();
         const writes = vi.mocked(messageService.commitToolResult).mock.calls;
-        expect(writes).toHaveLength(2);
-        expect(writes[1]).toEqual(writes[0]);
+        expect(writes).toHaveLength(phase === 'in-flight' ? 1 : 2);
+        expect(writes.at(-1)).toEqual(writes[0]);
         expect(archiveToolResultViaServer).toHaveBeenCalledOnce();
         expect(internal_dispatchMessage).toHaveBeenLastCalledWith(
           expect.objectContaining({

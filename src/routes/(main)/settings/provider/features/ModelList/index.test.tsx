@@ -19,7 +19,10 @@ vi.mock('@/store/aiInfra', () => ({
     filteredAiProviderModelList: () => [],
   },
   useAiInfraStore: (select: (s: unknown) => unknown) =>
-    select({ useFetchAiProviderModels: () => query }),
+    select({
+      aiProviderModelList: query.empty ? [] : [{ providerId: 'a' }],
+      useFetchAiProviderModels: () => query,
+    }),
 }));
 vi.mock('./ModelTitle', () => ({ default: () => null }));
 vi.mock('./DisabledModels', () => ({ default: () => null }));
@@ -54,4 +57,15 @@ it('distinguishes a failed lookup from an empty grant and offers retry', () => {
   unmount();
   render(<ModelList id="newapi" showAddNewModel={false} />);
   expect(screen.getByText('providerModels.list.empty.title')).toBeTruthy();
+});
+
+it('keeps the current provider visible and offers retry after a refresh fails', () => {
+  query.empty = false;
+  const { rerender } = render(<ModelList id="a" />);
+  expect(screen.getByText('model A')).toBeTruthy();
+  query.error = new Error('Failed to fetch');
+  rerender(<ModelList id="a" key="refreshed" />);
+  expect(screen.getByText('model A')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'common:retry' }));
+  expect(query.mutate).toHaveBeenCalledOnce();
 });

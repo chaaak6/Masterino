@@ -37,9 +37,10 @@ const Content = memo<ContentProps>(({ id }) => {
   const { t } = useTranslation(['modelProvider', 'common']);
   const [activeTab, setActiveTab] = useState('all');
 
-  const [isSearching, isEmpty, useFetchAiProviderModels] = useAiInfraStore((s) => [
+  const [isSearching, isEmpty, listProvider, useFetchAiProviderModels] = useAiInfraStore((s) => [
     !!s.modelSearchKeyword,
     aiModelSelectors.isEmptyAiProviderModelList(s),
+    s.aiProviderModelList[0]?.providerId,
     s.useFetchAiProviderModels,
   ]);
 
@@ -129,20 +130,28 @@ const Content = memo<ContentProps>(({ id }) => {
 
   if (isLoading) return <SkeletonList />;
 
-  if (error)
-    return (
-      <Flexbox align="center" gap={12} role="alert">
-        {t('providerModels.list.unavailable')}
-        <Button onClick={() => void mutate()}>{t('common:retry')}</Button>
-      </Flexbox>
-    );
+  const warning = error && (
+    <Flexbox align="center" gap={12} role="alert">
+      {t('providerModels.list.unavailable')}
+      <Button onClick={() => void mutate()}>{t('common:retry')}</Button>
+    </Flexbox>
+  );
 
-  if (isSearching) return <SearchResult />;
+  // The shared list can still belong to the previous provider during a switch.
+  if (error && listProvider !== id) return warning;
+  if (isSearching)
+    return (
+      <>
+        {warning}
+        <SearchResult />
+      </>
+    );
 
   return isEmpty ? (
     <EmptyModels />
   ) : (
     <Flexbox>
+      {warning}
       <Tabs
         activeKey={currentActiveTab}
         items={tabs}

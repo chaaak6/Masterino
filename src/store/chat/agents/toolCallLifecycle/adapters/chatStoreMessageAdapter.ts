@@ -283,14 +283,12 @@ export const createChatStoreToolCallMessageAdapter = ({
             { operationId },
           );
         }
-        throwIfAborted(signal);
       }
       throwIfAborted(signal);
       const payload = { executionAttemptId, id: messageId, result: committedResult };
-      const confirm = async (
-        request: ReturnType<typeof messageService.commitToolResult>,
-        signal?: AbortSignal,
-      ) => {
+      // Once submitted, the acknowledgement belongs to the message even if
+      // generation stops. The pending write still guards deletion and branching.
+      const confirm = async (request: ReturnType<typeof messageService.commitToolResult>) => {
         const tracked = pendingResultWrites.get(executionAttemptId);
         const pending =
           tracked ?? trackMessageWrite(key, messageId, get().dbMessagesMap?.[key] ?? []);
@@ -326,7 +324,6 @@ export const createChatStoreToolCallMessageAdapter = ({
             key,
             readLocal: () => get().dbMessagesMap?.[key] ?? [],
             replaceMessages: (rows) => get().replaceMessages(rows, { context }),
-            signal,
             write: pending.write,
           });
         } finally {
@@ -337,13 +334,16 @@ export const createChatStoreToolCallMessageAdapter = ({
       // Stop ends normal retries. Finish an already executed tool with the same
       // idempotent write, including when only the acknowledgement was lost.
       const request = messageService.commitToolResult(payload);
+      const confirmed = confirm(request);
       resultWrite = {
         executionAttemptId,
-        settle: async () => {
-          await request.catch(() => confirm(messageService.commitToolResult(payload)));
-        },
+        settle: () =>
+          request.then(
+            () => confirmed,
+            () => confirm(messageService.commitToolResult(payload)),
+          ),
       };
-      await confirm(request, signal);
+      await confirmed;
       throwIfAborted(signal);
       return { ...projection, pluginError };
     },
