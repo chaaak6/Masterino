@@ -73,20 +73,30 @@ describe('dequoteGitPath', () => {
   });
 });
 
-it('shows staged files with their latest edits before the first commit', async () => {
-  const cwd = await mkdtemp(path.join(tmpdir(), 'review-'));
-  const file = path.join(cwd, 'tracked.txt');
-  try {
-    execFileSync('git', ['init', '-q'], { cwd });
-    await writeFile(file, 'first\n');
-    execFileSync('git', ['add', 'tracked.txt'], { cwd });
-    await writeFile(file, 'first\nsecond\n');
+it.each([false, true])(
+  'shows edits before the first commit (removed staged file: %s)',
+  async (removed) => {
+    const cwd = await mkdtemp(path.join(tmpdir(), 'review-'));
+    const file = path.join(cwd, 'tracked.txt');
+    try {
+      execFileSync('git', ['init', '-q'], { cwd });
+      await writeFile(file, 'first\n');
+      execFileSync('git', ['add', 'tracked.txt'], { cwd });
+      await writeFile(file, 'first\nsecond\n');
 
-    const { patches } = await getGitWorkingTreePatches(cwd);
+      if (removed) {
+        const other = path.join(cwd, 'removed.txt');
+        await writeFile(other, 'removed\n');
+        execFileSync('git', ['add', 'removed.txt'], { cwd });
+        await rm(other);
+      }
 
-    expect(patches).toMatchObject([{ additions: 2, filePath: 'tracked.txt', status: 'added' }]);
-    expect(patches[0].patch).toContain('+first\n+second');
-  } finally {
-    await rm(cwd, { force: true, recursive: true });
-  }
-});
+      const { patches } = await getGitWorkingTreePatches(cwd);
+
+      expect(patches).toMatchObject([{ additions: 2, filePath: 'tracked.txt', status: 'added' }]);
+      expect(patches[0].patch).toContain('+first\n+second');
+    } finally {
+      await rm(cwd, { force: true, recursive: true });
+    }
+  },
+);

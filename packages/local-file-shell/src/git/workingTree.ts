@@ -325,6 +325,24 @@ const runGitCaptureStream = (cwd: string, args: string[], timeoutMs: number): Pr
     });
   });
 
+const workingTreeBase = async (cwd: string) => {
+  const options = { cwd, timeout: 5000 };
+  try {
+    const { stdout } = await execFileAsync(
+      'git',
+      ['rev-parse', '--verify', '--quiet', 'HEAD'],
+      options,
+    );
+    return stdout.trim();
+  } catch (error) {
+    if ((error as { code?: number }).code !== 1) throw error;
+    // An unborn branch compares against the empty tree in this repository's object format.
+    const tree = execFileAsync('git', ['hash-object', '-t', 'tree', '--stdin'], options);
+    tree.child.stdin?.end();
+    return (await tree).stdout.trim();
+  }
+};
+
 /**
  * Last-resort per-file diff for tracked entries the bulk diff didn't cover.
  */
@@ -504,7 +522,8 @@ const collectWorkingTreePatches = async (
       const y = entry[1];
       const filePath = entry.slice(3);
       if (x === 'R' || x === 'C') i++;
-      if (!filePath) continue;
+      // An addition removed again has no net change against the base tree.
+      if (!filePath || (x === 'A' && y === 'D')) continue;
       let parsed: PatchEntry | null = null;
       if (x === '?' && y === '?') {
         parsed = { filePath, isUntracked: true, status: 'added' };
@@ -536,18 +555,9 @@ const collectWorkingTreePatches = async (
   const trackedByPath = new Map(trackedEntries.map((e) => [e.filePath, e]));
   const trackedPatches = new Map<string, GitWorkingTreePatch>();
   if (trackedEntries.length > 0) {
-    let base = 'HEAD';
+    const base = await workingTreeBase(dirPath);
     let bulkDiff = '';
     try {
-      // Added paths have no prior contents. This also works before the first commit.
-      if (trackedEntries.every((entry) => entry.status === 'added')) {
-        const emptyTree = execFileAsync('git', ['hash-object', '-t', 'tree', '--stdin'], {
-          cwd: dirPath,
-          timeout: 5000,
-        });
-        emptyTree.child.stdin?.end();
-        base = (await emptyTree).stdout.trim();
-      }
       bulkDiff = await runGitCaptureStream(
         dirPath,
         [
