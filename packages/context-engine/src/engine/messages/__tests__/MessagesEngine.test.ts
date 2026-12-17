@@ -76,18 +76,38 @@ describe('MessagesEngine', () => {
       'marks stopped %s text only in the model context',
       async (role) => {
         const [user, assistant] = createBasicMessages();
-        const partial = { ...assistant, content: '17. A lake', metadata: { finishType: 'abort' } };
+        const partial = {
+          ...assistant,
+          content: '17. A lake',
+          metadata: { finishType: 'abort' },
+        };
         const turn = role === 'assistant' ? partial : { ...assistant, role, children: [partial] };
         const followUp = { ...user, id: 'follow-up', content: '只回 17' };
         const params = createBasicParams({ messages: [user, turn as UIChatMessage, followUp] });
         const { messages } = await new MessagesEngine(params).process();
 
-        expect(messages.at(-1)).toMatchObject({ content: '只回 17', role: 'user' });
-        expect(messages.at(-2)?.content).toContain('17. A lake');
-        expect(messages.at(-2)?.content).toContain('stopped by the user');
+        expect(messages.at(-1)?.content).toContain('上一任务已被用户停止');
+        expect(messages.at(-1)?.content).toMatch(/只回 17$/);
+        expect(followUp.content).toBe('只回 17');
+        expect(messages.at(-2)?.content).toBe('17. A lake');
         expect(partial.content).toBe('17. A lake');
       },
     );
+
+    it('only marks the first request after an interrupted turn', async () => {
+      const [user, assistant] = createBasicMessages();
+      const stopped = { ...assistant, content: '', metadata: { finishType: 'abort' } };
+      const next = { ...user, content: '换一个任务', id: 'next' };
+      const final = { ...user, content: '继续', id: 'final' };
+      const params = createBasicParams({
+        messages: [user, stopped as UIChatMessage, next, { ...assistant, id: 'reply' }, final],
+      });
+
+      const { messages } = await new MessagesEngine(params).process();
+
+      expect(messages.at(-3)?.content).toContain('上一任务已被用户停止');
+      expect(messages.at(-1)?.content).toBe(final.content);
+    });
 
     it('should process messages and return result with stats', async () => {
       const params = createBasicParams();

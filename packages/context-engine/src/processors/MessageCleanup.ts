@@ -37,6 +37,16 @@ export class MessageCleanupProcessor extends BaseProcessor {
       const message = clonedContext.messages[i];
       let cleanedMessage = this.cleanMessage(message);
 
+      const previous = context.messages[i - 1];
+      if (
+        message.role === 'user' &&
+        previous?.role === 'assistant' &&
+        previous.metadata?.finishType === 'abort' &&
+        typeof message.content === 'string'
+      ) {
+        cleanedMessage.content = `[上一任务已被用户停止。请独立处理以下新请求，按字面要求回复。除非用户明确要求继续，否则不要续写或补全上一任务。]\n\n${message.content}`;
+      }
+
       if (this.preserveMessageIdentity && cleanedMessage !== message) {
         cleanedMessage = {
           ...cleanedMessage,
@@ -83,12 +93,8 @@ export class MessageCleanupProcessor extends BaseProcessor {
       }
 
       case 'assistant': {
-        const interrupted =
-          message.metadata?.finishType === 'abort' && typeof message.content === 'string';
         return {
-          content: interrupted
-            ? `${message.content}\n\n[Response stopped by the user. Do not resume this task unless explicitly asked.]`
-            : message.content,
+          content: message.content,
           role: message.role,
           ...(message.tool_calls && { tool_calls: message.tool_calls }),
           ...(message.reasoning && { reasoning: message.reasoning }),
