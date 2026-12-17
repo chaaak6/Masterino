@@ -330,6 +330,7 @@ const runGitCaptureStream = (cwd: string, args: string[], timeoutMs: number): Pr
  */
 const fetchTrackedPatchPerFile = async (
   cwd: string,
+  base: string,
   entry: DirtyEntry,
   maxBytes: number,
 ): Promise<GitWorkingTreePatch> => {
@@ -337,7 +338,7 @@ const fetchTrackedPatchPerFile = async (
   try {
     const { stdout } = await execFileAsync(
       'git',
-      ['-c', 'core.quotepath=off', 'diff', '--no-color', 'HEAD', '--', entry.filePath],
+      ['-c', 'core.quotepath=off', 'diff', '--no-color', base, '--', entry.filePath],
       {
         cwd,
         encoding: 'utf8',
@@ -535,8 +536,18 @@ const collectWorkingTreePatches = async (
   const trackedByPath = new Map(trackedEntries.map((e) => [e.filePath, e]));
   const trackedPatches = new Map<string, GitWorkingTreePatch>();
   if (trackedEntries.length > 0) {
+    let base = 'HEAD';
     let bulkDiff = '';
     try {
+      // Added paths have no prior contents. This also works before the first commit.
+      if (trackedEntries.every((entry) => entry.status === 'added')) {
+        const emptyTree = execFileAsync('git', ['hash-object', '-t', 'tree', '--stdin'], {
+          cwd: dirPath,
+          timeout: 5000,
+        });
+        emptyTree.child.stdin?.end();
+        base = (await emptyTree).stdout.trim();
+      }
       bulkDiff = await runGitCaptureStream(
         dirPath,
         [
@@ -544,7 +555,7 @@ const collectWorkingTreePatches = async (
           'core.quotepath=off',
           'diff',
           '--no-color',
-          'HEAD',
+          base,
           '--',
           ...trackedEntries.map((e) => e.filePath),
         ],
@@ -565,7 +576,7 @@ const collectWorkingTreePatches = async (
     const stragglers = trackedEntries.filter((e) => !trackedPatches.has(e.filePath));
     if (stragglers.length > 0) {
       const recovered = await mapWithConcurrency(stragglers, 8, (entry) =>
-        fetchTrackedPatchPerFile(dirPath, entry, MAX_PATCH_BYTES),
+        fetchTrackedPatchPerFile(dirPath, base, entry, MAX_PATCH_BYTES),
       );
       for (const patch of recovered) trackedPatches.set(patch.filePath, patch);
     }
@@ -606,7 +617,7 @@ const collectWorkingTreePatches = async (
 
 /**
  * Pull every dirty file's unified diff in one shot. Tracked changes come from a
- * single `git diff HEAD --` invocation split per-file in JS; untracked files are
+ * single `git diff` invocation split per-file in JS; untracked files are
  * read directly with `fs.readFile`. Per-file patches are capped at 256 KB.
  * Dirty submodules are surfaced as grouped `submodules[]` entries.
  */

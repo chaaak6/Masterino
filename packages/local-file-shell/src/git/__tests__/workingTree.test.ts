@@ -1,6 +1,11 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
-import { dequoteGitPath, quoteGitPath } from '../workingTree';
+import { dequoteGitPath, getGitWorkingTreePatches, quoteGitPath } from '../workingTree';
 
 describe('quoteGitPath', () => {
   it('leaves plain ASCII paths unquoted (including spaces)', () => {
@@ -66,4 +71,22 @@ describe('dequoteGitPath', () => {
   it('leaves unescaped chars alone', () => {
     expect(dequoteGitPath('plain ascii here')).toBe('plain ascii here');
   });
+});
+
+it('shows staged files with their latest edits before the first commit', async () => {
+  const cwd = await mkdtemp(path.join(tmpdir(), 'review-'));
+  const file = path.join(cwd, 'tracked.txt');
+  try {
+    execFileSync('git', ['init', '-q'], { cwd });
+    await writeFile(file, 'first\n');
+    execFileSync('git', ['add', 'tracked.txt'], { cwd });
+    await writeFile(file, 'first\nsecond\n');
+
+    const { patches } = await getGitWorkingTreePatches(cwd);
+
+    expect(patches).toMatchObject([{ additions: 2, filePath: 'tracked.txt', status: 'added' }]);
+    expect(patches[0].patch).toContain('+first\n+second');
+  } finally {
+    await rm(cwd, { force: true, recursive: true });
+  }
 });
