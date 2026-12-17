@@ -44,7 +44,7 @@ export class MessageCleanupProcessor extends BaseProcessor {
         previous.metadata?.finishType === 'abort' &&
         typeof message.content === 'string'
       ) {
-        cleanedMessage.content = `[上一任务已被用户停止。请独立处理以下新请求，按字面要求回复。除非用户明确要求继续，否则不要续写或补全上一任务。]\n\n${message.content}`;
+        cleanedMessage.content = `[上一任务已被用户停止。请独立执行以下新请求。用户指定回复内容时，原样回复指定内容。只有明确引用上文或要求继续时才沿用上一任务。]\n\n${message.content}`;
       }
 
       if (this.preserveMessageIdentity && cleanedMessage !== message) {
