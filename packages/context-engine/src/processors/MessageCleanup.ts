@@ -83,8 +83,12 @@ export class MessageCleanupProcessor extends BaseProcessor {
       }
 
       case 'assistant': {
+        const interrupted =
+          message.metadata?.finishType === 'abort' && typeof message.content === 'string';
         return {
-          content: message.content,
+          content: interrupted
+            ? `${message.content}\n\n[Response stopped by the user. Do not resume this task unless explicitly asked.]`
+            : message.content,
           role: message.role,
           ...(message.tool_calls && { tool_calls: message.tool_calls }),
           ...(message.reasoning && { reasoning: message.reasoning }),

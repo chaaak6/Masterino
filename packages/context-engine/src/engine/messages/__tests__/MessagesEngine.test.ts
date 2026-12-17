@@ -72,6 +72,23 @@ describe('MessagesEngine', () => {
   });
 
   describe('process', () => {
+    it.each(['assistant', 'assistantGroup'])(
+      'marks stopped %s text only in the model context',
+      async (role) => {
+        const [user, assistant] = createBasicMessages();
+        const partial = { ...assistant, content: '17. A lake', metadata: { finishType: 'abort' } };
+        const turn = role === 'assistant' ? partial : { ...assistant, role, children: [partial] };
+        const followUp = { ...user, id: 'follow-up', content: '只回 17' };
+        const params = createBasicParams({ messages: [user, turn as UIChatMessage, followUp] });
+        const { messages } = await new MessagesEngine(params).process();
+
+        expect(messages.at(-1)).toMatchObject({ content: '只回 17', role: 'user' });
+        expect(messages.at(-2)?.content).toContain('17. A lake');
+        expect(messages.at(-2)?.content).toContain('stopped by the user');
+        expect(partial.content).toBe('17. A lake');
+      },
+    );
+
     it('should process messages and return result with stats', async () => {
       const params = createBasicParams();
       const engine = new MessagesEngine(params);

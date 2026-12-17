@@ -994,7 +994,8 @@ export class FlatListBuilder {
       }
     });
 
-    // If there's group-level metadata, apply it to first child and remove from others
+    // A finish reason belongs to one step, never to the entire group.
+    delete groupMetadata.finishType;
     if (Object.keys(groupMetadata).length > 0 && children.length > 0) {
       // Ensure first child has the group metadata
       if (!(children[0] as any).metadata) {

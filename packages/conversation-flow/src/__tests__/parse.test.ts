@@ -56,6 +56,7 @@ describe('parse', () => {
       );
       const group = parse(messages).flatList.find((m) => m.role === 'assistantGroup');
       expect(group?.children?.at(-1)?.id).toBe('msg-3');
+      expect(group?.children?.[0]?.metadata?.finishType).toBeUndefined();
       expect(group?.children?.at(-1)?.metadata?.finishType).toBe('abort');
     });
 
