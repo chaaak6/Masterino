@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 
 import { createLogger } from '../logger';
 import { getGitBranch } from './info';
+import { type PatchEntry, readWorkingTreeEntries } from './status';
 import type {
   GitBranchDiffPatches,
   GitFileDiffStatus,
@@ -444,36 +445,6 @@ const listSubmodulePaths = async (dirPath: string): Promise<Set<string>> => {
     });
     return new Set();
   }
-};
-
-interface PatchEntry {
-  filePath: string;
-  isUntracked: boolean;
-  status: GitFileDiffStatus;
-}
-
-// Files and Review must classify the same net changes against the base tree.
-const readWorkingTreeEntries = async (dirPath: string): Promise<PatchEntry[]> => {
-  const { stdout } = await execFileAsync('git', ['status', '--porcelain', '-u', '-z'], {
-    cwd: dirPath,
-    timeout: 5000,
-  });
-  const entries: PatchEntry[] = [];
-  const tokens = stdout.split('\0');
-  for (let i = 0; i < tokens.length; i++) {
-    const entry = tokens[i];
-    const code = entry.slice(0, 2);
-    const filePath = entry.slice(3);
-    if (code[0] === 'R' || code[0] === 'C') i++; // Skip the original path.
-    // A staged addition removed from disk has no net change.
-    if (!filePath || code === '!!' || code === 'AD') continue;
-    const isUntracked = code === '??';
-    let status: GitFileDiffStatus = 'modified';
-    if (code.includes('D')) status = 'deleted';
-    else if (isUntracked || code.includes('A')) status = 'added';
-    entries.push({ filePath, isUntracked, status });
-  }
-  return entries;
 };
 
 export const getGitWorkingTreeFiles = async (dirPath: string): Promise<GitWorkingTreeFiles> => {

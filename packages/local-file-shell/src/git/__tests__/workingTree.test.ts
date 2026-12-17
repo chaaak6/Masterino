@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { getGitWorkingTreeStatus } from '../info';
 import {
   dequoteGitPath,
   getGitWorkingTreeFiles,
@@ -101,6 +102,13 @@ it.each([false, true])(
         deleted: [],
         modified: [],
       });
+      expect(await getGitWorkingTreeStatus(cwd)).toEqual({
+        added: 1,
+        deleted: 0,
+        modified: 0,
+        total: 1,
+        clean: false,
+      });
       const { patches } = await getGitWorkingTreePatches(cwd);
 
       expect(patches).toMatchObject([{ additions: 2, filePath: 'tracked.txt', status: 'added' }]);
@@ -110,3 +118,27 @@ it.each([false, true])(
     }
   },
 );
+
+it('shows the original deletion when a staged rename target is removed', async () => {
+  const cwd = await mkdtemp(path.join(tmpdir(), 'review-'));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd });
+  try {
+    git('init', '-q');
+    await writeFile(path.join(cwd, 'source.txt'), 'original\n');
+    git('add', 'source.txt');
+    git('-c', 'user.name=QA', '-c', 'user.email=qa@example.invalid', 'commit', '-qm', 'base');
+    git('mv', 'source.txt', 'target.txt');
+    await rm(path.join(cwd, 'target.txt'));
+
+    expect(await getGitWorkingTreeFiles(cwd)).toEqual({
+      added: [],
+      deleted: ['source.txt'],
+      modified: [],
+    });
+    expect((await getGitWorkingTreePatches(cwd)).patches).toMatchObject([
+      { filePath: 'source.txt', status: 'deleted', deletions: 1 },
+    ]);
+  } finally {
+    await rm(cwd, { force: true, recursive: true });
+  }
+});
