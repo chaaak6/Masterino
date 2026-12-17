@@ -1,3 +1,4 @@
+import type { SlashOptions } from '@lobehub/editor';
 import { render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -247,7 +248,10 @@ describe('ChatInput InputEditor', () => {
     permission.localFiles = true;
     render(<InputEditor />);
 
-    const option = vi.mocked(Editor).mock.calls.at(-1)?.[0].mentionOption;
+    const option = vi.mocked(Editor).mock.calls.at(-1)?.[0].mentionOption as Pick<
+      SlashOptions,
+      'punctuation'
+    >;
     expect(option?.punctuation).toBeDefined();
     const delimiter = new RegExp(`[${option?.punctuation}]`);
     expect(delimiter.test('atlas-alpha_712.txt')).toBe(false);
