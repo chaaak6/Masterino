@@ -1,6 +1,6 @@
 import { AgentRuntimeErrorType } from '@lobechat/model-runtime';
 import { ChatErrorType } from '@lobechat/types';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import { createErrorResponse } from './errorResponse';
 
@@ -99,15 +99,18 @@ describe('createErrorResponse', () => {
     });
   });
 
-  // 测试状态码不在200-599范围内的情况
-  it('logs an error when the status code is not a number or not in the range of 200-599', () => {
-    const errorType = 'Unknown Error';
-    const consoleSpy = vi.spyOn(console, 'error');
-    try {
-      createErrorResponse(errorType as any);
-    } catch (e) {}
-    expect(consoleSpy).toHaveBeenCalled();
-    consoleSpy.mockRestore();
+  it('returns a structured Aihub readiness error instead of throwing a RangeError', async () => {
+    const body = { code: 'enterprise_identity_not_ready' };
+    const errorType = 'AihubReadinessUnavailable';
+    const response = createErrorResponse(errorType, body);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ body, errorType });
+  });
+
+  it('preserves an unmapped error in the response body', async () => {
+    const response = createErrorResponse('Unknown Error' as any);
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ errorType: 'Unknown Error' });
   });
 
   // 测试默认情况

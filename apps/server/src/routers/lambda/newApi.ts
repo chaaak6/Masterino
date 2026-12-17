@@ -1,9 +1,11 @@
+import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 
 import { authedProcedure, router } from '@/libs/trpc/lambda';
 import { serverDatabase } from '@/libs/trpc/lambda/middleware';
 import { KeyVaultsGateKeeper } from '@/server/modules/KeyVaultsEncrypt';
 import { requireAihubManage } from '@/server/services/enterprise/adminPermissionService';
+import { createEffectiveModelCatalog } from '@/server/services/modelCatalog';
 import { NewApiService } from '@/server/services/newApi';
 import { createAihubReadiness } from '@/server/services/newApi/readiness/production';
 
@@ -91,14 +93,12 @@ export const newApiRouter = router({
     }),
 
   syncModels: newApiProcedure.mutation(async ({ ctx }) => {
-    const state = await ctx.aihubReadiness.ensure(ctx.userId, {
-      force: true,
-      trigger: 'manual_model_sync',
-    });
-    if (state.status !== 'active') {
-      throw new Error(state.errorMessage || 'Aihub readiness could not be established');
-    }
-    return { models: state.models ?? [] };
+    const catalog = await createEffectiveModelCatalog(ctx.serverDB, ctx.userId).read(
+      undefined,
+      false,
+    );
+    if (catalog.status !== 'changed') throw new TRPCError({ code: 'SERVICE_UNAVAILABLE' });
+    return { models: catalog.models };
   }),
 
   validateBinding: newApiProcedure

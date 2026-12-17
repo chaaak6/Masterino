@@ -92,7 +92,7 @@ describe('AihubReadiness', () => {
     expect(workflow.provision).not.toHaveBeenCalled();
   });
 
-  it('allows an explicit manual sync to revalidate an already-active binding', async () => {
+  it('allows an explicit rebind to revalidate an already-active binding', async () => {
     const { bindingStore, readiness, workflow } = createHarness();
     bindingStore.get.mockResolvedValue({
       managedTokenId: 8001,
@@ -102,7 +102,7 @@ describe('AihubReadiness', () => {
     });
     workflow.inspectLocalRuntime.mockResolvedValue({ hasApiKey: true, modelCount: 3 });
 
-    await readiness.ensure('user-1', { force: true, trigger: 'manual_model_sync' });
+    await readiness.ensure('user-1', { force: true, trigger: 'manual_retry' });
 
     expect(workflow.provision).toHaveBeenCalledOnce();
   });
