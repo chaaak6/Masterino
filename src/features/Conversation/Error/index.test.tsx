@@ -275,6 +275,24 @@ describe('ErrorMessageExtra', () => {
     });
   });
 
+  it('shows access denied for a saved permission error mislabeled as a server failure', () => {
+    render(
+      <ErrorMessageExtra
+        data={{
+          error: {
+            body: { code: 'FORBIDDEN', provider: 'newapi' },
+            message: 'Internal server error',
+            type: 500,
+          },
+          id: 'revoked-model',
+        }}
+      />,
+    );
+
+    expect(screen.getByText('response.403')).toBeInTheDocument();
+    expect(screen.queryByText('Internal server error')).toBeNull();
+  });
+
   it('renders the localized quota error for histories that saved an untranslated key', () => {
     render(
       <ErrorMessageExtra

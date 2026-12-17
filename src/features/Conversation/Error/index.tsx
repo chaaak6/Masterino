@@ -287,7 +287,11 @@ const ErrorMessageExtra = memo<ErrorExtraProps>(({ error: alertError, data, onRe
   const enableBusinessFeatures = useServerConfigStore(serverConfigSelectors.enableBusinessFeatures);
   const { allowed: canCreate } = usePermission('create_content');
   const sessionErrorBody = error?.body;
-  const rawErrorMessage = getRawErrorMessage(error);
+  // Older chat responses stored a 500 message even when the model guard denied access.
+  const rawErrorMessage =
+    error?.type === ChatErrorType.InternalServerError && sessionErrorBody?.code === 'FORBIDDEN'
+      ? t('response.403')
+      : getRawErrorMessage(error);
   const showToolResultSyncError = isCompletedToolResultSyncError(error);
   const message =
     showToolResultSyncError || error?.type === AgentRuntimeErrorType.UpstreamTotalTimeout

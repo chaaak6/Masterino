@@ -2,6 +2,7 @@
 import { type LobeRuntimeAI } from '@lobechat/model-runtime';
 import { ModelRuntime } from '@lobechat/model-runtime';
 import { ChatErrorType } from '@lobechat/types';
+import { TRPCError } from '@trpc/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { auth } from '@/auth';
@@ -188,6 +189,22 @@ describe('POST handler', () => {
         user: 'test-user-id',
         signal: expect.anything(),
       });
+    });
+
+    it('returns 403 without retrying a revoked model', async () => {
+      const chat = vi.fn().mockRejectedValue(new TRPCError({ code: 'FORBIDDEN' }));
+      vi.mocked(initModelRuntimeFromDB).mockResolvedValue(
+        new ModelRuntime({ baseURL: 'abc', chat }),
+      );
+
+      const response = await POST(request, { params: Promise.resolve({ provider: 'newapi' }) });
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({
+        body: { code: 'FORBIDDEN', retryable: false },
+        errorType: ChatErrorType.Forbidden,
+      });
+      expect(chat).toHaveBeenCalledOnce();
     });
 
     it('should return an error response when chat completion fails', async () => {

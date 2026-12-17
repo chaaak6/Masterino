@@ -4,6 +4,7 @@ import { parseExceededContextWindowError } from '@lobechat/agent-runtime';
 import { type ChatCompletionErrorPayload } from '@lobechat/model-runtime';
 import { AGENT_RUNTIME_ERROR_SET } from '@lobechat/model-runtime';
 import { ChatErrorType } from '@lobechat/types';
+import { TRPCError } from '@trpc/server';
 
 import { checkAuth } from '@/app/(backend)/middleware/auth';
 import { AiModelModel } from '@/database/models/aiModel';
@@ -162,7 +163,9 @@ export const POST = checkAuth(async (req: Request, { params, userId, serverDB })
       : await execute();
   } catch (e) {
     const {
-      errorType = ChatErrorType.InternalServerError,
+      errorType = e instanceof TRPCError && e.code === 'FORBIDDEN'
+        ? ChatErrorType.Forbidden
+        : ChatErrorType.InternalServerError,
       error: errorContent,
       ...res
     } = e as ChatCompletionErrorPayload;
