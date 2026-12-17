@@ -5,6 +5,7 @@ import InputEditor from './index';
 
 const permission = vi.hoisted(() => ({
   allowed: false,
+  localFiles: false,
 }));
 
 const mocks = vi.hoisted(() => {
@@ -216,7 +217,7 @@ vi.mock('./plugins', () => ({
 vi.mock('./ReferTopic', () => ({ INSERT_REFER_TOPIC_COMMAND: 'insert-refer-topic' }));
 vi.mock('./useLocalFileMention', () => ({
   useLocalFileMention: () => ({
-    enableLocalFileMention: false,
+    enableLocalFileMention: permission.localFiles,
     searchLocalFiles: vi.fn(async () => []),
   }),
 }));
@@ -226,6 +227,7 @@ describe('ChatInput InputEditor', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     permission.allowed = false;
+    permission.localFiles = false;
     mocks.inputCompletionConfig.enabled = false;
     mocks.inputCompletionConfig.model = 'gpt-4o-mini';
     mocks.inputCompletionConfig.provider = 'openai';
@@ -238,6 +240,18 @@ describe('ChatInput InputEditor', () => {
         schema: { type: 'object' },
       },
     });
+  });
+
+  it('keeps filename punctuation in local file mention queries', async () => {
+    const { Editor } = await import('@lobehub/editor/react');
+    permission.localFiles = true;
+    render(<InputEditor />);
+
+    const option = vi.mocked(Editor).mock.calls.at(-1)?.[0].mentionOption;
+    expect(option?.punctuation).toBeDefined();
+    const delimiter = new RegExp(`[${option?.punctuation}]`);
+    expect(delimiter.test('atlas-alpha_712.txt')).toBe(false);
+    expect(delimiter.test(',')).toBe(true);
   });
 
   it('renders as read-only when create-content permission is denied', () => {

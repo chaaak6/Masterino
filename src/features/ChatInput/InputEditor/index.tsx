@@ -469,10 +469,21 @@ const InputEditor = memo<{
             markdownWriter: mentionMarkdownWriter,
             maxLength: 50,
             onSelect: mentionOnSelect,
+            // The editor otherwise ends the query at dots, hyphens and underscores.
+            punctuation: enableLocalFileMention
+              ? String.raw`,+*?$@|#{}()^\[\]\\/!%'"~=<>:;`
+              : undefined,
             renderComp: MentionMenuComp,
           }
         : undefined,
-    [enableMention, mentionItemsFn, mentionMarkdownWriter, mentionOnSelect, MentionMenuComp],
+    [
+      enableLocalFileMention,
+      enableMention,
+      mentionItemsFn,
+      mentionMarkdownWriter,
+      mentionOnSelect,
+      MentionMenuComp,
+    ],
   );
 
   const slashOption = useMemo(
