@@ -5,7 +5,12 @@ import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { dequoteGitPath, getGitWorkingTreePatches, quoteGitPath } from '../workingTree';
+import {
+  dequoteGitPath,
+  getGitWorkingTreeFiles,
+  getGitWorkingTreePatches,
+  quoteGitPath,
+} from '../workingTree';
 
 describe('quoteGitPath', () => {
   it('leaves plain ASCII paths unquoted (including spaces)', () => {
@@ -91,6 +96,11 @@ it.each([false, true])(
         await rm(other);
       }
 
+      expect(await getGitWorkingTreeFiles(cwd)).toEqual({
+        added: ['tracked.txt'],
+        deleted: [],
+        modified: [],
+      });
       const { patches } = await getGitWorkingTreePatches(cwd);
 
       expect(patches).toMatchObject([{ additions: 2, filePath: 'tracked.txt', status: 'added' }]);

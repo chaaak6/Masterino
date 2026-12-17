@@ -446,53 +446,47 @@ const listSubmodulePaths = async (dirPath: string): Promise<Set<string>> => {
   }
 };
 
-/**
- * Return dirty file paths bucketed into added / modified / deleted. Uses
- * `git status --porcelain -z` so paths are NUL-terminated and never C-quoted.
- */
-export const getGitWorkingTreeFiles = async (dirPath: string): Promise<GitWorkingTreeFiles> => {
-  const added: string[] = [];
-  const modified: string[] = [];
-  const deleted: string[] = [];
-  try {
-    const { stdout } = await execFileAsync('git', ['status', '--porcelain', '-u', '-z'], {
-      cwd: dirPath,
-      timeout: 5000,
-    });
-    const tokens = stdout.split('\0');
-    let i = 0;
-    while (i < tokens.length) {
-      const entry = tokens[i];
-      i++;
-      if (entry.length < 3) continue;
-      const x = entry[0];
-      const y = entry[1];
-      const filePath = entry.slice(3);
-      if (x === 'R' || x === 'C') i++;
-      if (!filePath) continue;
-      if (x === '?' && y === '?') {
-        added.push(filePath);
-      } else if (x === '!' && y === '!') {
-        // ignored — skip
-      } else if (x === 'D' || y === 'D') {
-        deleted.push(filePath);
-      } else if (x === 'A' || y === 'A') {
-        added.push(filePath);
-      } else {
-        modified.push(filePath);
-      }
-    }
-    return { added, deleted, modified };
-  } catch {
-    return { added: [], deleted: [], modified: [] };
-  }
-};
-
 interface PatchEntry {
   filePath: string;
   isUntracked: boolean;
   status: GitFileDiffStatus;
 }
+
+// Files and Review must classify the same net changes against the base tree.
+const readWorkingTreeEntries = async (dirPath: string): Promise<PatchEntry[]> => {
+  const { stdout } = await execFileAsync('git', ['status', '--porcelain', '-u', '-z'], {
+    cwd: dirPath,
+    timeout: 5000,
+  });
+  const entries: PatchEntry[] = [];
+  const tokens = stdout.split('\0');
+  for (let i = 0; i < tokens.length; i++) {
+    const entry = tokens[i];
+    const code = entry.slice(0, 2);
+    const filePath = entry.slice(3);
+    if (code[0] === 'R' || code[0] === 'C') i++; // Skip the original path.
+    // A staged addition removed from disk has no net change.
+    if (!filePath || code === '!!' || code === 'AD') continue;
+    const isUntracked = code === '??';
+    let status: GitFileDiffStatus = 'modified';
+    if (code.includes('D')) status = 'deleted';
+    else if (isUntracked || code.includes('A')) status = 'added';
+    entries.push({ filePath, isUntracked, status });
+  }
+  return entries;
+};
+
+export const getGitWorkingTreeFiles = async (dirPath: string): Promise<GitWorkingTreeFiles> => {
+  const files: GitWorkingTreeFiles = { added: [], deleted: [], modified: [] };
+  try {
+    for (const { filePath, status } of await readWorkingTreeEntries(dirPath)) {
+      files[status].push(filePath);
+    }
+  } catch {
+    return { added: [], deleted: [], modified: [] };
+  }
+  return files;
+};
 
 /**
  * Shared implementation for working-tree patch collection. The public entry
@@ -508,40 +502,9 @@ const collectWorkingTreePatches = async (
   const entries: PatchEntry[] = [];
   const submoduleDirtyEntries: PatchEntry[] = [];
   try {
-    const { stdout } = await execFileAsync('git', ['status', '--porcelain', '-u', '-z'], {
-      cwd: dirPath,
-      timeout: 5000,
-    });
-    const tokens = stdout.split('\0');
-    let i = 0;
-    while (i < tokens.length) {
-      const entry = tokens[i];
-      i++;
-      if (entry.length < 3) continue;
-      const x = entry[0];
-      const y = entry[1];
-      const filePath = entry.slice(3);
-      if (x === 'R' || x === 'C') i++;
-      // An addition removed again has no net change against the base tree.
-      if (!filePath || (x === 'A' && y === 'D')) continue;
-      let parsed: PatchEntry | null = null;
-      if (x === '?' && y === '?') {
-        parsed = { filePath, isUntracked: true, status: 'added' };
-      } else if (x === '!' && y === '!') {
-        // ignored
-      } else if (x === 'D' || y === 'D') {
-        parsed = { filePath, isUntracked: false, status: 'deleted' };
-      } else if (x === 'A' || y === 'A') {
-        parsed = { filePath, isUntracked: false, status: 'added' };
-      } else {
-        parsed = { filePath, isUntracked: false, status: 'modified' };
-      }
-      if (!parsed) continue;
-      if (submodulePaths.has(filePath)) {
-        submoduleDirtyEntries.push(parsed);
-      } else {
-        entries.push(parsed);
-      }
+    for (const entry of await readWorkingTreeEntries(dirPath)) {
+      if (submodulePaths.has(entry.filePath)) submoduleDirtyEntries.push(entry);
+      else entries.push(entry);
     }
   } catch (error: any) {
     log.warn('[collectWorkingTreePatches] status failed', {
