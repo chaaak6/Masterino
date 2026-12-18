@@ -8,8 +8,6 @@ import type { ContextWindowRejectionObservation } from '@lobechat/types/src/mode
 
 export interface GeneralAgentCallLLMInstructionPayload {
   assistantMessageId?: string;
-  /** Force create a new assistant message (e.g., after compression) */
-  createAssistantMessage?: boolean;
   isFirstMessage?: boolean;
   messages: any[];
   model: string;

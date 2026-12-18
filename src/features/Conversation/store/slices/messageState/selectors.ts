@@ -1,3 +1,5 @@
+import type { AssistantContentBlock } from '@lobechat/types';
+
 import { useChatStore } from '@/store/chat';
 import { threadSelectors } from '@/store/chat/selectors';
 
@@ -99,8 +101,19 @@ const isMessageContinuing = (id: string) => (s: State) =>
 /**
  * Check if a message generation was interrupted by user
  */
-const isMessageInterrupted = (id: string) => (s: State) =>
-  s.operationState.getMessageOperationState(id).isInterrupted;
+const isMessageInterrupted = (id: string, finishType?: string) => (s: State) => {
+  const operation = s.operationState.getMessageOperationState(id);
+  if (operation.isGenerating || operation.isCreating) return false;
+
+  return operation.isInterrupted || finishType === 'abort';
+};
+
+const isGroupInterrupted = (id: string, last?: AssistantContentBlock) => (s: State) => {
+  if (isMessageInterrupted(id)(s)) return true;
+  if (!last) return false;
+  const aborted = last.tools?.some((tool) => tool.intervention?.status === 'aborted');
+  return isMessageInterrupted(last.id, aborted ? 'abort' : last.metadata?.finishType)(s);
+};
 
 /**
  * Check if a message is in reasoning state
@@ -178,6 +191,7 @@ export const messageStateSelectors = {
   isMessageEditing,
   isMessageGenerating,
   isMessageInReasoning,
+  isGroupInterrupted,
   isMessageInterrupted,
   isMessageLoading,
   isMessageProcessing,

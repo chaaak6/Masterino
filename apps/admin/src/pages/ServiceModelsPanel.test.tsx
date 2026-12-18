@@ -14,10 +14,20 @@ vi.mock('@lobehub/ui/base-ui', async (importOriginal) => {
         {children}
       </button>
     ),
+    Select: ({ options, onChange, ...props }: any) => (
+      <select {...props} onChange={(e) => onChange(e.target.value)}>
+        {options.map((o: any) => (
+          <option key={o.value} value={o.value}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+    ),
     Switch: () => <input type="checkbox" />,
   };
 });
 
+const overrides = vi.hoisted(() => ({}) as Record<string, unknown>);
 const publish = vi.hoisted(() => vi.fn());
 vi.mock('@admin/lib/trpc', () => ({
   trpc: {
@@ -29,7 +39,7 @@ vi.mock('@admin/lib/trpc', () => ({
         useQuery: () => ({
           data: {
             active: true,
-            effective: DEFAULT_MANAGED_SERVICE_MODELS,
+            effective: { ...DEFAULT_MANAGED_SERVICE_MODELS, ...overrides },
             global: { assignments: {}, previous: {}, revision: 2 },
             revision: '2:0',
           },
@@ -43,6 +53,7 @@ vi.mock('@admin/lib/trpc', () => ({
 afterEach(() => {
   cleanup();
   publish.mockClear();
+  delete overrides.historyCompress;
 });
 
 it('publishes the six assignments with an audit reason and the loaded revision', () => {
@@ -63,4 +74,20 @@ it('publishes the six assignments with an audit reason and the loaded revision',
     reason: '测试切换',
     userId: undefined,
   });
+});
+
+it('does not revive a hidden identical fallback when the primary changes', () => {
+  overrides.historyCompress = { model: 'deepseek-flash', fallbackModel: 'deepseek-flash' };
+  render(<ServiceModelsPanel />);
+  const fallback = screen.getByLabelText('会话历史压缩备用模型') as HTMLSelectElement;
+  expect(fallback.value).toBe('');
+  fireEvent.change(screen.getByLabelText('会话历史压缩模型'), {
+    target: { value: 'deepseek-v4-flash' },
+  });
+  fireEvent.change(screen.getByRole('textbox', { name: '发布原因' }), {
+    target: { value: '更换主模型' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: '发布' }));
+  expect(publish.mock.calls[0][0].assignments.historyCompress.fallbackModel).toBeUndefined();
+  expect(fallback.value).toBe('');
 });

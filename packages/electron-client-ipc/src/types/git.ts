@@ -90,6 +90,8 @@ export interface GitWorkingTreePatch {
    * `diff --git` header line). Empty when isBinary or truncated.
    */
   patch: string;
+  /** The index deletes this path, but a local replacement exists. */
+  stagedDeletion?: boolean;
   /** Same status bucket as GitWorkingTreeFiles. */
   status: GitFileDiffStatus;
   /** Patch was elided because it exceeded the per-file size cap. */

@@ -3,8 +3,6 @@
 import { memo } from 'react';
 
 import { useAiInfraStore } from '@/store/aiInfra';
-import { useElectronStore } from '@/store/electron';
-import { electronSyncSelectors } from '@/store/electron/selectors';
 import { useUserMemoryStore } from '@/store/userMemory';
 
 interface DeferredStoreInitializationProps {
@@ -14,9 +12,9 @@ interface DeferredStoreInitializationProps {
 const DeferredStoreInitialization = memo<DeferredStoreInitializationProps>(({ isLogin }) => {
   const useInitAiProviderKeyVaults = useAiInfraStore((s) => s.useFetchAiProviderRuntimeState);
   const useFetchPersona = useUserMemoryStore((s) => s.useFetchPersona);
-  const isSyncActive = useElectronStore((s) => electronSyncSelectors.isSyncActive(s));
+  const initialized = useAiInfraStore((s) => s.isInitAiProviderRuntimeState);
 
-  useInitAiProviderKeyVaults(isLogin, isSyncActive);
+  useInitAiProviderKeyVaults(isLogin, initialized);
   useFetchPersona(isLogin);
 
   return null;

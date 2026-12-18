@@ -2,11 +2,12 @@
 
 import type { ReactNode } from 'react';
 import { memo } from 'react';
-import { useParams } from 'react-router-dom';
+import { useParams, useSearchParams } from 'react-router-dom';
 
 import NotFound from '@/components/404';
 
 import OAuthGuard from '../OAuthGuard';
+import AccountConflict from './AccountConflict';
 import ClientError from './ClientError';
 import Consent from './Consent';
 import InteractionDetailsSkeleton from './InteractionDetailsSkeleton';
@@ -16,6 +17,8 @@ import { InteractionDetailsError, useInteractionDetails } from './useInteraction
 const renderError = (error: unknown): ReactNode => {
   if (error instanceof InteractionDetailsError) {
     if (error.status === 404) return <NotFound />;
+
+    if (error.message === 'account_changed') return <AccountChangedError />;
 
     if (error.status === 409)
       return (
@@ -61,13 +64,21 @@ const renderError = (error: unknown): ReactNode => {
   );
 };
 
+const AccountChangedError = () => (
+  <ClientError error={{ titleKey: 'login.conflict.title', messageKey: 'login.conflict.retry' }} />
+);
+
 const InteractionContent = memo(() => {
+  const [params] = useSearchParams();
   const { uid } = useParams<{ uid: string }>();
   const { data, error, isLoading } = useInteractionDetails(uid);
 
   if (!uid) return <NotFound />;
+  if (params.get('accountChanged') === '1') return <AccountChangedError />;
   if (error) return renderError(error);
   if (isLoading || !data) return <InteractionDetailsSkeleton />;
+
+  if (data.accountConflict) return <AccountConflict {...data.accountConflict} uid={data.uid} />;
 
   if (data.prompt === 'login') return <Login clientMetadata={data.clientMetadata} uid={data.uid} />;
 

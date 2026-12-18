@@ -53,6 +53,8 @@ export interface EvaluateContextBudgetInput extends FinalContextPayload {
   outputReserveTokens?: number;
   preservedIds?: readonly string[];
   providerId: string;
+  /** Only the immediately preceding provider context rejection permits a smaller retry. */
+  rejectedPayloadFingerprint?: string;
   thresholdRatio?: number;
   trigger: ContextBudgetTrigger;
 }
@@ -61,6 +63,8 @@ export interface ContextBudgetEvaluation {
   budgetTokens: number;
   decision: ContextBudgetDecision;
   estimatedPromptTokens: number;
+  /** Request-only tool previews. The persisted conversation always retains full results. */
+  fittedMessages?: UIChatMessage[];
   partition: ContextMessagePartition;
   payloadFingerprint: string;
   tailTokens: number;

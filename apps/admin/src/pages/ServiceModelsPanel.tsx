@@ -21,10 +21,14 @@ const labels: Record<ManagedServiceModelKey, string> = {
 
 export default function ServiceModelsPanel({ userId }: { userId?: string }) {
   const config = trpc.modelCatalog.serviceModels.useQuery({ userId });
-  const discover = trpc.modelCatalog.discover.useQuery(userId ? { userId } : undefined, {
-    retry: false,
-  });
-  const catalog = trpc.modelCatalog.list.useQuery();
+  const discover = trpc.modelCatalog.discover.useQuery(
+    { serviceOnly: true, userId },
+    {
+      refetchOnWindowFocus: true,
+      retry: 1,
+    },
+  );
+  const catalog = trpc.modelCatalog.list.useQuery(undefined, { refetchOnWindowFocus: true });
   const utils = trpc.useUtils();
   const publish = trpc.modelCatalog.publishServiceModels.useMutation({
     onError: async (error, { userId }) => {
@@ -43,12 +47,6 @@ export default function ServiceModelsPanel({ userId }: { userId?: string }) {
 
   const settings = config.data;
   const version = userId ? settings?.user : settings?.global;
-  const excluded = new Set([
-    ...(catalog.data?.environmentExcludedIds ?? []),
-    ...(catalog.data?.settings.availability
-      ?.filter(({ retired }) => retired)
-      .map(({ modelId }) => modelId) ?? []),
-  ]);
   const descriptions = new Map(
     catalog.data?.records.map((record) => [record.modelId, record.published?.displayName]),
   );
@@ -56,12 +54,10 @@ export default function ServiceModelsPanel({ userId }: { userId?: string }) {
     (discover.isLoading && !discover.isFetched) || (catalog.isLoading && !catalog.isFetched);
   const unavailable =
     discover.isError || catalog.isError || discover.isLoading || catalog.isLoading;
-  const options = (unavailable ? [] : (discover.data ?? []))
-    .filter((id) => !excluded.has(id))
-    .map((id) => ({
-      label: descriptions.get(id) ? `${descriptions.get(id)} · ${id}` : id,
-      value: id,
-    }));
+  const options = (unavailable ? [] : (discover.data ?? [])).map((id) => ({
+    label: descriptions.get(id) ? `${descriptions.get(id)} · ${id}` : id,
+    value: id,
+  }));
 
   return (
     <Space orientation="vertical" style={{ width: '100%' }}>
@@ -101,15 +97,18 @@ export default function ServiceModelsPanel({ userId }: { userId?: string }) {
         <AssignmentEditor
           active={Object.keys(version.assignments).length > 0}
           hasGlobal={Object.keys(settings.global.assignments).length > 0}
-          inherited={{ ...DEFAULT_MANAGED_SERVICE_MODELS, ...settings.global.assignments }}
           initial={userId ? version.assignments : settings.effective}
           key={`${userId ?? 'global'}:${settings.revision}`}
           options={options}
           pending={publish.isPending}
-          previous={version.previous}
+          previous={version.previous && normalizeAssignments(version.previous)}
           revision={version.revision}
           scoped={!!userId}
           unavailable={unavailable}
+          inherited={{
+            ...DEFAULT_MANAGED_SERVICE_MODELS,
+            ...normalizeAssignments(settings.global.assignments),
+          }}
           onPublish={(assignments, reason) =>
             publish.mutate({
               assignments,
@@ -122,6 +121,15 @@ export default function ServiceModelsPanel({ userId }: { userId?: string }) {
       )}
     </Space>
   );
+}
+
+function normalizeAssignments(input: ManagedServiceModelOverrides) {
+  return Object.fromEntries(
+    Object.entries(input).map(([key, value]) => [
+      key,
+      value && value.model === value.fallbackModel ? { ...value, fallbackModel: undefined } : value,
+    ]),
+  ) as ManagedServiceModelOverrides;
 }
 
 function AssignmentEditor({
@@ -149,13 +157,15 @@ function AssignmentEditor({
   scoped: boolean;
   unavailable: boolean;
 }) {
-  const [draft, setDraft] = useState(initial);
+  const [draft, setDraft] = useState(() => normalizeAssignments(initial));
   const [reason, setReason] = useState('');
   const update = (key: ManagedServiceModelKey, patch: Partial<ManagedServiceModel>) => {
-    setDraft((current) => ({
-      ...current,
-      [key]: { ...inherited[key], ...current[key], ...patch },
-    }));
+    setDraft((current) =>
+      normalizeAssignments({
+        ...current,
+        [key]: { ...(current[key] ?? inherited[key]), ...patch },
+      }),
+    );
   };
   const canPublish = (assignments: ManagedServiceModelOverrides) =>
     Object.values(assignments).every(
@@ -178,7 +188,7 @@ function AssignmentEditor({
         </Typography.Text>
       )}
       {managedServiceModelKeys.map((key) => {
-        const selected = draft[key] ?? inherited[key];
+        const selected: ManagedServiceModel = draft[key] ?? inherited[key];
         const values: Array<{ disabled?: boolean; label: string; value: string }> = [...options];
         for (const id of [selected.model, selected.fallbackModel]) {
           if (id && !values.some((item) => item.value === id))
@@ -220,8 +230,11 @@ function AssignmentEditor({
               <Select
                 aria-label={`${labels[key]}备用模型`}
                 disabled={disabled || unavailable}
-                options={[{ label: '未设置备用模型', value: '' }, ...values]}
                 value={selected.fallbackModel ?? ''}
+                options={[
+                  { label: '未设置备用模型', value: '' },
+                  ...values.filter(({ value }) => value !== selected.model),
+                ]}
                 onChange={(value) =>
                   update(key, {
                     fallbackModel: typeof value === 'string' && value ? value : undefined,

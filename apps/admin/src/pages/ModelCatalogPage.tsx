@@ -44,8 +44,9 @@ export default function ModelCatalogPage() {
   const [historyId, setHistoryId] = useState('');
   const [reason, setReason] = useState('');
   const utils = trpc.useUtils();
-  const list = trpc.modelCatalog.list.useQuery();
-  const discover = trpc.modelCatalog.discover.useQuery(undefined, { retry: false });
+  const refreshOptions = { refetchOnWindowFocus: true };
+  const list = trpc.modelCatalog.list.useQuery(undefined, refreshOptions);
+  const discover = trpc.modelCatalog.discover.useQuery(undefined, { ...refreshOptions, retry: 1 });
   const history = trpc.modelCatalog.history.useQuery(
     { modelId: historyId },
     { enabled: !!historyId },
@@ -179,7 +180,8 @@ export default function ModelCatalogPage() {
                   </Space>
                 </Space>
                 <Typography.Paragraph style={{ marginBottom: 0, marginTop: 8 }} type="secondary">
-                  进入主界面后检查一次，之后每 30 分钟检查。关闭静默刷新可回退到原有手动刷新流程。
+                  客户端进入主界面时检查模型。回到应用、恢复联网或打开模型面板时按需检查，前台每 30
+                  分钟补查一次。
                 </Typography.Paragraph>
               </Card>
               {discover.error && (
@@ -202,7 +204,10 @@ export default function ModelCatalogPage() {
                 <Button onClick={() => setOnlyMissing(!onlyMissing)}>
                   {onlyMissing ? '显示全部' : '只看待完善'}
                 </Button>
-                <Button loading={discover.isFetching} onClick={() => void discover.refetch()}>
+                <Button
+                  loading={discover.isFetching || list.isFetching}
+                  onClick={() => void Promise.all([discover.refetch(), list.refetch()])}
+                >
                   发现模型
                 </Button>
               </Space>
@@ -249,7 +254,7 @@ export default function ModelCatalogPage() {
                   {
                     title: '上游发现',
                     render: (_, row) =>
-                      row.discovered ? '已发现' : discover.error ? '未知' : '本次未发现',
+                      discover.error ? '未知' : row.discovered ? '已发现' : '本次未发现',
                   },
                   {
                     title: 'Masterino 状态',

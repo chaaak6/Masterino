@@ -162,6 +162,38 @@ describe('runContextBudgetedCall', () => {
     ]);
   });
 
+  it.each([false, true])(
+    'fits an active tool turn without rewriting history (provider rejection %s)',
+    async (rejected) => {
+      const tool = {
+        ...user('result', 'log '.repeat(100_000)),
+        role: 'tool' as const,
+        tool_call_id: 'call-id',
+      };
+      const callProvider = vi.fn(async (payload: FinalContextPayload) => payload.messages.at(-1));
+      if (rejected)
+        callProvider.mockRejectedValueOnce({
+          error: { code: 'context_length_exceeded', limit: 32_000 },
+        });
+      const result = await runContextBudgetedCall({
+        ...base,
+        callProvider,
+        compress: vi.fn(),
+        configuredWindowTokens: rejected ? 1_000_000 : 32_000,
+        payload: { messages: [user('q', 'investigate'), assistant('call', 100), tool] },
+      });
+      expect(result).toMatchObject({
+        kind: 'success',
+        value: { role: 'tool', tool_call_id: 'call-id' },
+      });
+      expect(callProvider).toHaveBeenCalledTimes(rejected ? 2 : 1);
+      expect(callProvider.mock.calls.at(-1)![0].messages.at(-1)!.content.length).toBeLessThan(
+        tool.content.length,
+      );
+      expect(tool.content).toHaveLength(400_000);
+    },
+  );
+
   it('does not call the provider for a 200k non-compressible attachment tail', async () => {
     const callProvider = vi.fn(async () => 'never');
     const compress = vi.fn();
@@ -249,6 +281,28 @@ describe('runContextBudgetedCall', () => {
     expect(callProvider).not.toHaveBeenCalled();
   });
 
+  it('continues an AIHub turn once with intact recent turns when the summary is unavailable', async () => {
+    const recent = [user('u2', 'topic'), assistant('a2', 500), user('q', 'continue')];
+    const messages = [user('u1', 'reference 472'), assistant('a1', 40000), ...recent];
+    const callProvider = vi.fn(async (p: FinalContextPayload) => p.messages);
+    const result = await runContextBudgetedCall({
+      ...base,
+      providerId: 'newapi',
+      configuredWindowTokens: 32000,
+      callProvider,
+      compress: async () => {
+        throw new Error('unavailable');
+      },
+      payload: { messages },
+    });
+    expect(result.kind).toBe('success');
+    expect(callProvider).toHaveBeenCalledOnce();
+    const sent = callProvider.mock.calls[0][0].messages;
+    expect(sent[0].content).toContain('reference 472');
+    expect(sent.slice(1)).toEqual(recent);
+    expect(messages.map((m) => m.id)).toEqual(['u1', 'a1', 'u2', 'a2', 'q']);
+  });
+
   it('converts a thrown summary request into SUMMARY_FAILED without mutating originals', async () => {
     const payload = { messages: [assistant('old', 40_000), user('latest', 'go')] };
     const originalMessages = payload.messages;
@@ -267,4 +321,26 @@ describe('runContextBudgetedCall', () => {
     expect(payload.messages).toBe(originalMessages);
     expect(callProvider).not.toHaveBeenCalled();
   });
+});
+
+it('retries a provider-rejected request below the local estimate with a smaller window when summarization fails', async () => {
+  const recent = [user('q2', 'invoice'), assistant('a2', 500), user('latest', 'continue')];
+  const payload = { messages: [user('q1', 'archive'), assistant('a1', 27_000), ...recent] };
+  const callProvider = vi
+    .fn(async (p: FinalContextPayload) => p.messages)
+    .mockRejectedValueOnce({ code: 'ExceededContextWindow', contextWindowTokens: 32_000 });
+  const result = await runContextBudgetedCall({
+    ...base,
+    providerId: 'newapi',
+    configuredWindowTokens: 32_000,
+    payload,
+    callProvider,
+    compress: async () => {
+      throw new Error('summary timed out');
+    },
+  });
+  expect(result.kind).toBe('success');
+  expect(callProvider).toHaveBeenCalledTimes(2);
+  expect(callProvider.mock.calls[1][0].messages.slice(1)).toEqual(recent);
+  expect(callProvider.mock.calls[1][0].messages.some((m) => m.id === 'a1')).toBe(false);
 });

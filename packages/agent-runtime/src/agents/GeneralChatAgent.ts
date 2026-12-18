@@ -4,11 +4,7 @@ import {
   type HumanInterventionConfig,
   type HumanInterventionPolicy,
 } from '@lobechat/types';
-import type {
-  ContextBudgetDecision,
-  ContextBudgetTrigger,
-  ContextCompressionOutcome,
-} from '@lobechat/types/src/contextBudget';
+import { contextBudgetFailure, type ContextBudgetTrigger } from '@lobechat/types/src/contextBudget';
 
 import { createDefaultGlobalAudits, DEFAULT_SECURITY_BLACKLIST } from '../audit';
 import { InterventionChecker } from '../core';
@@ -32,7 +28,6 @@ import {
   createCompressionInstruction,
   createContextBudgetFailure,
   evaluateContextBudget,
-  failureAfterCompression,
   getRuntimeContextBudgetInput,
   parseExceededContextWindowError,
   type RuntimeContextBudgetInput,
@@ -392,7 +387,7 @@ export class GeneralChatAgent implements Agent {
     payload: GeneralAgentCallLLMInstructionPayload,
     state: AgentState,
     trigger: ContextBudgetTrigger = 'threshold',
-    runtimeOverride?: RuntimeContextBudgetInput,
+    runtimeOverride?: RuntimeContextBudgetInput & { rejectedPayloadFingerprint?: string },
   ): AgentInstruction {
     const compressionEnabled = this.config.compressionConfig?.enabled ?? true;
     // Mirror RuntimeExecutors.callLlm: when state.forceFinish is set, the
@@ -423,6 +418,7 @@ export class GeneralChatAgent implements Agent {
       operationId: this.config.operationId,
       outputReserveTokens: runtimeInput.outputReserveTokens,
       preservedIds: runtimeInput.preservedIds,
+      rejectedPayloadFingerprint: runtimeOverride?.rejectedPayloadFingerprint,
       providerId,
       providerMedia: runtimeInput.providerMedia,
       thresholdRatio: this.config.compressionConfig?.thresholdRatio,
@@ -430,6 +426,15 @@ export class GeneralChatAgent implements Agent {
       trigger,
     });
 
+    if (
+      trigger === 'final-preflight' &&
+      attemptState.payloadFingerprint === evaluation.payloadFingerprint
+    )
+      return createContextBudgetFailure(
+        contextBudgetFailure('RETRY_EXHAUSTED', evaluation.trace.offending),
+        evaluation.trace,
+      );
+    if (evaluation.fittedMessages) payload = { ...payload, messages: evaluation.fittedMessages };
     if (evaluation.decision.kind === 'compress') {
       return createCompressionInstruction(
         evaluation,
@@ -766,119 +771,53 @@ export class GeneralChatAgent implements Agent {
       }
 
       case 'compression_result': {
-        const compressionPayload = context.payload as BudgetedCompressionResultPayload;
-        const runtimeInput = getRuntimeContextBudgetInput(compressionPayload, state.metadata);
-        const validOutcome =
-          compressionPayload.attempt === 1 &&
-          typeof compressionPayload.beforeTokens === 'number' &&
-          typeof compressionPayload.afterTokens === 'number' &&
-          typeof compressionPayload.payloadFingerprint === 'string' &&
-          typeof compressionPayload.outcome === 'string' &&
-          typeof compressionPayload.trigger === 'string';
-        let outcome: ContextCompressionOutcome;
-        if (validOutcome) {
-          outcome = compressionPayload as ContextCompressionOutcome;
-        } else if (compressionPayload.skipped) {
-          outcome = {
-            afterTokens: 0,
-            attempt: 1,
-            beforeTokens: 0,
-            code: 'NO_CANDIDATES',
-            outcome: 'skipped',
-            payloadFingerprint: '',
-            trigger: 'final-preflight',
-          };
-        } else {
-          outcome = {
-            afterTokens: 0,
-            attempt: 1,
-            beforeTokens: 0,
-            code: 'SUMMARY_FAILED',
-            outcome: 'failed',
-            payloadFingerprint: '',
-            trigger: 'final-preflight',
-          };
-        }
-        const llmPayload = {
-          ...(compressionPayload.assistantMessageId
-            ? { assistantMessageId: compressionPayload.assistantMessageId }
-            : { createAssistantMessage: true }),
-          messages: compressionPayload.compressedMessages,
-          model: this.config.modelRuntimeConfig?.model,
-          parentMessageId: compressionPayload.parentMessageId,
-          provider: this.config.modelRuntimeConfig?.provider,
-          tools: state.tools,
-        } as GeneralAgentCallLLMInstructionPayload;
-        const outcomeFailure = failureAfterCompression(outcome);
-        if (outcomeFailure?.kind === 'fail') {
-          if (outcome.trigger === 'threshold') {
-            const fallback = this.toLLMCall(
-              { ...llmPayload, messages: state.messages },
-              state,
-              'final-preflight',
-              {
-                ...runtimeInput,
-                attemptState: {
-                  compressionAttempt: 1,
-                  payloadFingerprint: outcome.payloadFingerprint,
-                  sentPayloadFingerprints:
-                    runtimeInput.attemptState?.sentPayloadFingerprints ??
-                    runtimeInput.sentPayloadFingerprints ??
-                    [],
-                },
-              },
-            );
-            if (fallback.type === 'call_llm') return fallback;
-          }
-          return createContextBudgetFailure(outcomeFailure);
-        }
-        const postCompression = evaluateContextBudget({
-          attemptState: {
-            compressionAttempt: 1,
-            payloadFingerprint: outcome.payloadFingerprint,
-            sentPayloadFingerprints: runtimeInput.sentPayloadFingerprints ?? [],
-          },
-          catalogSnapshot: runtimeInput.catalogSnapshot,
-          configuredWindowTokens: this.config.compressionConfig?.maxWindowToken,
-          messages: compressionPayload.compressedMessages,
-          modelId: llmPayload.model ?? '',
-          observedWindowTokens: runtimeInput.observedWindowTokens,
-          operationId: this.config.operationId,
-          outputReserveTokens: runtimeInput.outputReserveTokens,
-          providerId: llmPayload.provider ?? '',
-          providerMedia: runtimeInput.providerMedia,
-          tools: state.forceFinish ? undefined : state.tools,
-          trigger: 'final-preflight',
-        });
-        const measuredOutcome = { ...outcome, afterTokens: postCompression.estimatedPromptTokens };
-        const measuredFailure = failureAfterCompression(measuredOutcome);
-        if (
-          postCompression.payloadFingerprint === outcome.payloadFingerprint ||
-          measuredFailure?.kind === 'fail'
-        ) {
+        const result = context.payload as BudgetedCompressionResultPayload;
+        const runtime = getRuntimeContextBudgetInput(result, state.metadata);
+        const { model, provider } = this.config.modelRuntimeConfig ?? {};
+        const compressed =
+          result.outcome === 'compressed' &&
+          (result.afterTokens ?? Infinity) < (result.beforeTokens ?? 0);
+        if (!compressed && result.trigger !== 'threshold' && provider !== 'newapi') {
           return createContextBudgetFailure(
-            (measuredFailure ??
-              failureAfterCompression({
-                ...measuredOutcome,
-                afterTokens: measuredOutcome.beforeTokens,
-              })) as Extract<ContextBudgetDecision, { kind: 'fail' }>,
-            postCompression.trace,
-          );
-        }
-        if (postCompression.decision.kind === 'fail') {
-          return createContextBudgetFailure(postCompression.decision, postCompression.trace);
-        }
-        if (postCompression.decision.kind !== 'send') {
-          return createContextBudgetFailure(
-            failureAfterCompression({
-              ...measuredOutcome,
-              afterTokens: measuredOutcome.beforeTokens,
-            }) as Extract<ContextBudgetDecision, { kind: 'fail' }>,
-            postCompression.trace,
+            contextBudgetFailure(
+              result.outcome === 'compressed'
+                ? 'RETRY_EXHAUSTED'
+                : result.outcome === 'skipped'
+                  ? 'NO_CANDIDATES'
+                  : 'SUMMARY_FAILED',
+              [],
+            ),
           );
         }
 
-        return { payload: llmPayload, type: 'call_llm' };
+        // Reuse the same final preflight as a normal turn. A soft-threshold
+        // failure can continue with the originals; never start a second summary.
+        const messages = result.compressedMessages ?? state.messages;
+        return this.toLLMCall(
+          {
+            ...(result.assistantMessageId && { assistantMessageId: result.assistantMessageId }),
+            messages,
+            model,
+            provider,
+            parentMessageId: result.parentMessageId,
+            tools: state.tools,
+          } as GeneralAgentCallLLMInstructionPayload,
+          state,
+          'final-preflight',
+          {
+            ...runtime,
+            rejectedPayloadFingerprint:
+              result.trigger === 'provider-error' ? result.payloadFingerprint : undefined,
+            attemptState: {
+              compressionAttempt: 1,
+              payloadFingerprint: compressed ? result.payloadFingerprint : undefined,
+              sentPayloadFingerprints:
+                runtime.sentPayloadFingerprints ??
+                runtime.attemptState?.sentPayloadFingerprints ??
+                [],
+            },
+          },
+        );
       }
 
       case 'human_abort': {

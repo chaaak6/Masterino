@@ -308,7 +308,6 @@ const Page = () => {
         sdkType="router"
         showAddNewModel={false}
         showClearModels={false}
-        showModelFetcher={false}
       />
     </Flexbox>
   );

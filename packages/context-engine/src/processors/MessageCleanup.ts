@@ -37,6 +37,16 @@ export class MessageCleanupProcessor extends BaseProcessor {
       const message = clonedContext.messages[i];
       let cleanedMessage = this.cleanMessage(message);
 
+      const previous = context.messages[i - 1];
+      if (
+        message.role === 'user' &&
+        previous?.role === 'assistant' &&
+        previous.metadata?.finishType === 'abort' &&
+        typeof message.content === 'string'
+      ) {
+        cleanedMessage.content = `[上一任务已被用户停止。请独立执行以下新请求。用户指定回复内容时，原样回复指定内容。只有明确引用上文或要求继续时才沿用上一任务。]\n\n${message.content}`;
+      }
+
       if (this.preserveMessageIdentity && cleanedMessage !== message) {
         cleanedMessage = {
           ...cleanedMessage,

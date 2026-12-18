@@ -26,6 +26,7 @@ import { buildGitStatusEntries, useGitWorkingTreeFiles } from './useGitWorkingTr
 import { useProjectFiles } from './useProjectFiles';
 
 interface FilesProps {
+  active?: boolean;
   /**
    * Target device the working directory lives on. Undefined for local desktop;
    * set for a remote / web-bound device so the tree + git status route through
@@ -111,10 +112,13 @@ const getAncestorIds = (filePath: string): string[] => {
   return ancestors;
 };
 
-const Files = memo<FilesProps>(({ deviceId, workingDirectory }) => {
+const Files = memo<FilesProps>(({ active = true, deviceId, workingDirectory }) => {
   const { t } = useTranslation('chat');
   const isRemote = !!deviceId;
-  const { data, isLoading, isValidating, mutate } = useProjectFiles(deviceId, workingDirectory);
+  const { data, error, isLoading, isValidating, mutate } = useProjectFiles(
+    deviceId,
+    active ? workingDirectory : undefined,
+  );
   const { data: gitFiles } = useGitWorkingTreeFiles(
     deviceId,
     workingDirectory,
@@ -137,37 +141,31 @@ const Files = memo<FilesProps>(({ deviceId, workingDirectory }) => {
     [nodes],
   );
 
-  const [expandedIds, setExpandedIds] = useState<string[]>([]);
-
-  // Skip resyncs when defaultExpandedIds is structurally unchanged so the user's expansions survive re-renders.
-  const prevDefaultRef = useRef<string[]>([]);
-  useEffect(() => {
-    const next = defaultExpandedIds.join('\0');
-    const prev = prevDefaultRef.current.join('\0');
-    if (next === prev) return;
-    prevDefaultRef.current = defaultExpandedIds;
-    setExpandedIds(defaultExpandedIds);
-  }, [defaultExpandedIds]);
+  // The tree unmounts while its index is inactive. Keep the user's expansion
+  // for this workspace, including an explicit collapse of every folder.
+  const [expandedIds = defaultExpandedIds, setExpandedIds] = useState<string[]>();
 
   const treeRef = useRef<ExplorerTreeHandle>(null);
 
   const revealRequest = useGlobalStore((s) => s.status.workingSidebarRevealRequest);
   const setWorkingSidebarTab = useGlobalStore((s) => s.setWorkingSidebarTab);
 
+  // Review issues a new nonce for each click. A request already present on
+  // mount belongs to the previous workspace, even if both share the path.
+  const lastReveal = useRef(revealRequest?.nonce);
   useEffect(() => {
-    if (!revealRequest) return;
-    const { path, nonce: _nonce } = revealRequest;
+    if (!revealRequest || lastReveal.current === revealRequest.nonce || !data) return;
+    lastReveal.current = revealRequest.nonce;
 
-    const nodeIds = new Set(nodes.map((n) => n.id));
-    if (!nodeIds.has(path)) return;
+    const { path } = revealRequest;
+    if (!nodes.some((node) => node.id === path)) return;
 
     const ancestors = getAncestorIds(path);
     const nextExpanded = Array.from(new Set([...expandedIds, ...ancestors]));
     treeRef.current?.setExpanded(nextExpanded);
     treeRef.current?.select(path);
     treeRef.current?.focus(path);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [revealRequest?.nonce, nodes]);
+  }, [data, expandedIds, nodes, revealRequest]);
 
   const openLocalFile = useChatStore((s) => s.openLocalFile);
 
@@ -255,7 +253,7 @@ const Files = memo<FilesProps>(({ deviceId, workingDirectory }) => {
     [dirtyFilePaths, isRemote, openNode, setWorkingSidebarTab, t],
   );
 
-  const fileCount = data?.totalCount ?? entries.filter((e) => !e.isDirectory).length;
+  const fileCount = useMemo(() => entries.filter((e) => !e.isDirectory).length, [entries]);
   const isEmpty = nodes.length === 0;
 
   if (!data && isLoading) {
@@ -278,15 +276,28 @@ const Files = memo<FilesProps>(({ deviceId, workingDirectory }) => {
           onClick={() => void mutate()}
         />
       </div>
+      {error && !isEmpty && (
+        <div role="alert" style={{ padding: '4px 14px' }}>
+          {t('workingPanel.files.failed')}
+        </div>
+      )}
+      {data?.truncated && (
+        <div role="status" style={{ padding: '4px 14px' }}>
+          {t('workingPanel.files.partial')}
+        </div>
+      )}
       {isEmpty ? (
         <Center flex={1} gap={8} paddingBlock={24}>
-          <Empty description={t('workingPanel.files.empty')} icon={FileIcon} />
+          <Empty
+            description={error ? t('workingPanel.files.failed') : t('workingPanel.files.empty')}
+            icon={FileIcon}
+          />
         </Center>
       ) : (
         <div className={styles.tree} style={treeStyleVars}>
           <ExplorerTree<ProjectFileIndexEntry>
             iconsColored
-            defaultExpandedIds={defaultExpandedIds}
+            expandedIds={expandedIds}
             getContextMenuItems={getContextMenuItems}
             gitStatus={gitStatus}
             iconSet="complete"

@@ -1,21 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { AiInfraRepos } from '@/database/repositories/aiInfra';
+import type { LobeChatDatabase } from '@/database/type';
 import { initModelRuntimeFromDB } from '@/server/modules/ModelRuntime';
+import { EffectiveModelCatalog } from '@/server/services/modelCatalog';
 
 import { resolveAuthorizedUserMemoryEmbeddingRuntime } from '../authorizedRuntime';
 
-const mocks = vi.hoisted(() => ({
-  getAiProviderRuntimeState: vi.fn(),
-  tryMatchingProviderFrom: vi.fn(),
-}));
+const getAiProviderRuntimeState = vi.hoisted(() => vi.fn());
 
-vi.mock('@/database/repositories/aiInfra', () => {
-  const AiInfraRepos = vi.fn(() => ({
-    getAiProviderRuntimeState: mocks.getAiProviderRuntimeState,
-  })) as any;
-  AiInfraRepos.tryMatchingProviderFrom = mocks.tryMatchingProviderFrom;
+vi.mock(import('@/database/repositories/aiInfra'), async (importOriginal) => {
+  const { AiInfraRepos } = await importOriginal();
 
-  return { AiInfraRepos };
+  return {
+    AiInfraRepos: class extends AiInfraRepos {
+      getAiProviderRuntimeState = getAiProviderRuntimeState;
+    },
+  };
 });
 
 vi.mock('@/server/modules/KeyVaultsEncrypt', () => ({
@@ -26,99 +27,88 @@ vi.mock('@/server/modules/ModelRuntime', () => ({
   initModelRuntimeFromDB: vi.fn(),
 }));
 
+const embedding = {
+  abilities: {},
+  enabled: true,
+  id: 'text-embedding-3-large',
+  providerId: 'newapi',
+  type: 'embedding',
+} as const;
+const catalog = {
+  models: [embedding],
+  revision: 'current',
+  stale: false,
+  status: 'changed' as const,
+};
+const db = {} as LobeChatDatabase;
+const resolveRuntime = () => resolveAuthorizedUserMemoryEmbeddingRuntime(db, 'user-1');
+
 describe('resolveAuthorizedUserMemoryEmbeddingRuntime', () => {
   beforeEach(() => {
-    vi.stubEnv('MASTERINO_MODEL_CATALOG_ENABLED', 'false');
     vi.clearAllMocks();
-    mocks.tryMatchingProviderFrom.mockResolvedValue('newapi');
-    mocks.getAiProviderRuntimeState.mockResolvedValue({
-      enabledAiModels: [
-        {
-          abilities: {},
-          enabled: true,
-          id: 'text-embedding-3-large',
-          providerId: 'newapi',
-          type: 'embedding',
-        },
-      ],
-      enabledAiProviders: [],
-      enabledChatAiProviders: [],
-      enabledImageAiProviders: [],
-      enabledVideoAiProviders: [],
-      runtimeConfig: {
-        newapi: { keyVaults: { apiKey: 'managed-user-token' } },
-      },
+    vi.spyOn(EffectiveModelCatalog.prototype, 'read').mockResolvedValue(catalog);
+    getAiProviderRuntimeState.mockResolvedValue({
+      enabledAiModels: [{ ...embedding, id: 'text-embedding-v4' }],
+      runtimeConfig: { newapi: { keyVaults: { apiKey: 'managed-user-token' } } },
     });
     vi.mocked(initModelRuntimeFromDB).mockResolvedValue({ embeddings: vi.fn() } as any);
   });
 
-  afterEach(() => vi.unstubAllEnvs());
+  afterEach(() => vi.restoreAllMocks());
 
-  it('requires the exact configured Aihub embedding model and current user token', async () => {
-    const db = {} as any;
+  it('uses the current Aihub embedding model instead of the legacy saved model', async () => {
+    const match = vi.spyOn(AiInfraRepos, 'tryMatchingProviderFrom');
+    const result = await resolveRuntime();
 
-    const result = await resolveAuthorizedUserMemoryEmbeddingRuntime(db, 'user-1');
-
-    expect(mocks.tryMatchingProviderFrom).toHaveBeenCalledWith(
-      expect.any(Object),
+    expect(EffectiveModelCatalog.prototype.read).toHaveBeenCalledWith(undefined, false);
+    expect(match).toHaveBeenCalledWith(
+      expect.objectContaining({ enabledAiModels: [embedding] }),
       expect.objectContaining({
         fallbackProvider: 'newapi',
-        modelId: 'text-embedding-3-large',
+        modelId: embedding.id,
         preferredProviders: ['newapi'],
         requireModelMatch: true,
         requiredModelType: 'embedding',
       }),
     );
     expect(initModelRuntimeFromDB).toHaveBeenCalledWith(db, 'user-1', 'newapi');
-    expect(result).toMatchObject({
-      model: 'text-embedding-3-large',
-      provider: 'newapi',
-    });
+    expect(result).toMatchObject({ model: embedding.id, provider: 'newapi' });
   });
 
-  it('ignores legacy saved models and requires the fixed Aihub model', async () => {
-    mocks.getAiProviderRuntimeState.mockResolvedValue({
-      enabledAiModels: [
-        {
-          abilities: {},
-          enabled: true,
-          id: 'text-embedding-v4',
-          providerId: 'newapi',
-          type: 'embedding',
-        },
-      ],
+  it('does not use a locally saved model after Aihub revokes it', async () => {
+    getAiProviderRuntimeState.mockResolvedValue({
+      enabledAiModels: [embedding],
       runtimeConfig: { newapi: { keyVaults: { apiKey: 'managed-user-token' } } },
     });
-    const result = await resolveAuthorizedUserMemoryEmbeddingRuntime({} as any, 'user-1');
+    vi.mocked(EffectiveModelCatalog.prototype.read).mockResolvedValue({ ...catalog, models: [] });
 
-    expect(mocks.tryMatchingProviderFrom).toHaveBeenCalledWith(
-      expect.any(Object),
-      expect.objectContaining({ modelId: 'text-embedding-3-large' }),
+    await expect(resolveRuntime()).rejects.toThrow(
+      'Unable to resolve an enabled embedding provider',
     );
-    expect(result.model).toBe('text-embedding-3-large');
+    expect(initModelRuntimeFromDB).not.toHaveBeenCalled();
+  });
+
+  it('rejects a stale catalog even if it contains the configured model', async () => {
+    vi.mocked(EffectiveModelCatalog.prototype.read).mockResolvedValue({ ...catalog, stale: true });
+
+    await expect(resolveRuntime()).rejects.toThrow('Current Aihub model catalog is unavailable');
+    expect(initModelRuntimeFromDB).not.toHaveBeenCalled();
   });
 
   it('rejects a provider other than the fixed Aihub route', async () => {
-    mocks.tryMatchingProviderFrom.mockResolvedValue('openai');
+    vi.spyOn(AiInfraRepos, 'tryMatchingProviderFrom').mockResolvedValue('openai');
 
-    await expect(resolveAuthorizedUserMemoryEmbeddingRuntime({} as any, 'user-1')).rejects.toThrow(
-      'fixed user memory embedding provider',
-    );
+    await expect(resolveRuntime()).rejects.toThrow('fixed user memory embedding provider');
+    expect(initModelRuntimeFromDB).not.toHaveBeenCalled();
   });
 
   it('blocks online memory operations when the managed token is missing', async () => {
-    mocks.getAiProviderRuntimeState.mockResolvedValue({
+    getAiProviderRuntimeState.mockResolvedValue({
       enabledAiModels: [],
-      enabledAiProviders: [],
-      enabledChatAiProviders: [],
-      enabledImageAiProviders: [],
-      enabledVideoAiProviders: [],
       runtimeConfig: { newapi: { keyVaults: {} } },
     });
 
-    await expect(resolveAuthorizedUserMemoryEmbeddingRuntime({} as any, 'user-1')).rejects.toThrow(
-      'managed credentials',
-    );
+    await expect(resolveRuntime()).rejects.toThrow('managed credentials');
     expect(initModelRuntimeFromDB).not.toHaveBeenCalled();
   });
 });

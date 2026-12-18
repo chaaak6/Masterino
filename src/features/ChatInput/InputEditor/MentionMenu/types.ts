@@ -13,6 +13,7 @@ export interface MentionCategory {
 export interface MentionMenuState {
   isSearch: boolean;
   matchingString: string;
+  partialFiles?: boolean;
 }
 
 export const CATEGORY_KEY_PREFIX = '__category__';

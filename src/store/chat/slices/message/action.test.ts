@@ -76,6 +76,51 @@ afterEach(() => {
 });
 
 describe('chatMessage actions', () => {
+  it('keeps the loaded page and sibling receipts when aborted tool writes finish out of order', async () => {
+    const context = { agentId: 'session-id', scope: 'main' as const, topicId: 'topic-id' };
+    const key = messageMapKey(context);
+    const older = { id: 'older', role: 'user', content: 'earlier page' } as UIChatMessage;
+    const parent = {
+      id: 'parent',
+      role: 'assistant',
+      content: '',
+      tools: [{ id: 'a' }, { id: 'b' }],
+    } as UIChatMessage;
+    const receipt = (id: string) => ({
+      content: 'cancelled',
+      id,
+      parentId: parent.id,
+      pluginIntervention: { status: 'aborted' as const },
+      role: 'tool' as const,
+      tool_call_id: id,
+    });
+    const rows = ['a', 'b'].map(receipt) as UIChatMessage[];
+    useChatStore.setState({ dbMessagesMap: { [key]: [older, parent] } });
+    const store = useChatStore.getState();
+    const { operationId } = store.startOperation({ context, type: 'execAgentRuntime' });
+    const first = Promise.withResolvers<void>();
+    const create = vi.mocked(messageService.createMessage);
+    // The older response only knows about a. The newer one contains both.
+    create
+      .mockImplementationOnce(async () => {
+        await first.promise;
+        return { id: 'a', messages: [parent, rows[0]] };
+      })
+      .mockResolvedValueOnce({ id: 'b', messages: [parent, ...rows] });
+    const pending = store.optimisticCreateMessage(receipt('a'), { operationId });
+    await store.optimisticCreateMessage(receipt('b'), { operationId });
+    first.resolve();
+    await pending;
+    store.completeOperation(operationId);
+    expect(useChatStore.getState().dbMessagesMap[key].map((m) => m.id)).toEqual([
+      'older',
+      'parent',
+      'a',
+      'b',
+    ]);
+    expect(create.mock.calls.map(([m]) => m.includeTimelineSnapshot)).toEqual([false, false]);
+  });
+
   describe('addAIMessage', () => {
     it('should return early if activeAgentId is undefined', async () => {
       useChatStore.setState({ activeAgentId: undefined });

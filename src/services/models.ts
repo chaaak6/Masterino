@@ -2,7 +2,6 @@ import { getMessageError } from '@lobechat/fetch-sse';
 
 import { createHeaderWithAuth } from '@/services/_auth';
 import { aiProviderSelectors, getAiInfraStoreState } from '@/store/aiInfra';
-import { type ChatModelCard } from '@/types/llm';
 
 import { API_ENDPOINTS } from './_url';
 import { resolveRuntimeProvider } from './chat/helper';
@@ -26,39 +25,6 @@ export type ErrorCallback = (error: { message: string }) => void;
 
 export class ModelsService {
   private _abortController: AbortController | null = null;
-
-  getModels = async (provider: string): Promise<ChatModelCard[] | undefined> => {
-    const headers = await createHeaderWithAuth({
-      headers: { 'Content-Type': 'application/json' },
-      provider,
-    });
-
-    const runtimeProvider = resolveRuntimeProvider(provider);
-    /**
-     * Use browser agent runtime
-     */
-    const enableFetchOnClient = isEnableFetchOnClient(provider);
-    if (enableFetchOnClient) {
-      const agentRuntime = await initializeWithClientStore({
-        provider,
-        runtimeProvider,
-      });
-      return agentRuntime.models();
-    }
-
-    const res = await fetch(API_ENDPOINTS.models(provider), { headers });
-    if (!res.ok) {
-      const error = await getMessageError(res);
-      const message =
-        typeof error.body?.message === 'string' && error.body.message
-          ? error.body.message
-          : error.message;
-
-      throw new Error(message, { cause: error });
-    }
-
-    return res.json();
-  };
 
   /**
    * Download model and return progress info through callback

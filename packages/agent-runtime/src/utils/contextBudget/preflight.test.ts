@@ -71,6 +71,75 @@ describe('effective context window', () => {
     expect(evaluation.decision).toMatchObject({ kind: 'send', source: 'assumed' });
   });
 
+  const aihub = { ...baseInput, providerId: 'newapi' };
+
+  it('assumes 1M only for AIHub when the window is missing or unknown', () => {
+    const assumed = { source: 'assumed', warnings: ['WINDOW_UNKNOWN'], windowTokens: 1_000_000 };
+    expect(resolveEffectiveContextWindow(aihub)).toEqual(assumed);
+    expect(
+      resolveEffectiveContextWindow({
+        ...aihub,
+        catalogSnapshot: catalogSnapshot(32_000, {
+          contextWindowSource: 'unknown',
+          providerId: 'newapi',
+        }),
+      }),
+    ).toEqual(assumed);
+    expect(resolveEffectiveContextWindow(baseInput).windowTokens).toBe(32_000);
+  });
+
+  it.each([32_000, 128_000, 1_000_000])('keeps a known AIHub window of %i', (windowTokens) => {
+    expect(
+      resolveEffectiveContextWindow({ ...aihub, configuredWindowTokens: windowTokens }),
+    ).toEqual({ source: 'manual', warnings: [], windowTokens });
+    expect(
+      resolveEffectiveContextWindow({
+        ...aihub,
+        catalogSnapshot: catalogSnapshot(windowTokens, { providerId: 'newapi' }),
+      }),
+    ).toEqual({ source: 'catalog', warnings: [], windowTokens });
+  });
+
+  it('honors a smaller observed AIHub limit before catalog and manual windows', () => {
+    expect(
+      resolveEffectiveContextWindow({
+        ...aihub,
+        catalogSnapshot: catalogSnapshot(1_000_000, { providerId: 'newapi' }),
+        configuredWindowTokens: 128_000,
+        observedWindowTokens: 32_000,
+      }),
+    ).toEqual({ source: 'observed', warnings: [], windowTokens: 32_000 });
+  });
+
+  it('sends 100k of compressible AIHub history unless a known smaller window requires compression', () => {
+    const input = {
+      ...aihub,
+      messages: [
+        message('old', 'user', 0, 'question'),
+        message('answer', 'assistant', 100_000),
+        message('latest', 'user', 0, 'continue'),
+      ],
+      trigger: 'threshold' as const,
+    };
+    const result = evaluateContextBudget(input);
+    expect(result.partition.candidateIds).toEqual(['old', 'answer']);
+    expect(result.estimatedPromptTokens).toBeGreaterThanOrEqual(100_000);
+    expect(result.decision).toMatchObject({ kind: 'send', source: 'assumed' });
+    expect(evaluateContextBudget({ ...input, configuredWindowTokens: 32_000 }).decision.kind).toBe(
+      'compress',
+    );
+  });
+
+  it('does not enforce the assumed AIHub window as a hard limit at final preflight', () => {
+    const result = evaluateContextBudget({
+      ...aihub,
+      messages: [message('answer', 'assistant', 1_100_000), message('latest', 'user', 0, 'go')],
+      trigger: 'final-preflight',
+    });
+    expect(result.estimatedPromptTokens).toBeGreaterThan(1_000_000);
+    expect(result.decision).toMatchObject({ kind: 'send', source: 'assumed' });
+  });
+
   it('prefers an observed provider limit over a larger frozen catalog window', () => {
     expect(
       resolveEffectiveContextWindow({
@@ -252,5 +321,54 @@ describe('provider error parsing', () => {
 
   it('does not classify unrelated provider errors', () => {
     expect(parseExceededContextWindowError(new Error('network timeout'))).toBeUndefined();
+  });
+});
+
+describe('AIHub recovery payload', () => {
+  const input = {
+    ...baseInput,
+    providerId: 'newapi',
+    configuredWindowTokens: 4000,
+    trigger: 'final-preflight' as const,
+    attemptState: {
+      compressionAttempt: 1 as const,
+      sentPayloadFingerprints: [],
+      payloadFingerprint: '',
+    },
+  };
+  it.each([500, 3500])('does not drop earlier turns on a duplicate with %i tokens', (tokens) => {
+    const messages = [
+      message('first', 'user', 0, 'project'),
+      message('answer', 'assistant', tokens, 'context'),
+      message('now', 'user', 0, 'continue'),
+    ];
+    const first = evaluateContextBudget({ ...input, messages });
+    expect(first.decision.kind).toBe('send');
+    const retry = evaluateContextBudget({
+      ...input,
+      messages,
+      attemptState: { ...input.attemptState, sentPayloadFingerprints: [first.payloadFingerprint] },
+    });
+    expect(retry.decision).toMatchObject({ kind: 'fail', code: 'DUPLICATE_REQUEST' });
+    expect(retry.fittedMessages).toBeUndefined();
+  });
+  it('sends the measured window when tool shortening and history reduction are both needed', () => {
+    const messages = [
+      message('old', 'assistant', 12000),
+      message('recent', 'user', 0, 'file'),
+      message('answer', 'assistant', 200),
+      message('now', 'user', 0, 'continue'),
+      message('result', 'tool', 0, 'huge data '.repeat(9000)),
+    ];
+    const result = evaluateContextBudget({ ...input, messages });
+    expect(result.decision.kind).toBe('send');
+    const actual = evaluateContextBudget({
+      ...input,
+      messages: result.fittedMessages!,
+      attemptState: undefined,
+    });
+    expect(actual.payloadFingerprint).toBe(result.payloadFingerprint);
+    expect(actual.estimatedPromptTokens).toBeLessThanOrEqual(result.budgetTokens);
+    expect(result.fittedMessages?.map((m) => m.id)).toEqual(['recent', 'answer', 'now', 'result']);
   });
 });

@@ -7,6 +7,7 @@ import { createContextInner } from '@/libs/trpc/lambda/context';
 import { newApiRouter } from './newApi';
 
 const {
+  mockCatalogRead,
   mockFindUserById,
   mockGetServerDB,
   mockGetSubscriptionSummary,
@@ -19,6 +20,7 @@ const {
   mockRebindCurrentUser,
   mockValidateBinding,
 } = vi.hoisted(() => ({
+  mockCatalogRead: vi.fn(),
   mockFindUserById: vi.fn(),
   mockGetServerDB: vi.fn(),
   mockGetSubscriptionSummary: vi.fn(),
@@ -52,6 +54,10 @@ vi.mock('@/server/modules/KeyVaultsEncrypt', () => ({
   KeyVaultsGateKeeper: {
     initWithEnvKey: mockInitWithEnvKey,
   },
+}));
+
+vi.mock('@/server/services/modelCatalog', () => ({
+  createEffectiveModelCatalog: () => ({ read: mockCatalogRead }),
 }));
 
 vi.mock('@/server/services/newApi', () => ({
@@ -189,6 +195,24 @@ describe('newApiRouter admin permission guard', () => {
     });
     expect(mockRebindCurrentUser).not.toHaveBeenCalled();
     expect(mockHasAnyPermission).not.toHaveBeenCalled();
+  });
+
+  it('refreshes the effective model list without reprovisioning a password account', async () => {
+    const caller = await createCallerForUser('user-member');
+    const models = [{ id: 'deepseek-flash' }];
+    mockCatalogRead.mockResolvedValue({ models, status: 'changed' });
+
+    await expect(caller.syncModels()).resolves.toEqual({ models });
+    expect(mockCatalogRead).toHaveBeenCalledWith(undefined, false);
+    expect(mockReadinessEnsure).not.toHaveBeenCalled();
+  });
+
+  it('leaves the binding alone when model access cannot be verified', async () => {
+    const caller = await createCallerForUser('user-member');
+    mockCatalogRead.mockResolvedValue({ status: 'unavailable' });
+
+    await expect(caller.syncModels()).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(mockReadinessEnsure).not.toHaveBeenCalled();
   });
 
   it('accepts the legacy repair flag but uses the unified idempotent readiness workflow', async () => {

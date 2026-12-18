@@ -2,7 +2,7 @@ import { ActionIcon, Button, DropdownMenu, Flexbox, Skeleton, Text, Tooltip } fr
 import { confirmModal } from '@lobehub/ui/base-ui';
 import { App, Space } from 'antd';
 import { cssVar } from 'antd-style';
-import { CircleX, EllipsisVertical, LucideRefreshCcwDot, PlusIcon } from 'lucide-react';
+import { CircleX, EllipsisVertical, PlusIcon } from 'lucide-react';
 import { memo, use, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -15,15 +15,14 @@ import { createCreateNewModelModal } from '../CreateNewModelModal';
 import { ProviderSettingsContext } from '../ProviderSettingsContext';
 import Search from './Search';
 
-interface ModelFetcherProps {
+interface ModelTitleProps {
   provider: string;
   showAddNewModel?: boolean;
   showClearModels?: boolean;
-  showModelFetcher?: boolean;
 }
 
-const ModelTitle = memo<ModelFetcherProps>(
-  ({ provider, showAddNewModel = true, showClearModels = false, showModelFetcher = true }) => {
+const ModelTitle = memo<ModelTitleProps>(
+  ({ provider, showAddNewModel = true, showClearModels = false }) => {
     const { t } = useTranslation('modelProvider');
     const { message } = App.useApp();
     const { allowed: canManageProvider, reason } = usePermission('manage_provider_key');
@@ -32,7 +31,6 @@ const ModelTitle = memo<ModelFetcherProps>(
       totalModels,
       isEmpty,
       hasRemoteModels,
-      fetchRemoteModelList,
       clearObtainedModels,
       clearModelsByProvider,
       useFetchAiProviderModels,
@@ -41,7 +39,6 @@ const ModelTitle = memo<ModelFetcherProps>(
       aiModelSelectors.totalAiProviderModelList(s),
       aiModelSelectors.isEmptyAiProviderModelList(s),
       aiModelSelectors.hasRemoteModels(s),
-      s.fetchRemoteModelList,
       s.clearRemoteModels,
       s.clearModelsByProvider,
       s.useFetchAiProviderModels,
@@ -49,7 +46,6 @@ const ModelTitle = memo<ModelFetcherProps>(
 
     const { isLoading } = useFetchAiProviderModels(provider);
 
-    const [fetchRemoteModelsLoading, setFetchRemoteModelsLoading] = useState(false);
     const [clearRemoteModelsLoading, setClearRemoteModelsLoading] = useState(false);
     const { showDeployName } = use(ProviderSettingsContext);
 
@@ -116,42 +112,6 @@ const ModelTitle = memo<ModelFetcherProps>(
                 />
               )}
               <Space.Compact>
-                {showModelFetcher && (
-                  <Tooltip title={canManageProvider ? '' : reason}>
-                    <Button
-                      disabled={!canManageProvider}
-                      icon={LucideRefreshCcwDot}
-                      loading={fetchRemoteModelsLoading}
-                      size={'small'}
-                      onClick={async () => {
-                        if (!canManageProvider) return;
-                        setFetchRemoteModelsLoading(true);
-                        try {
-                          await fetchRemoteModelList(provider);
-                        } catch (error) {
-                          console.error(error);
-
-                          const errorMessage =
-                            error instanceof Error
-                              ? error.message
-                              : t('providerModels.list.fetcher.errorFallback');
-
-                          message.error(
-                            t('providerModels.list.fetcher.error', {
-                              message: errorMessage,
-                            }),
-                          );
-                        } finally {
-                          setFetchRemoteModelsLoading(false);
-                        }
-                      }}
-                    >
-                      {fetchRemoteModelsLoading
-                        ? t('providerModels.list.fetcher.fetching')
-                        : t('providerModels.list.fetcher.fetch')}
-                    </Button>
-                  </Tooltip>
-                )}
                 {showAddNewModel && (
                   <Tooltip title={canManageProvider ? '' : reason}>
                     <Button

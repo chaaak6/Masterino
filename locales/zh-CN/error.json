@@ -152,7 +152,7 @@
   "response.SubscriptionPlanLimitUltimate": "您的订阅积分已用尽，无法使用此功能。请充值积分或配置自定义模型 API 以继续使用。",
   "response.SystemTimeNotMatchError": "系统时间与服务器不一致。请校准系统时间后重试",
   "response.UnknownChatFetchError": "请求失败（未知错误）。请根据以下信息排查或重试",
-  "response.upstream_timeout": "模型响应超过了300秒总时限，请重试请求。",
+  "response.upstream_timeout": "模型长时间没有返回新内容，请重试。",
   "streamInterrupted": "生成完成前连接已中断，请重试。",
   "streamRecoveryExpired": "连接中断，服务器任务可能仍在运行。请重新打开话题以恢复已保存的结果。",
   "streamResultSyncFailed": "生成已结束，但已保存的结果暂未刷新。请重新打开话题以同步结果。",

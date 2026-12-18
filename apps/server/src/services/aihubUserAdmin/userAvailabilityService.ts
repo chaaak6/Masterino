@@ -1,9 +1,10 @@
+import { isAiProviderModelChatEligible } from '@lobechat/business-model-bank';
 import { TRPCError } from '@trpc/server';
-import { and, desc, eq, inArray } from 'drizzle-orm';
-import { ModelProvider } from 'model-bank';
+import { eq, inArray } from 'drizzle-orm';
 
-import { aiModels, enterpriseUserProfiles, newApiBindings, users } from '@/database/schemas';
+import { enterpriseUserProfiles, newApiBindings, users } from '@/database/schemas';
 import type { LobeChatDatabase } from '@/database/type';
+import { createEffectiveModelCatalog } from '@/server/services/modelCatalog';
 import { NewApiService } from '@/server/services/newApi';
 import {
   type BoundTokenAvailability,
@@ -36,7 +37,7 @@ const summarizeHealth = (input: {
   aihubUserStatus?: number | null;
   bindingStatus?: string | null;
   masterinoBanned?: boolean | null;
-  modelCount: number;
+  modelCount: number | null;
   newApiUserId?: number | null;
   tokenHealth: TokenHealth;
   verifyAihubUser?: boolean;
@@ -48,7 +49,7 @@ const summarizeHealth = (input: {
   if (input.verifyAihubUser && input.aihubUserStatus === undefined) return 'unknown';
   if (input.aihubUserStatus !== undefined && input.aihubUserStatus !== 1) return 'blocked';
   if (input.tokenHealth !== 'active' || input.modelCount === 0) return 'blocked';
-  return 'active';
+  return input.modelCount === null ? 'unknown' : 'active';
 };
 
 export class UserAvailabilityService {
@@ -80,22 +81,10 @@ export class UserAvailabilityService {
   ) {
     if (!items.length) return [];
     const ids = items.map((item) => item.id);
-    const [bindings, models] = await Promise.all([
-      this.db.query.newApiBindings.findMany({ where: inArray(newApiBindings.userId, ids) }),
-      this.db.query.aiModels.findMany({
-        columns: { id: true, userId: true },
-        where: and(
-          inArray(aiModels.userId, ids),
-          eq(aiModels.providerId, ModelProvider.NewAPI),
-          eq(aiModels.enabled, true),
-          eq(aiModels.type, 'chat'),
-        ),
-      }),
-    ]);
+    const bindings = await this.db.query.newApiBindings.findMany({
+      where: inArray(newApiBindings.userId, ids),
+    });
     const bindingMap = new Map(bindings.map((binding) => [binding.userId, binding]));
-    const modelCounts = new Map<string, number>();
-    for (const model of models)
-      modelCounts.set(model.userId, (modelCounts.get(model.userId) ?? 0) + 1);
 
     return items.map((item) => {
       const binding = bindingMap.get(item.id);
@@ -103,28 +92,17 @@ export class UserAvailabilityService {
         ...item,
         bindingStatus: binding?.status ?? 'missing',
         managedTokenId: binding?.managedTokenId ?? null,
-        modelCount: modelCounts.get(item.id) ?? 0,
       };
     });
   }
 
   async getUser(userId: string) {
-    const [user, profile, binding, models] = await Promise.all([
+    const [user, profile, binding] = await Promise.all([
       this.db.query.users.findFirst({ where: eq(users.id, userId) }),
       this.db.query.enterpriseUserProfiles.findFirst({
         where: eq(enterpriseUserProfiles.userId, userId),
       }),
       this.db.query.newApiBindings.findFirst({ where: eq(newApiBindings.userId, userId) }),
-      this.db.query.aiModels.findMany({
-        columns: { id: true, updatedAt: true },
-        orderBy: [desc(aiModels.updatedAt)],
-        where: and(
-          eq(aiModels.userId, userId),
-          eq(aiModels.providerId, ModelProvider.NewAPI),
-          eq(aiModels.enabled, true),
-          eq(aiModels.type, 'chat'),
-        ),
-      }),
     ]);
     if (!user) throw new TRPCError({ code: 'NOT_FOUND', message: 'User was not found' });
 
@@ -148,7 +126,15 @@ export class UserAvailabilityService {
       binding?.newApiUserId && binding.managedTokenId
         ? await this.inspectToken(binding.newApiUserId, binding.managedTokenId)
         : { tokenHealth: 'unbound' as const };
-    const modelCount = models.length;
+    const catalog =
+      token.tokenHealth === 'active' && binding?.status === 'active'
+        ? await createEffectiveModelCatalog(this.db, userId).read(undefined, false)
+        : undefined;
+    const modelCount =
+      catalog?.status === 'changed' && !catalog.stale
+        ? catalog.models.filter((model) => model.enabled && isAiProviderModelChatEligible(model))
+            .length
+        : null;
     const quotaPolicy = accountSummary?.quotaPolicy ?? {
       quotaDisplayType: 'CNY' as const,
       quotaPerUnit: Number(process.env.AIHUB_QUOTA_PER_UNIT) || 500_000,
@@ -194,7 +180,6 @@ export class UserAvailabilityService {
       },
       models: {
         count: modelCount,
-        lastUpdatedAt: models[0]?.updatedAt ?? null,
       },
       token: {
         error: 'error' in token ? token.error : null,

@@ -5,6 +5,7 @@ import { createStaticStyles } from 'antd-style';
 import { ChevronRightIcon } from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
 import { type KeyboardEvent, memo, useCallback } from 'react';
+import { useTranslation } from 'react-i18next';
 
 import FileItemBody, { FileItemHeader } from './FileItem';
 import type { ReviewMode } from './useReviewPatches';
@@ -42,6 +43,11 @@ const styles = createStaticStyles(({ css, cssVar }) => ({
       outline: 2px solid ${cssVar.colorPrimary};
       outline-offset: -2px;
     }
+  `,
+  stagedDeletion: css`
+    flex: none;
+    color: ${cssVar.colorWarning};
+    font-size: ${cssVar.fontSizeSM};
   `,
   chevron: css`
     flex: none;
@@ -84,6 +90,7 @@ const FileRow = memo<FileRowProps>(
     viewMode,
     wordWrap,
   }) => {
+    const { t } = useTranslation('chat');
     const onKeyDown = useCallback(
       (e: KeyboardEvent<HTMLDivElement>) => {
         if (e.key === 'Enter' || e.key === ' ') {
@@ -109,6 +116,9 @@ const FileRow = memo<FileRowProps>(
             data-expanded={expanded ? 'true' : 'false'}
             size={14}
           />
+          {entry.stagedDeletion && (
+            <span className={styles.stagedDeletion}>{t('workingPanel.review.stagedDeletion')}</span>
+          )}
           <FileItemHeader
             additions={entry.additions}
             deletions={entry.deletions}

@@ -47,6 +47,14 @@ beforeEach(() => {
 });
 
 describe('getMessageError', () => {
+  it('resolves quota errors in the model runtime namespace', async () => {
+    const response = Response.json({ errorType: 'InsufficientQuota' }, { status: 403 });
+    expect(await getMessageError(response)).toMatchObject({
+      message: 'translated_modelRuntime:InsufficientQuota',
+      type: 'InsufficientQuota',
+    });
+  });
+
   it('should handle business error correctly', async () => {
     const mockErrorResponse: ErrorResponse = {
       body: 'Error occurred',

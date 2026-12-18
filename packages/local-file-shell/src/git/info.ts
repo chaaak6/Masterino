@@ -4,6 +4,7 @@ import { promisify } from 'node:util';
 
 import { createLogger } from '../logger';
 import { resolveGitDir } from './repoType';
+import { readWorkingTreeEntries } from './status';
 import type {
   DeviceGitInfo,
   GitAheadBehind,
@@ -84,37 +85,10 @@ export const getLinkedPullRequest = async (payload: {
 /** Bucket dirty files into added / modified / deleted via `git status --porcelain -z`. */
 export const getGitWorkingTreeStatus = async (dirPath: string): Promise<GitWorkingTreeStatus> => {
   try {
-    const { stdout } = await execFileAsync('git', ['status', '--porcelain', '-u', '-z'], {
-      cwd: dirPath,
-      timeout: 5000,
-    });
-    const tokens = stdout.split('\0');
-    let added = 0;
-    let modified = 0;
-    let deleted = 0;
-    let i = 0;
-    while (i < tokens.length) {
-      const entry = tokens[i];
-      i++;
-      if (entry.length < 2) continue;
-      const x = entry[0];
-      const y = entry[1];
-      // R/C entries carry an extra source-path token we must consume.
-      if (x === 'R' || x === 'C') i++;
-      if (x === '?' && y === '?') {
-        added++;
-      } else if (x === '!' && y === '!') {
-        // ignored — skip
-      } else if (x === 'D' || y === 'D') {
-        deleted++;
-      } else if (x === 'A' || y === 'A') {
-        added++;
-      } else {
-        modified++;
-      }
-    }
-    const total = added + modified + deleted;
-    return { added, clean: total === 0, deleted, modified, total };
+    const counts = { added: 0, deleted: 0, modified: 0 };
+    const entries = await readWorkingTreeEntries(dirPath);
+    for (const entry of entries) counts[entry.status]++;
+    return { ...counts, clean: entries.length === 0, total: entries.length };
   } catch {
     return { added: 0, clean: true, deleted: 0, modified: 0, total: 0 };
   }

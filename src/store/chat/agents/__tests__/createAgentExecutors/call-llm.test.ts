@@ -1,4 +1,4 @@
-import { type GeneralAgentCallLLMResultPayload } from '@lobechat/agent-runtime';
+import { type GeneralAgentCallLLMResultPayload, GeneralChatAgent } from '@lobechat/agent-runtime';
 import { LOADING_FLAT } from '@lobechat/const';
 import { countContextTokens } from '@lobechat/context-engine';
 import type { MessageToolCall } from '@lobechat/types';
@@ -1778,47 +1778,68 @@ describe('call_llm executor', () => {
     });
   });
 
-  describe('createAssistantMessage flag', () => {
-    it('should create message even when skipCreateFirstMessage is true if createAssistantMessage is explicitly true', async () => {
-      // Given - This scenario happens after compression, where a new assistant message is needed
-      const mockStore = createMockStore();
-      const context = createTestContext({ parentId: 'msg_parent' });
-      const instruction = createCallLLMInstruction({
-        createAssistantMessage: true,
-      });
-      const state = createInitialState();
-
-      mockStreamResponse({ content: 'Post-compression response' });
-      mockStore.dbMessagesMap[context.messageKey] = [];
-
-      // When
-      await executeWithMockContext({
-        executor: 'call_llm',
-        instruction,
-        state,
-        mockStore,
-        context,
-        skipCreateFirstMessage: true,
-      });
-
-      // Then - should still create a new assistant message
-      expect(mockStore.optimisticCreateMessage).toHaveBeenCalledWith(
-        expect.objectContaining({
-          role: 'assistant',
-          content: LOADING_FLAT,
-        }),
-        expect.objectContaining({
-          operationId: expect.any(String),
-        }),
-      );
-    });
+  describe('precreated assistant reply', () => {
+    it.each(['compressed', 'failed', 'skipped'] as const)(
+      'reuses the reserved reply when initial compression is %s',
+      async (outcome) => {
+        const mockStore = createMockStore();
+        const context = createTestContext({ parentId: 'reserved-reply' });
+        const messages = [createUserMessage()];
+        const state = createInitialState({ messages, operationId: context.operationId });
+        const agent = new GeneralChatAgent({
+          agentConfig: {},
+          modelRuntimeConfig: { model: 'deepseek-v4-flash', provider: 'newapi' },
+          operationId: context.operationId,
+        });
+        const instruction = await agent.runner(
+          {
+            phase: 'compression_result',
+            payload: {
+              afterTokens: 10,
+              beforeTokens: 50,
+              compressedMessages: messages,
+              groupId: 'group-1',
+              outcome,
+              parentMessageId: context.parentId,
+              trigger: 'threshold',
+            },
+            session: {
+              messageCount: 1,
+              sessionId: context.operationId,
+              status: 'running',
+              stepCount: 1,
+            },
+          },
+          state,
+        );
+        if (Array.isArray(instruction)) throw new Error('Expected one continuation');
+        expect(instruction.type).toBe('call_llm');
+        mockStreamResponse({ content: 'Continued' });
+        mockStore.dbMessagesMap[context.messageKey] = [
+          createAssistantMessage({ id: context.parentId }),
+        ];
+        const result = await executeWithMockContext({
+          context,
+          executor: 'call_llm',
+          instruction,
+          mockStore,
+          skipCreateFirstMessage: true,
+          state,
+        });
+        expect(mockStore.optimisticCreateMessage).not.toHaveBeenCalled();
+        expect(result.nextContext).toMatchObject({
+          phase: 'llm_result',
+          payload: { parentMessageId: context.parentId },
+        });
+      },
+    );
 
     it('should skip message creation only on first call when skipCreateFirstMessage is true', async () => {
       // Given
       const mockStore = createMockStore();
       const context = createTestContext({ parentId: 'msg_parent' });
       const instruction1 = createCallLLMInstruction();
-      const instruction2 = createCallLLMInstruction({ createAssistantMessage: undefined });
+      const instruction2 = createCallLLMInstruction();
       const state = createInitialState();
 
       mockStreamResponse({ content: 'AI response' });
@@ -1951,8 +1972,8 @@ describe('call_llm executor', () => {
       version: 1,
     } as const;
 
-    it('uses the frozen snapshot and commits hierarchical compression only after finalize', async () => {
-      const context = createTestContext();
+    it('compresses the selected history outside the loaded page and preserves injected messages', async () => {
+      const context = { ...createTestContext(), preserveRunBranch: true };
       const replaceMessages = vi.fn((nextMessages: any[]) => {
         mockStore.dbMessagesMap[context.messageKey] = nextMessages;
       });
@@ -1964,7 +1985,7 @@ describe('call_llm executor', () => {
       });
       const latest = createUserMessage({ content: 'continue', id: 'latest-user' });
       const injection = createUserMessage({ content: 'runtime memory', id: 'memory-injection' });
-      mockStore.dbMessagesMap[context.messageKey] = [oldUser, oldAssistant, latest];
+      mockStore.dbMessagesMap[context.messageKey] = [latest];
       const finalizedMessages = [
         createUserMessage({ content: 'persisted summary', id: 'compression-group' }),
         latest,
@@ -2029,6 +2050,7 @@ describe('call_llm executor', () => {
         }),
         mockStore,
         state: createInitialState({
+          messages: [oldUser, oldAssistant, latest],
           metadata: { modelCatalogSnapshot },
           modelRuntimeConfig: {
             compressionModel: { model: 'gpt-4', provider: 'openai' },

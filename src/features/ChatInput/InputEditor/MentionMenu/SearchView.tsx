@@ -9,6 +9,7 @@ interface SearchViewProps {
   activeKey: string | null;
   onSelectItem: (item: ISlashMenuOption) => void;
   options: ISlashMenuOption[];
+  partialFiles?: boolean;
 }
 
 const getSearchResultCategoryLabel = (
@@ -26,14 +27,15 @@ const getSearchResultCategoryLabel = (
   return typeof type === 'string' ? labels[type] : undefined;
 };
 
-const SearchView = memo<SearchViewProps>(({ options, activeKey, onSelectItem }) => {
+const SearchView = memo<SearchViewProps>(({ options, activeKey, onSelectItem, partialFiles }) => {
   const { t } = useTranslation('components');
-  if (options.length === 0) {
+  if (!partialFiles && options.length === 0) {
     return <div className={styles.empty}>{t('mention.noResults')}</div>;
   }
 
   return (
     <div className={styles.scrollArea}>
+      {partialFiles && <div className={styles.empty}>{t('mention.partialFiles')}</div>}
       {options.map((item) => {
         const categoryLabel = getSearchResultCategoryLabel(item, {
           agent: t('mention.agent'),

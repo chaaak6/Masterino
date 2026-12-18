@@ -1,49 +1,28 @@
 import { ModelProvider } from 'model-bank';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import * as dbAdaptor from '@/database/core/db-adaptor';
 import { AiModelModel } from '@/database/models/aiModel';
-import { AiInfraRepos } from '@/database/repositories/aiInfra';
-import {
-  defaultCatalogSettings,
-  ModelCatalogRepository,
-} from '@/server/services/modelCatalog/repository';
+import { EffectiveModelCatalog } from '@/server/services/modelCatalog';
 
 import { aiModelRouter } from '../aiModel';
 
 vi.mock('@/database/models/aiModel');
-vi.mock('@/database/models/user');
-vi.mock('@/database/repositories/aiInfra');
-vi.mock('@/server/globalConfig', () => ({
-  getServerGlobalConfig: vi.fn().mockReturnValue({
-    aiProvider: {},
-  }),
-}));
-vi.mock('@/server/modules/KeyVaultsEncrypt', () => ({
-  KeyVaultsGateKeeper: {
-    initWithEnvKey: vi.fn().mockResolvedValue({
-      encrypt: vi.fn(),
-      decrypt: vi.fn(),
-    }),
-  },
-}));
-
 describe('aiModelRouter', () => {
   beforeEach(() => {
-    vi.stubEnv('MASTERINO_MODEL_CATALOG_ENABLED', 'false');
-    vi.stubEnv('AIHUB_HIDDEN_MODELS', 'retired-model');
-    vi.spyOn(ModelCatalogRepository.prototype, 'settings').mockResolvedValue(
-      defaultCatalogSettings,
-    );
-    vi.spyOn(ModelCatalogRepository.prototype, 'settingsForSync').mockResolvedValue(
-      defaultCatalogSettings,
-    );
+    vi.spyOn(EffectiveModelCatalog.prototype, 'read').mockResolvedValue({
+      status: 'changed',
+      stale: false,
+      revision: 'current',
+      models: ['model-1', 'model-2'].map((id) => ({
+        id,
+        type: 'chat',
+        providerId: 'newapi',
+        enabled: true,
+        abilities: {},
+      })),
+    });
   });
-  afterEach(() => {
-    vi.unstubAllEnvs();
-    vi.mocked(ModelCatalogRepository.prototype.settings).mockRestore();
-    vi.mocked(ModelCatalogRepository.prototype.settingsForSync).mockRestore();
-  });
+  afterEach(() => vi.restoreAllMocks());
 
   const mockCtx = {
     userId: 'test-user',
@@ -176,28 +155,22 @@ describe('aiModelRouter', () => {
     expect(mockFindById).toHaveBeenCalledWith('model-1');
   });
 
-  it('should get ai provider model list', async () => {
-    const mockModelList = [
-      { id: 'model-1', name: 'Model 1' },
-      { id: 'model-2', name: 'Model 2' },
-    ];
-    const mockGetList = vi.fn().mockResolvedValue([...mockModelList, { id: 'retired-model' }]);
-    vi.mocked(AiInfraRepos).mockImplementation(
-      () =>
-        ({
-          getAiProviderModelList: mockGetList,
-        }) as any,
-    );
-
-    const caller = aiModelRouter.createCaller(mockCtx);
-
-    const result = await caller.getAiProviderModelList({ id: newApiProvider });
-
-    expect(result).toEqual(mockModelList);
-    expect(mockGetList).toHaveBeenCalledWith(newApiProvider, {
-      enabled: undefined,
-      type: undefined,
+  it('reports a retryable catalog outage to settings and CLI without exposing stored rows', async () => {
+    vi.mocked(EffectiveModelCatalog.prototype.read).mockResolvedValueOnce({
+      status: 'unavailable',
     });
+    await expect(
+      aiModelRouter.createCaller(mockCtx).getAiProviderModelList({ id: newApiProvider }),
+    ).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: expect.stringMatching(/Aihub.*retry/i),
+    });
+  });
+  it('paginates the same authorized models used at startup', async () => {
+    const caller = aiModelRouter.createCaller(mockCtx);
+    const result = await caller.getAiProviderModelList({ id: newApiProvider, offset: 1, limit: 1 });
+    expect(result.map((m) => m.id)).toEqual(['model-2']);
+    expect(EffectiveModelCatalog.prototype.read).toHaveBeenCalledWith(undefined, false);
   });
 
   it('should remove ai model', async () => {
@@ -289,10 +262,7 @@ describe('aiModelRouter', () => {
     expect(mockBatchToggle).toHaveBeenCalledWith(newApiProvider, ['model-1', 'model-2'], true);
   });
 
-  it('should batch update ai models', async () => {
-    const db = vi.spyOn(dbAdaptor, 'getServerDB').mockResolvedValue({
-      transaction: async (run: (db: unknown) => unknown) => run({}),
-    } as never);
+  it('does not import a revoked model from a legacy client', async () => {
     const mockBatchUpdate = vi.fn().mockResolvedValue([]);
     vi.mocked(AiModelModel).mockImplementation(
       () =>
@@ -303,15 +273,10 @@ describe('aiModelRouter', () => {
 
     const caller = aiModelRouter.createCaller(mockCtx);
 
-    try {
-      await caller.batchUpdateAiModels({
-        id: newApiProvider,
-        models: [{ id: 'model-1' }, { id: 'model-2' }, { id: 'retired-model' }],
-      });
-    } finally {
-      db.mockRestore();
-    }
-
+    await caller.batchUpdateAiModels({
+      id: newApiProvider,
+      models: [{ id: 'model-1' }, { id: 'model-2' }, { id: 'retired-model' }],
+    });
     expect(mockBatchUpdate).toHaveBeenCalledWith(newApiProvider, [
       { id: 'model-1' },
       { id: 'model-2' },

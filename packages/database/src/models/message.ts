@@ -450,8 +450,9 @@ export class MessageModel {
         pageSize,
         postProcessUrl: options.postProcessUrl,
         timing,
+        topicId: topicId ?? undefined,
+        restrictMessageGroupsToMatches: true,
         // Thread queries optionally add agent/session scope if provided
-        ...messageGroupOptions,
         where: and(agentCondition, threadCondition, idCondition),
       });
       logTiming(timing, 'db.message.query:done', {
@@ -863,7 +864,8 @@ export class MessageModel {
         role: messages.role,
       })
       .from(messages)
-      .where(and(this.ownership(), where));
+      .where(and(this.ownership(), where))
+      .orderBy(asc(messages.createdAt), asc(messages.id));
     const byId = new Map(rows.map((row) => [row.id, row]));
     let current = byId.get(headId);
     if (!current) throw new Error('History head is not in the requested conversation');
@@ -887,7 +889,8 @@ export class MessageModel {
         selected.add(row.id);
       }
     }
-    return selected;
+    // Preserve chronological membership for prefix validation, including parallel tool siblings.
+    return new Set(rows.filter(({ id }) => selected.has(id)).map(({ id }) => id));
   }
 
   private async queryConversationPages(
@@ -949,6 +952,7 @@ export class MessageModel {
       options.timing,
       options.compactSummaries,
       selected,
+      options.where,
     );
     const combined = options.compactSummaries ? [...groups, ...rows] : [...rows, ...groups];
     return combined.sort(
@@ -1063,7 +1067,14 @@ export class MessageModel {
               where,
             )
           : Promise.resolve([])
-        : this.queryMessageGroupNodesForPage({ current, postProcessUrl, result, timing, topicId });
+        : this.queryMessageGroupNodesForPage({
+            current,
+            postProcessUrl,
+            result,
+            timing,
+            topicId,
+            where,
+          });
 
     const taskMessageIds = result
       .filter((message) => message.role === 'task')
@@ -1199,6 +1210,7 @@ export class MessageModel {
     result,
     timing,
     topicId,
+    where,
   }: {
     current: number;
     postProcessUrl?: (
@@ -1208,28 +1220,28 @@ export class MessageModel {
     result: { createdAt: Date }[];
     timing?: ModelTimingContext;
     topicId?: string;
+    where?: SQL;
   }): Promise<UIChatMessage[]> => {
     if (!topicId) return [];
-
-    if (result.length === 0) {
-      if (current !== 0) return [];
-
-      return runTimedStage(
-        timing,
-        'db.message.queryWithWhere.messageGroups',
-        () => this.queryMessageGroupNodes(topicId, undefined, postProcessUrl, timing),
-        { current, hasMessages: false, topicId },
-      );
-    }
 
     if (current === 0) {
       return runTimedStage(
         timing,
         'db.message.queryWithWhere.messageGroups',
-        () => this.queryMessageGroupNodes(topicId, undefined, postProcessUrl, timing),
-        { current, hasMessages: true, topicId },
+        () =>
+          this.queryMessageGroupNodes(
+            topicId,
+            undefined,
+            postProcessUrl,
+            timing,
+            false,
+            undefined,
+            where,
+          ),
+        { current, hasMessages: result.length > 0, topicId },
       );
     }
+    if (!result.length) return [];
 
     const firstMessageTime = result[0].createdAt;
     const lastMessageTime = result.at(-1)!.createdAt;
@@ -1246,6 +1258,9 @@ export class MessageModel {
           },
           postProcessUrl,
           timing,
+          false,
+          undefined,
+          where,
         ),
       { current, hasMessages: true, topicId },
     );
@@ -1771,10 +1786,7 @@ export class MessageModel {
         .select({ id: messages.messageGroupId })
         .from(messages)
         .where(and(this.ownership(), matchingMessages));
-      whereConditions.push(
-        eq(messageGroups.type, MessageGroupType.Compression),
-        inArray(messageGroups.id, matchingGroups),
-      );
+      whereConditions.push(inArray(messageGroups.id, matchingGroups));
     }
 
     // Add time range filter if provided (for pagination)
@@ -1803,11 +1815,14 @@ export class MessageModel {
     // Failed compression attempts remain in message_groups for audit/retry diagnosis, but their
     // original messages have been restored and the failed placeholder must not enter the visible
     // conversation trajectory.
+    const checkpoints = new Map<string, CompressionGroupMetadata>();
     const groups = queriedGroups.filter((group) => {
       if (!group.description) return true;
       try {
         const metadata = JSON.parse(group.description) as CompressionGroupMetadata;
-        return metadata.compressionStatus !== 'failed' && !metadata.stagedSources;
+        if (metadata.compressionStatus === 'failed' || metadata.stagedSources) return false;
+        checkpoints.set(group.id, metadata);
+        return true;
       } catch {
         return true;
       }
@@ -1834,6 +1849,7 @@ export class MessageModel {
             messageGroupId: messages.messageGroupId,
             parentId: messages.parentId,
             role: messages.role,
+            threadId: messages.threadId,
             updatedAt: messages.updatedAt,
           })
           .from(messages)
@@ -1859,34 +1875,28 @@ export class MessageModel {
     const replacedGroupIds = new Set<string>();
     const compactParents = new Map<string, string | null>();
     if (compactSummaries) {
+      const path = selected && new Map([...selected].map((id, index) => [id, index]));
+      let covered = 0;
       const active: { id: string; updatedAt: string }[] = [];
       let previousBoundary: (typeof groupMessageRecords)[number] | undefined;
       for (const group of groups) {
         const boundary = previousBoundary?.id ?? null;
         if (group.type !== MessageGroupType.Compression) continue;
-        const members = groupRecords.get(group.id) ?? [];
-        const orderedIds = members.map(({ id }) => id as string);
-        const first = members[0];
-        const last = members.at(-1);
+        const rows = groupRecords.get(group.id) ?? [];
+        if (!rows.length || !group.content) continue;
+        const { coverage, previousSummaries } = checkpoints.get(group.id) ?? {};
+        if (!Array.isArray(coverage?.ids) || coverage.ids.length !== rows.length) continue;
+        const byId = new Map(rows.map((row) => [row.id, row]));
+        const orderedIds = coverage.ids;
         if (
-          !first ||
-          !last ||
-          (first.parentId !== boundary && first.parentId !== null) ||
-          first.role !== 'user' ||
-          last.role !== 'assistant' ||
-          last.hasToolCalls
+          new Set(orderedIds).size !== rows.length ||
+          orderedIds.some((id) => byId.get(id)?.updatedAt.toISOString() !== coverage.updatedAt)
         )
           continue;
-
-        let checkpoint: CompressionGroupMetadata;
-        try {
-          checkpoint = group.description ? JSON.parse(group.description) : {};
-        } catch {
-          continue;
-        }
-        const { coverage, previousSummaries } = checkpoint;
-        if (!coverage || !Array.isArray(coverage.ids) || coverage.ids.length !== members.length)
-          continue;
+        const members = orderedIds.map((id) => byId.get(id)!);
+        const first = members[0];
+        const last = members.at(-1)!;
+        if (first.role !== 'user' || last.role !== 'assistant' || last.hasToolCalls) continue;
         const predecessors = previousSummaries?.length ? previousSummaries : [];
         const replacing = predecessors.length ? active.slice(-predecessors.length) : [];
         if (
@@ -1898,55 +1908,76 @@ export class MessageModel {
           )
         )
           continue;
-        const earlierIds = new Set<string>();
-        const verified = members.every((row, index) => {
-          const prior = members[index - 1];
-          // Older Gateway turns start at their own user root after a complete
-          // previous turn. These are chronological continuations, not forks.
-          const legacyRoot =
-            row.role === 'user' &&
-            row.parentId === null &&
-            (!prior || (prior.role === 'assistant' && !prior.hasToolCalls));
-          const parentMatches =
-            row.parentId === (index === 0 ? boundary : orderedIds[index - 1]) ||
-            legacyRoot ||
-            (row.role === 'tool' && !!row.parentId && earlierIds.has(row.parentId));
-          earlierIds.add(row.id);
-          return (
-            row.id === coverage.ids[index] &&
-            parentMatches &&
-            row.updatedAt.toISOString() === coverage.updatedAt &&
-            (!selected || selected.has(row.id))
-          );
-        });
-        if (!verified) continue;
+        if (path) {
+          // Retained rows (e.g. pinned messages) stay in the request. Every
+          // summary member must still belong to this path after the prior group.
+          let end = covered;
+          for (const row of rows) {
+            const position = path.get(row.id);
+            if (position === undefined || position < covered) {
+              end = covered;
+              break;
+            }
+            end = Math.max(end, position + 1);
+          }
+          if (end === covered) continue;
+          covered = end;
+        } else {
+          const earlierIds = new Set<string>();
+          const verified = members.every((row, index) => {
+            const prior = members[index - 1];
+            // Older Gateway turns start at their own user root after a complete
+            // previous turn. These are chronological continuations, not forks.
+            const legacyRoot =
+              row.role === 'user' &&
+              row.parentId === null &&
+              (!prior || (prior.role === 'assistant' && !prior.hasToolCalls));
+            // After parallel calls, either speaker can resume from the caller
+            // or a sibling result, regardless of the order results arrived.
+            const parent = row.parentId && byId.get(row.parentId);
+            const resumesBatch =
+              prior?.role === 'tool' &&
+              prior.parentId &&
+              (row.role === 'assistant' || row.role === 'user') &&
+              (row.parentId === prior.parentId ||
+                (parent && parent.role === 'tool' && parent.parentId === prior.parentId));
+            const parentMatches =
+              row.parentId === (index === 0 ? boundary : orderedIds[index - 1]) ||
+              legacyRoot ||
+              resumesBatch ||
+              (row.role === 'tool' && !!row.parentId && earlierIds.has(row.parentId));
+            earlierIds.add(row.id);
+            return parentMatches;
+          });
+          if (!verified) continue;
 
-        // At the boundary, a sibling may lead to a different answer. Shared
-        // ancestors remain compact while the ambiguous suffix is read normally.
-        const [alternate] = await this.db
-          .select({ id: messages.id })
-          .from(messages)
-          .where(
-            and(
-              this.ownership(),
-              eq(messages.topicId, topicId),
-              isNull(messages.threadId),
-              notInArray(messages.id, orderedIds),
-              selected && sql`${messages.id} = any(${sql.param([...selected])}::text[])`,
-              or(
-                boundary ? eq(messages.parentId, boundary) : undefined,
-                and(
-                  isNull(messages.parentId),
-                  sql`(${messages.createdAt}, ${messages.id}) <= (${last.createdAt}, ${last.id})`,
-                  previousBoundary &&
-                    sql`(${messages.createdAt}, ${messages.id}) > (${previousBoundary.createdAt}, ${previousBoundary.id})`,
+          // At the boundary, a sibling may lead to a different answer. Shared
+          // ancestors remain compact while the ambiguous suffix is read normally.
+          const [alternate] = await this.db
+            .select({ id: messages.id })
+            .from(messages)
+            .where(
+              and(
+                this.ownership(),
+                this.matchTopic(topicId),
+                this.matchThread(last.threadId),
+                notInArray(messages.id, orderedIds),
+                or(
+                  boundary ? eq(messages.parentId, boundary) : undefined,
+                  and(
+                    isNull(messages.parentId),
+                    sql`(${messages.createdAt}, ${messages.id}) <= (${last.createdAt}, ${last.id})`,
+                    previousBoundary &&
+                      sql`(${messages.createdAt}, ${messages.id}) > (${previousBoundary.createdAt}, ${previousBoundary.id})`,
+                  ),
+                  inArray(messages.parentId, orderedIds.slice(0, -1)),
                 ),
-                inArray(messages.parentId, orderedIds.slice(0, -1)),
               ),
-            ),
-          )
-          .limit(1);
-        if (alternate) continue;
+            )
+            .limit(1);
+          if (alternate) continue;
+        }
+        groupRecords.set(group.id, members);
         compactGroupIds.add(group.id);
         const parent = replacing.length
           ? (compactParents.get(replacing[0].id) ?? null)
@@ -1958,6 +1989,23 @@ export class MessageModel {
           updatedAt: group.updatedAt.toISOString(),
         });
         previousBoundary = last;
+      }
+    } else {
+      // The timeline expands original messages. Fold earlier checkpoints into
+      // the replacement so expanding it still shows the complete conversation.
+      const revisions = new Map(groups.map((group) => [group.id, group.updatedAt.toISOString()]));
+      for (const group of groups) {
+        if (group.type !== MessageGroupType.Compression) continue;
+        const previous = checkpoints.get(group.id)?.previousSummaries;
+        if (
+          !Array.isArray(previous) ||
+          !previous.length ||
+          !previous.every((ref) => revisions.get(ref.id) === ref.updatedAt)
+        )
+          continue;
+        const earlier = previous.flatMap((ref) => groupRecords.get(ref.id) ?? []);
+        for (const ref of previous) replacedGroupIds.add(ref.id);
+        groupRecords.set(group.id, [...earlier, ...(groupRecords.get(group.id) ?? [])]);
       }
     }
 
@@ -1999,7 +2047,7 @@ export class MessageModel {
 
       if (group.type === MessageGroupType.Compression) {
         const compact = compactGroupIds.has(group.id);
-        if (compactSummaries && replacedGroupIds.has(group.id)) return [];
+        if (replacedGroupIds.has(group.id)) return [];
         if (compactSummaries && !compact) return groupMsgs;
         // compressedGroup: extract pinnedMessages (favorite=true)
         const pinnedMessages = groupMsgIds
@@ -2031,7 +2079,8 @@ export class MessageModel {
           compressedMessageIds: groupMsgIds,
           compressedMessages,
           content: group.content,
-          createdAt: compact ? members.at(-1)!.createdAt : group.createdAt,
+          createdAt: members.at(-1)?.createdAt ?? group.createdAt,
+          threadId: members.at(-1)?.threadId,
           id: group.id,
           lastMessageId,
           metadata: group.metadata,

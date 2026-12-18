@@ -8,6 +8,7 @@ import { messageService } from '@/services/message';
 import { resumeLocalTools } from '@/store/chat/agents/toolCallLifecycle/resumeLocalTools';
 
 import { createStore } from '../../index';
+import { messageStateSelectors } from '../messageState/selectors';
 import { dataSelectors } from './selectors';
 
 vi.mock('@lobechat/const', async (importOriginal) => ({
@@ -424,6 +425,57 @@ describe('DataSlice', () => {
 
       expect(dataSelectors.messagesInit(store.getState())).toBe(false);
     });
+
+    it.each(['stream', 'execution'])(
+      'restores interruption during %s without making a tool editable',
+      (phase) => {
+        const store = createTestStore();
+        const tool = {
+          id: 'call',
+          content: '',
+          tools: [
+            {
+              id: 'tool',
+              apiName: 'readFile',
+              arguments: '{}',
+              type: 'builtin' as const,
+              identifier: 'files',
+              intervention: phase === 'execution' ? { status: 'aborted' as const } : undefined,
+            },
+          ],
+          metadata: phase === 'stream' ? { finishType: 'abort' } : { finishType: 'tool_calls' },
+        };
+        const group: UIChatMessage = {
+          id: 'group',
+          content: '',
+          createdAt: 0,
+          updatedAt: 0,
+          role: 'assistantGroup',
+          children: [tool],
+        };
+        store.getState().replaceMessages([group]);
+        expect(
+          dataSelectors.getGroupLatestMessageWithoutTools('group')(store.getState()),
+        ).toBeUndefined();
+        expect(
+          messageStateSelectors.isGroupInterrupted(
+            'group',
+            store.getState().displayMessages[0].children?.at(-1),
+          )(store.getState()),
+        ).toBe(true);
+        store
+          .getState()
+          .replaceMessages([
+            { ...group, children: [tool, { id: 'end', content: 'finished' }] } as UIChatMessage,
+          ]);
+        expect(
+          messageStateSelectors.isGroupInterrupted(
+            'group',
+            store.getState().displayMessages[0].children?.at(-1),
+          )(store.getState()),
+        ).toBe(false);
+      },
+    );
 
     describe('getGroupLatestMessageWithoutTools', () => {
       it('should return undefined for non-existent message', () => {

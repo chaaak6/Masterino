@@ -3,9 +3,9 @@ import type {
   MainBroadcastParams,
   TopicPopupInfo,
 } from '@lobechat/electron-client-ipc';
-import type { WebContents } from 'electron';
+import { type Rectangle, screen, type WebContents } from 'electron';
 
-import { isLinux } from '@/const/env';
+import { isLinux, isMac } from '@/const/env';
 import RemoteServerConfigCtr from '@/controllers/RemoteServerConfigCtr';
 import { createLogger } from '@/utils/logger';
 
@@ -14,6 +14,7 @@ import { appBrowsers, BrowsersIdentifiers, windowTemplates } from '../../appBrow
 import type { App } from '../App';
 import type { BrowserWindowOpts } from './Browser';
 import Browser from './Browser';
+import { QUICK_CHAT_ID, quickChatBounds } from './quickChat';
 
 const TOPIC_POPUP_TEMPLATE_ID: WindowTemplateIdentifiers = 'topicPopup';
 const TOPIC_POPUP_PATH_RE = /^\/popup\/(agent|group)\/([^/?#]+)\/([^/?#]+)/;
@@ -26,6 +27,9 @@ export class BrowserManager {
 
   browsers: Map<string, Browser> = new Map();
 
+  private readonly quickChatWindows = new WeakSet<Electron.BrowserWindow>();
+  private requestCapture = false;
+  private blurredAt = 0;
   private webContentsMap = new Map<WebContents, string>();
 
   constructor(app: App) {
@@ -211,21 +215,64 @@ export class BrowserManager {
     return true;
   }
 
-  /**
-   * Open (or focus) the single-instance Quick Chat popup.
-   *
-   * The window is backed by the `topicPopup` template and the route
-   * `/popup/agent/inbox`, so it mounts a fresh Inbox conversation with no
-   * active topic. The first message creates a topic via the normal agent
-   * flow. The `uniqueId` is fixed — repeated invocations focus the existing
-   * window rather than spawning additional ones.
-   */
-  openQuickChatPopup() {
-    const uniqueId = 'topicPopup_quick_inbox';
-    const result = this.createMultiInstanceWindow('topicPopup', '/popup/agent/inbox', uniqueId);
-    result.browser.show();
-    result.browser.browserWindow.focus();
-    return result;
+  takeCaptureRequest() {
+    const requested = this.requestCapture;
+    this.requestCapture = false;
+    return requested;
+  }
+
+  toggleQuickChat(anchor: Rectangle) {
+    const popup = this.browsers.get(QUICK_CHAT_ID);
+    // AppKit can blur the panel on mouse-down before the tray click arrives.
+    if (
+      popup?.webContents &&
+      (popup.browserWindow.isVisible() || Date.now() - this.blurredAt < 250)
+    ) {
+      this.blurredAt = 0;
+      popup.hide();
+      return;
+    }
+    this.openQuickChatPopup(anchor);
+  }
+
+  // Reuse the same renderer to preserve unsent drafts across tray clicks.
+  openQuickChatPopup(anchor?: Rectangle, capture = false) {
+    const existing = this.browsers.get(QUICK_CHAT_ID);
+    const browser = existing?.webContents
+      ? existing
+      : this.createMultiInstanceWindow('topicPopup', '/popup/agent/inbox', QUICK_CHAT_ID).browser;
+    const win = browser.browserWindow;
+    if (isMac) {
+      if (!this.quickChatWindows.has(win)) {
+        this.quickChatWindows.add(win);
+        win.on('blur', () => {
+          if (!win.isVisible() || win.isAlwaysOnTop() || win.getChildWindows().length) return;
+          this.blurredAt = Date.now();
+          win.hide();
+        });
+        win.once('closed', () => {
+          this.requestCapture = false;
+          this.blurredAt = 0;
+        });
+      }
+      const cursor = screen.getCursorScreenPoint();
+      const display = screen.getDisplayNearestPoint(cursor);
+      const point =
+        anchor && screen.getDisplayMatching(anchor).id === display.id
+          ? anchor
+          : { ...cursor, width: 0, height: 0 };
+      if (anchor || !win.isVisible()) win.setBounds(quickChatBounds(display.workArea, point));
+      if (win.isMinimized()) win.restore();
+      win.show();
+    } else {
+      browser.show();
+    }
+    win.focus();
+    if (capture) {
+      this.requestCapture = true;
+      browser.broadcast('quickChatCaptureRequested', undefined);
+    }
+    return { browser, identifier: QUICK_CHAT_ID };
   }
 
   private emitTopicPopupsChanged(): void {

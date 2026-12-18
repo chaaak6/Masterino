@@ -8,7 +8,6 @@ export const API_ENDPOINTS = {
   chat: (provider: string) => `/webapi/chat/${provider}`,
 
   // models
-  models: (provider: string) => `/webapi/models/${provider}`,
   modelPull: (provider: string) => `/webapi/models/${provider}/pull`,
 
   // STT

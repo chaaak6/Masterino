@@ -1,4 +1,8 @@
 export default {
+  'quickChat.capture': 'Capture screen',
+  'quickChat.captureFailed': 'Could not capture the screen. Try again.',
+  'quickChat.expand': 'Open in main window',
+
   'attachments.copyImage': 'Copy image',
   'attachments.imageCopied': 'Image copied',
   'attachments.copyImageFailed':
@@ -161,6 +165,8 @@ export default {
   'compression.inProgress': 'Compressing context…',
   'compression.inProgressHint':
     'Earlier messages are being summarized so the conversation can continue.',
+  'compression.keptHistory':
+    'No summary was created. The original messages are still available. You can continue chatting.',
   'compression.marker': 'Messages compressed',
   'compression.summary': 'Summary',
   'confirmClearCurrentMessages':
@@ -1307,6 +1313,8 @@ export default {
   'workingPanel.files.copyAbsolutePath': 'Copy Path',
   'workingPanel.files.copyRelativePath': 'Copy Relative Path',
   'workingPanel.files.empty': 'No files in this workspace',
+  'workingPanel.files.failed': 'Could not load files. Refresh to retry.',
+  'workingPanel.files.partial': 'Some files could not be indexed and are missing from this list.',
   'workingPanel.files.open': 'Open File',
   'workingPanel.files.refresh': 'Refresh',
   'workingPanel.files.showInReview': 'Show in Review',
@@ -1335,6 +1343,7 @@ export default {
   'workingPanel.review.mode.unstaged': 'Unstaged',
   'workingPanel.review.more': 'More options',
   'workingPanel.review.refresh': 'Refresh',
+  'workingPanel.review.stagedDeletion': 'Staged for deletion',
   'workingPanel.review.revert': 'Discard changes',
   'workingPanel.review.revert.confirm.cancel': 'Cancel',
   'workingPanel.review.revert.confirm.description': "This can't be undone.",

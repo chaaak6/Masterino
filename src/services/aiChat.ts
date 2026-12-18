@@ -16,9 +16,11 @@ class AiChatService {
     params: SendMessageServerParams,
     abortController: AbortController,
   ) => {
+    // Once submitted the server may commit both rows. Keep the acknowledgement
+    // so Stop can close the reserved assistant by ID without starting the model.
+    abortController.signal.throwIfAborted();
     return lambdaClient.aiChat.sendMessageInServer.mutate(cleanObject(params), {
       context: { showNotification: false },
-      signal: abortController?.signal,
     });
   };
 

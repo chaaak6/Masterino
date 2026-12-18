@@ -2497,12 +2497,14 @@ export class AgentRuntimeService {
     stepIndex: number;
     tracingContextEngine?: (input: unknown, output: unknown) => void;
   }) {
+    const { model, provider } = metadata?.modelRuntimeConfig ?? {};
+    // The managed model's frozen budget already lives in state.metadata.contextBudget.
     const contextWindowTokens =
-      metadata?.modelRuntimeConfig?.model && metadata?.modelRuntimeConfig?.provider
+      model && provider && provider !== 'newapi'
         ? await getModelPropertyWithFallback<number | undefined>(
-            metadata.modelRuntimeConfig.model,
+            model,
             'contextWindowTokens',
-            metadata.modelRuntimeConfig.provider,
+            provider,
           )
         : undefined;
     const onContextWindowObserved: NonNullable<

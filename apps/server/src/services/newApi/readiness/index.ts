@@ -2,7 +2,6 @@ export type AihubReadinessTrigger =
   | 'admin_reconcile'
   | 'better_auth_account'
   | 'better_auth_session'
-  | 'manual_model_sync'
   | 'manual_retry'
   | 'model_runtime'
   | 'oidc_authorized';

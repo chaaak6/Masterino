@@ -3,6 +3,7 @@ import type { ILobeAgentRuntimeErrorType } from './agentRuntime';
 export const ChatErrorType = {
   // ******* Business Error Semantics ******* //
 
+  AihubReadinessUnavailable: 'AihubReadinessUnavailable',
   InvalidAccessCode: 'InvalidAccessCode', // is in valid password
   FreePlanLimit: 'FreePlanLimit', // Free plan usage limit
   SubscriptionPlanLimit: 'SubscriptionPlanLimit', // Subscription user limit exceeded

@@ -1142,6 +1142,48 @@ describe('StreamingExecutor actions', () => {
       streamSpy.mockRestore();
     });
 
+    it.each([
+      [true, true],
+      [false, true],
+      [true, false],
+    ])(
+      'keeps real failures and suppresses only a stopped abort (stopped=%s, abort=%s)',
+      async (stopped, abort) => {
+        const context = { agentId: TEST_IDS.SESSION_ID, topicId: TEST_IDS.TOPIC_ID };
+        const user = createMockMessage({ id: TEST_IDS.USER_MESSAGE_ID, role: 'user' });
+        const assistant = createMockMessage({
+          id: TEST_IDS.ASSISTANT_MESSAGE_ID,
+          parentId: user.id,
+          role: 'assistant',
+        });
+        const stream = vi
+          .spyOn(chatService, 'createAssistantMessageStream')
+          .mockImplementation(async () => {
+            useChatStore.setState({
+              dbMessagesMap: { [messageMapKey(context)]: [user, assistant] },
+            });
+            if (stopped)
+              useChatStore
+                .getState()
+                .cancelOperations({ ...context, status: 'running', type: 'execAgentRuntime' });
+            if (!abort) throw new Error('provider failed');
+            throw new DOMException('Tool call batch cancelled', 'AbortError');
+          });
+
+        const result = await realExecAgentRuntime({
+          context,
+          messages: [user],
+          parentMessageId: user.id,
+          parentMessageType: 'user',
+        });
+
+        expect(stream).toHaveBeenCalledTimes(1);
+        expect(messageService.updateMessageError).toHaveBeenCalledTimes(stopped && abort ? 0 : 1);
+        if (stopped && abort) expect(result?.error).toBeUndefined();
+        if (!abort) expect(result?.error).toBe('provider failed');
+      },
+    );
+
     it('should stop agent runtime loop when operation is cancelled before step execution', async () => {
       act(() => {
         useChatStore.setState({ executeClientAgent: realExecAgentRuntime });

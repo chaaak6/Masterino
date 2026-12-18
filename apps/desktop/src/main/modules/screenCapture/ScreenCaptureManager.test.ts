@@ -21,6 +21,7 @@ const {
     isDestroyed: vi.fn().mockReturnValue(false),
     loadURL: vi.fn().mockResolvedValue(undefined),
     moveTop: vi.fn(),
+    once: vi.fn(),
     setAlwaysOnTop: vi.fn(),
     setHiddenInMissionControl: vi.fn(),
     setOpacity: vi.fn(),
@@ -216,6 +217,43 @@ describe('ScreenCaptureManager', () => {
       expect.objectContaining({ id: 1 }),
       expect.anything(),
     );
+  });
+
+  it('returns picked pixels only to quick chat, without dispatching a preview upload', async () => {
+    const app = createApp();
+    const manager = new ScreenCaptureManager(app);
+    const result = manager.pickImage();
+    await vi.waitFor(() => expect(mockBrowserWindow.show).toHaveBeenCalled());
+    mockCaptureRect.mockResolvedValue(Buffer.from([1, 2, 3]));
+    await manager.handlePreviewRect({ x: 0, y: 48, width: 120, height: 64 });
+    expect(await result).toEqual(new Uint8Array([1, 2, 3]).buffer);
+    expect(app.browserManager.broadcastToWindow).not.toHaveBeenCalled();
+    expect(manager.isActive).toBe(false);
+  });
+
+  it('settles a failed pick and keeps snapshots from replacing the active selection', async () => {
+    const manager = new ScreenCaptureManager(createApp());
+    const result = manager.pickImage();
+    await vi.waitFor(() => expect(mockBrowserWindow.show).toHaveBeenCalled());
+    mockCaptureRect.mockResolvedValue(null);
+    const preview = manager.handlePreviewRect({ x: 0, y: 48, width: 120, height: 64 });
+    manager.publishOverlaySnapshot({ models: [] });
+    await expect(result).rejects.toThrow('Screen capture failed');
+    expect((await preview).success).toBe(false);
+    expect(manager.isActive).toBe(false);
+  });
+
+  it('discards a late capture after cancellation', async () => {
+    const app = createApp();
+    const manager = new ScreenCaptureManager(app);
+    const result = manager.pickImage();
+    await vi.waitFor(() => expect(mockBrowserWindow.show).toHaveBeenCalled());
+    mockCaptureRect.mockResolvedValue(Buffer.from([7]));
+    const preview = manager.handlePreviewRect({ x: 5, y: 55, width: 32, height: 32 });
+    manager.close();
+    expect(await result).toBeUndefined();
+    expect((await preview).success).toBe(false);
+    expect(app.browserManager.broadcastToWindow).not.toHaveBeenCalled();
   });
 
   describe('preview handlers', () => {

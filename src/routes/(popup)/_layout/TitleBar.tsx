@@ -5,6 +5,8 @@ import { Flexbox } from '@lobehub/ui';
 import { createStaticStyles, cx } from 'antd-style';
 import { memo } from 'react';
 
+import { isQuickChat } from '@/features/Electron/QuickChat/isQuickChat';
+import WindowControls from '@/features/Electron/QuickChat/WindowControls';
 import { useWatchThemeUpdate } from '@/features/Electron/system/useWatchThemeUpdate';
 import { WINDOWS_NATIVE_CONTROL_WIDTH } from '@/features/Electron/titlebar/layout';
 import WinControl from '@/features/Electron/titlebar/WinControl';
@@ -63,6 +65,7 @@ const PopupTitleBar = memo<PopupTitleBarProps>(({ title }) => {
       <Flexbox flex={1} style={{ minWidth: 0 }}>
         {title && <div className={styles.title}>{title}</div>}
       </Flexbox>
+      {isQuickChat() && <WindowControls />}
       <PinOnTopButton />
       {showWinControl ? <WinControl /> : <div style={{ flex: `0 0 ${rightSpacer}px` }} />}
     </Flexbox>

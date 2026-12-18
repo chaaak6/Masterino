@@ -71,7 +71,7 @@ export class ScreenCaptureManager {
     this.snapshot = payload;
     // If a session is already on screen, push the updated lists so the user
     // sees the current agents without reopening the overlay.
-    if (this.session) {
+    if (this.session && !this.session.pickOnly) {
       this.session = { ...this.session, ...this.snapshot };
       if (this.overlayWindow && !this.overlayWindow.isDestroyed()) {
         this.overlayWindow.webContents.send('screenCaptureSession', this.session);
@@ -81,6 +81,32 @@ export class ScreenCaptureManager {
 
   get isActive(): boolean {
     return this.overlayWindow !== null && !this.overlayWindow.isDestroyed();
+  }
+
+  private pickResult?: (image?: Buffer | null) => void;
+
+  /** The caller owns the attachment. Esc resolves without an image, capture errors reject. */
+  async pickImage(): Promise<ArrayBuffer | undefined> {
+    if (this.pickResult || this.isActive) return;
+    const picked = new Promise<Buffer | null | undefined>((resolve) => {
+      this.pickResult = resolve;
+    });
+    try {
+      await this.startSession();
+    } catch (error) {
+      this.close();
+      throw error;
+    }
+    if (!this.isActive && this.pickResult) this.close();
+    const image = await picked;
+    if (image === null) throw new Error('Screen capture failed');
+    return image && new Uint8Array(image).buffer;
+  }
+
+  private finishPick(image: Buffer | null): CapturePreviewResult {
+    this.pickResult?.(image);
+    this.close();
+    return image ? { success: true } : { error: 'capture failed', success: false };
   }
 
   async startSession(): Promise<void> {
@@ -105,9 +131,11 @@ export class ScreenCaptureManager {
 
     this.session = {
       displayBounds: bounds,
+      menuBarHeight: isMac && display.workArea ? Math.max(0, display.workArea.y - bounds.y) : 0,
+      pickOnly: !!this.pickResult,
       scaleFactor,
       windows,
-      ...this.snapshot,
+      ...(this.pickResult ? {} : this.snapshot),
     };
 
     await this.createOverlayWindow(bounds);
@@ -118,6 +146,7 @@ export class ScreenCaptureManager {
       return { error: 'no active session', success: false };
     }
 
+    const overlay = this.overlayWindow;
     const winInfo = this.session.windows.find((w) => w.windowId === windowId);
     if (!winInfo) {
       return { error: `window ${windowId} not found`, success: false };
@@ -125,6 +154,8 @@ export class ScreenCaptureManager {
 
     logger.info(`Previewing window ${windowId} (${winInfo.appName})`);
     const pngBuffer = await this.withOverlayHidden(() => captureWindow(windowId));
+    if (overlay !== this.overlayWindow) return { error: 'session closed', success: false };
+    if (this.pickResult) return this.finishPick(pngBuffer ?? null);
     if (!pngBuffer) {
       return { error: 'capture failed', success: false };
     }
@@ -156,6 +187,7 @@ export class ScreenCaptureManager {
       return { error: 'no active session', success: false };
     }
 
+    const overlay = this.overlayWindow;
     const { displayBounds, scaleFactor } = this.session;
     const absolute = {
       height: params.height,
@@ -168,6 +200,8 @@ export class ScreenCaptureManager {
     const pngBuffer = await this.withOverlayHidden(() =>
       captureRect(absolute, scaleFactor, displayBounds),
     );
+    if (overlay !== this.overlayWindow) return { error: 'session closed', success: false };
+    if (this.pickResult) return this.finishPick(pngBuffer ?? null);
     if (!pngBuffer) {
       return { error: 'capture failed', success: false };
     }
@@ -223,10 +257,11 @@ export class ScreenCaptureManager {
   }
 
   close(): void {
-    if (this.overlayWindow && !this.overlayWindow.isDestroyed()) {
-      this.overlayWindow.destroy();
-    }
+    this.pickResult?.();
+    this.pickResult = undefined;
+    const overlay = this.overlayWindow;
     this.overlayWindow = null;
+    if (overlay && !overlay.isDestroyed()) overlay.destroy();
     this.session = null;
     this.captureUploads.clear();
     logger.info('Capture session closed');
@@ -247,6 +282,9 @@ export class ScreenCaptureManager {
     await delay(HIDE_SETTLE_MS);
     try {
       return await task();
+    } catch (error) {
+      if (win === this.overlayWindow && this.pickResult) this.finishPick(null);
+      throw error;
     } finally {
       if (!win.isDestroyed()) {
         win.setOpacity(1);
@@ -351,6 +389,12 @@ export class ScreenCaptureManager {
     }
 
     this.overlayWindow = win;
+    win.once('closed', () => {
+      if (this.overlayWindow === win) this.close();
+    });
+    win.webContents.on('render-process-gone', () => {
+      if (this.overlayWindow === win) this.close();
+    });
 
     win.webContents.on('did-fail-load', (_event, code, description) => {
       logger.error(`Overlay did-fail-load code=${code} description=${description}`);
@@ -368,6 +412,7 @@ export class ScreenCaptureManager {
     });
 
     await win.loadURL(url);
+    if (win !== this.overlayWindow || win.isDestroyed()) return;
 
     win.show();
     win.focus();

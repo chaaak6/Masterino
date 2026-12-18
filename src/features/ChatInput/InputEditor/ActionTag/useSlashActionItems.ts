@@ -217,10 +217,9 @@ export const useSlashActionItems = (): SlashOptions['items'] => {
 
       if (!isAtLineStart && !isMidLineAfterWhitespace) return [];
 
-      // Built-in commands — line-start only
-      if (isAtLineStart) {
+      // Both commands need an existing topic.
+      if (isAtLineStart && activeTopicId) {
         for (const action of BUILTIN_COMMANDS) {
-          if (action.type === 'newTopic' && !activeTopicId) continue;
           allItems.push(makeCommandItem(action) as SlashItem);
         }
       }

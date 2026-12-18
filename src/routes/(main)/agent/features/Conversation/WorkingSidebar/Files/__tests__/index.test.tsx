@@ -1,4 +1,4 @@
-import { render } from '@testing-library/react';
+import { act, render } from '@testing-library/react';
 import type { ReactNode, Ref } from 'react';
 import { useImperativeHandle } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +7,7 @@ import { useGlobalStore } from '@/store/global';
 import { initialState } from '@/store/global/initialState';
 
 import Files from '../index';
+import { useProjectFiles } from '../useProjectFiles';
 
 // ─── shared mutable handle spies ──────────────────────────────────────────────
 
@@ -65,33 +66,35 @@ vi.mock('../useGitWorkingTreeFiles', () => ({
 }));
 
 vi.mock('../useProjectFiles', () => ({
-  useProjectFiles: () => ({
-    data: {
-      entries: [
-        { isDirectory: true, name: 'src', path: '/repo/src', relativePath: 'src/' },
-        { isDirectory: true, name: 'foo', path: '/repo/src/foo', relativePath: 'src/foo/' },
-        {
-          isDirectory: false,
-          name: 'bar.ts',
-          path: '/repo/src/foo/bar.ts',
-          relativePath: 'src/foo/bar.ts',
-        },
-        {
-          isDirectory: false,
-          name: 'root.ts',
-          path: '/repo/root.ts',
-          relativePath: 'root.ts',
-        },
-      ],
-      indexedAt: '2026-01-01',
-      root: '/repo',
-      source: 'git',
-      totalCount: 2,
-    },
+  useProjectFiles: vi.fn((_: string | undefined, directory: string | undefined) => ({
+    data: directory
+      ? {
+          entries: [
+            { isDirectory: true, name: 'src', path: '/repo/src', relativePath: 'src/' },
+            { isDirectory: true, name: 'foo', path: '/repo/src/foo', relativePath: 'src/foo/' },
+            {
+              isDirectory: false,
+              name: 'bar.ts',
+              path: '/repo/src/foo/bar.ts',
+              relativePath: 'src/foo/bar.ts',
+            },
+            {
+              isDirectory: false,
+              name: 'root.ts',
+              path: '/repo/root.ts',
+              relativePath: 'root.ts',
+            },
+          ],
+          indexedAt: '2026-01-01',
+          root: '/repo',
+          source: 'git',
+          totalCount: 2,
+        }
+      : undefined,
     isLoading: false,
     isValidating: false,
     mutate: vi.fn(),
-  }),
+  })),
 }));
 
 vi.mock('@/store/chat', () => ({
@@ -298,4 +301,53 @@ describe('Files — reveal request integration', () => {
     expect(handleSpies.focus).not.toHaveBeenCalled();
     expect(messageSpy.warning).not.toHaveBeenCalled();
   });
+});
+
+it('requests a directory only while Files is active', () => {
+  const { rerender } = render(<Files active={false} workingDirectory="/repo" />);
+  expect(useProjectFiles).toHaveBeenLastCalledWith(undefined, undefined);
+  rerender(<Files active workingDirectory="/repo" />);
+  expect(useProjectFiles).toHaveBeenLastCalledWith(undefined, '/repo');
+  rerender(<Files active={false} workingDirectory="/other" />);
+  expect(useProjectFiles).toHaveBeenLastCalledWith(undefined, undefined);
+});
+
+it.each([['src/', 'src/foo/'], []].map((ids) => ({ ids })))(
+  'restores the last expansion when the hidden tree mounts again ($ids)',
+  ({ ids }) => {
+    const view = render(<Files workingDirectory="/repo" />);
+    expect(explorerTreeProps.current?.expandedIds).toEqual(['src/']);
+    const onChange = explorerTreeProps.current?.onExpandedChange as (ids: string[]) => void;
+    act(() => onChange(ids));
+    view.rerender(<Files active={false} workingDirectory="/repo" />);
+    expect(view.queryByTestId('explorer-tree')).toBeNull();
+    view.rerender(<Files workingDirectory="/repo" />);
+    expect(explorerTreeProps.current?.expandedIds).toEqual(ids);
+  },
+);
+
+it('only reveals once and does not focus the same path in a different workspace', async () => {
+  const view = render(<Files workingDirectory="/repo" />);
+  act(() => setReveal('src/foo/bar.ts', 101));
+  await vi.waitFor(() => expect(handleSpies.focus).toHaveBeenCalledTimes(1));
+  view.rerender(<Files active={false} workingDirectory="/repo" />);
+  view.rerender(<Files workingDirectory="/repo" />);
+  expect(handleSpies.focus).toHaveBeenCalledTimes(1);
+  view.rerender(<Files key="other" workingDirectory="/other" />);
+  expect(handleSpies.select).toHaveBeenCalledTimes(1);
+  expect(handleSpies.focus).toHaveBeenCalledTimes(1);
+});
+
+it('waits for the requested index but drops a pending reveal when changing workspaces', () => {
+  const view = render(<Files active={false} workingDirectory="/repo" />);
+  act(() => setReveal('src/foo/bar.ts', 201));
+  expect(handleSpies.focus).not.toHaveBeenCalled();
+  view.rerender(<Files workingDirectory="/repo" />);
+  expect(handleSpies.focus).toHaveBeenCalledTimes(1);
+  view.rerender(<Files active={false} workingDirectory="/repo" />);
+  act(() => setReveal('src/foo/bar.ts', 202));
+  view.rerender(<Files key="other" workingDirectory="/other" />);
+  expect(handleSpies.focus).toHaveBeenCalledTimes(1);
+  act(() => setReveal('src/foo/bar.ts', 203));
+  expect(handleSpies.focus).toHaveBeenCalledTimes(2);
 });

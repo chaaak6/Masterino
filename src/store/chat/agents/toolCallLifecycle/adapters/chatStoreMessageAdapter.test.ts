@@ -18,9 +18,106 @@ vi.mock('@/services/toolResultArchive', () => ({
 
 describe('createChatStoreToolCallMessageAdapter', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
   });
 
+  it.each(['prepare', 'commit', 'lost-ack', 'in-flight', 'batch'])(
+    'settles a stopped tool after %s failure without losing its result',
+    async (phase) => {
+      const context = { agentId: 'agent', topicId: 'topic' };
+      const dbMessagesMap = { [messageMapKey(context)]: [{ id: 'tool', role: 'tool' }] };
+      const optimisticUpdateToolMessage = vi.fn();
+      const internal_dispatchMessage = vi.fn();
+      const adapter = createChatStoreToolCallMessageAdapter({
+        context,
+        get: () =>
+          ({
+            dbMessagesMap,
+            optimisticCreateTmpMessage: vi.fn(),
+            optimisticUpdateToolMessage,
+            internal_dispatchMessage,
+          }) as any,
+      });
+      const controller = new AbortController();
+      const input = {
+        context,
+        messageId: 'tool',
+        parentMessageId: 'assistant',
+        operationId: 'op',
+        projectLocally: true,
+        signal: controller.signal,
+        toolCall: {
+          id: 'call',
+          apiName: 'readFile',
+          identifier: 'files',
+          type: 'builtin' as const,
+          arguments: '{}',
+        },
+      };
+      if (phase === 'prepare') {
+        vi.mocked(messageService.ensureToolMessage).mockRejectedValueOnce(
+          new Error('connection reset'),
+        );
+        await expect(adapter.ensurePrepared(input)).rejects.toThrow('connection reset');
+      } else {
+        vi.mocked(messageService.ensureToolMessage).mockResolvedValueOnce({
+          disposition: 'created',
+          id: 'tool',
+        });
+        await adapter.ensurePrepared(input);
+      }
+      const hasResult = phase !== 'prepare' && phase !== 'batch';
+      if (hasResult) {
+        vi.mocked(archiveToolResultViaServer).mockResolvedValueOnce('result');
+        const commit = vi.mocked(messageService.commitToolResult);
+        if (phase === 'in-flight') {
+          commit.mockImplementationOnce(async ({ id }) => {
+            controller.abort();
+            return { disposition: 'committed', id };
+          });
+        } else {
+          commit.mockRejectedValueOnce(new Error('ack failed')).mockResolvedValueOnce({
+            disposition: phase === 'commit' ? 'committed' : 'existing',
+            id: 'tool',
+          });
+        }
+        const operation = adapter.commitResult({
+          ...input,
+          executionAttemptId: 'attempt',
+          result: { content: 'result', success: true },
+        });
+        if (phase === 'in-flight')
+          await expect(operation).rejects.toMatchObject({ name: 'AbortError' });
+        else await expect(operation).rejects.toThrow('ack failed');
+      }
+      await adapter.cancelPrepared!('tool', 'op', phase === 'batch' ? 'batch' : 'user');
+      if (hasResult) {
+        expect(optimisticUpdateToolMessage).not.toHaveBeenCalled();
+        const writes = vi.mocked(messageService.commitToolResult).mock.calls;
+        expect(writes).toHaveLength(phase === 'in-flight' ? 1 : 2);
+        expect(writes.at(-1)).toEqual(writes[0]);
+        expect(archiveToolResultViaServer).toHaveBeenCalledOnce();
+        expect(internal_dispatchMessage).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            value: expect.objectContaining({ content: 'result', toolResultAcknowledged: true }),
+          }),
+          expect.anything(),
+        );
+        expect(internal_dispatchMessage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            value: expect.objectContaining({ content: 'result', toolResultAcknowledged: false }),
+          }),
+          expect.anything(),
+        );
+      } else {
+        const [, update] = optimisticUpdateToolMessage.mock.calls[0];
+        if (phase === 'batch') {
+          expect(update.content).toContain('batch');
+          expect(update.intervention).toBeUndefined();
+        } else expect(update.intervention.status).toBe('aborted');
+      }
+    },
+  );
   it('keeps an unexecuted path intervention out of the terminal result barrier', async () => {
     vi.mocked(messageService.commitToolResult).mockResolvedValue({
       disposition: 'committed',
@@ -216,7 +313,6 @@ describe('createChatStoreToolCallMessageAdapter', () => {
           thoughtSignature: 'signed-thought',
         }),
       }),
-      { signal },
     );
   });
 
@@ -260,7 +356,6 @@ describe('createChatStoreToolCallMessageAdapter', () => {
     ).toBeUndefined();
     expect(messageService.ensureToolMessage).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'tool-message-existing', mode: 'confirm-existing' }),
-      expect.any(Object),
     );
   });
 
@@ -316,14 +411,11 @@ describe('createChatStoreToolCallMessageAdapter', () => {
       { operationId: input.operationId },
     );
     expect(messageService.commitToolResult).toHaveBeenCalledTimes(2);
-    expect(messageService.commitToolResult).toHaveBeenLastCalledWith(
-      {
-        executionAttemptId: 'execution-1',
-        id: 'tool-message-1',
-        result: { content: 'archived result', state: { value: 1 }, success: true },
-      },
-      { signal: input.signal },
-    );
+    expect(messageService.commitToolResult).toHaveBeenLastCalledWith({
+      executionAttemptId: 'execution-1',
+      id: 'tool-message-1',
+      result: { content: 'archived result', state: { value: 1 }, success: true },
+    });
   });
 
   it('projects the committed failure after a refresh between commit attempts', async () => {
@@ -397,7 +489,6 @@ describe('createChatStoreToolCallMessageAdapter', () => {
 
     expect(messageService.commitToolResult).toHaveBeenCalledWith(
       expect.objectContaining({ result: { content: 'raw result', success: true } }),
-      { signal },
     );
   });
 

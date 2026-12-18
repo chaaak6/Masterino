@@ -5,6 +5,7 @@ export interface OidcClientMetadata {
 }
 
 export interface OidcInteractionDetailsResponse {
+  accountConflict?: { accountLabel: string; userId: string };
   clientId: string;
   clientMetadata: OidcClientMetadata;
   prompt: 'consent' | 'login';
@@ -14,6 +15,6 @@ export interface OidcInteractionDetailsResponse {
 }
 
 export interface OidcInteractionErrorResponse {
-  error: 'server_error' | 'session_invalid' | 'unsupported_interaction';
+  error: 'account_changed' | 'server_error' | 'session_invalid' | 'unsupported_interaction';
   promptName?: string;
 }

@@ -1,10 +1,18 @@
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { createTwoFilesPatch } from 'diff';
+
 import { createLogger } from '../logger';
 import { getGitBranch } from './info';
+import {
+  mapWithConcurrency,
+  type PatchEntry,
+  readWorkingTreeEntries,
+  runGitCaptureStream,
+} from './status';
 import type {
   GitBranchDiffPatches,
   GitFileDiffStatus,
@@ -195,7 +203,7 @@ const buildTrackedPatch = (
 };
 
 /**
- * Build a synthetic add-only patch for an untracked file by reading it from
+ * Build an untracked or recreated file patch by reading it from
  * disk. Binary detection uses a NUL-byte sniff over the first 8 KB.
  */
 const readUntrackedAsPatch = async (
@@ -218,7 +226,7 @@ const readUntrackedAsPatch = async (
   }
   const aPath = quoteGitPath('a/', entry.filePath);
   const bPath = quoteGitPath('b/', entry.filePath);
-  if (size === 0) {
+  if (size === 0 && entry.status === 'added') {
     return {
       ...emptyPatch(entry),
       patch:
@@ -248,6 +256,34 @@ const readUntrackedAsPatch = async (
     if (buf[i] === 0) return { ...emptyPatch(entry), isBinary: true };
   }
   const text = buf.toString('utf8');
+  // Git diff sees only the staged deletion and ignores its untracked replacement.
+  if (entry.status === 'modified') {
+    // Compare checkout bytes on both sides. An old blob may exceed the patch
+    // limit by the size of the unchanged content in its replacement.
+    const { stdout: before } = await execFileAsync(
+      'git',
+      ['cat-file', '--filters', 'HEAD:' + entry.filePath],
+      {
+        cwd,
+        encoding: 'buffer',
+        maxBuffer: maxBytes + buf.length,
+        timeout: 5000,
+      },
+    ).catch(() => ({ stdout: undefined }));
+    if (!before) return { ...emptyPatch(entry), truncated: true };
+    if (before.subarray(0, 8192).includes(0)) return { ...emptyPatch(entry), isBinary: true };
+    const patch = createTwoFilesPatch(
+      aPath,
+      bPath,
+      before.toString('utf8'),
+      text,
+      undefined,
+      undefined,
+      { timeout: 500 },
+    );
+    if (!patch) return { ...emptyPatch(entry), truncated: true };
+    return buildTrackedPatch(entry, { patch, isBinary: false, path: entry.filePath }, maxBytes);
+  }
   const rawLines = text.split('\n');
   const trailingEmpty = rawLines.length > 0 && rawLines.at(-1) === '';
   const lineCount = trailingEmpty ? rawLines.length - 1 : rawLines.length;
@@ -281,63 +317,48 @@ const readUntrackedAsPatch = async (
   };
 };
 
-/**
- * Stream a git invocation's stdout via `spawn` instead of `execFile`'s
- * fixed-size buffer. Resolves with the full stdout string; rejects with an Error
- * carrying `stderr` and `partialStdout` fields so callers can salvage partial
- * output (or fall back) on failure.
- */
-const runGitCaptureStream = (cwd: string, args: string[], timeoutMs: number): Promise<string> =>
-  new Promise((resolve, reject) => {
-    const child = spawn('git', args, { cwd });
-    const stdoutChunks: Buffer[] = [];
-    let stderrBuf = '';
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill('SIGTERM');
-    }, timeoutMs);
-    child.stdout.on('data', (chunk: Buffer) => stdoutChunks.push(chunk));
-    child.stderr.on('data', (chunk: Buffer) => {
-      stderrBuf += chunk.toString('utf8');
-    });
-    child.on('error', (err) => {
-      clearTimeout(timer);
-      reject(Object.assign(err, { stderr: stderrBuf }));
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      const stdout = Buffer.concat(stdoutChunks).toString('utf8');
-      if (timedOut) {
-        const err: any = new Error('git command timed out');
-        err.stderr = stderrBuf;
-        err.partialStdout = stdout;
-        return reject(err);
-      }
-      if (code !== 0) {
-        const err: any = new Error(`git exited with code ${code}`);
-        err.code = code;
-        err.stderr = stderrBuf;
-        err.partialStdout = stdout;
-        return reject(err);
-      }
-      resolve(stdout);
-    });
-  });
+const workingTreeBase = async (cwd: string) => {
+  const options = { cwd, timeout: 5000 };
+  try {
+    const { stdout } = await execFileAsync(
+      'git',
+      ['rev-parse', '--verify', '--quiet', 'HEAD'],
+      options,
+    );
+    return stdout.trim();
+  } catch (error) {
+    if ((error as { code?: number }).code !== 1) throw error;
+    // An unborn branch compares against the empty tree in this repository's object format.
+    const tree = execFileAsync('git', ['hash-object', '-t', 'tree', '--stdin'], options);
+    tree.child.stdin?.end();
+    return (await tree).stdout.trim();
+  }
+};
 
 /**
  * Last-resort per-file diff for tracked entries the bulk diff didn't cover.
  */
 const fetchTrackedPatchPerFile = async (
   cwd: string,
-  entry: DirtyEntry,
+  base: string,
+  entry: PatchEntry,
   maxBytes: number,
 ): Promise<GitWorkingTreePatch> => {
   let text: string;
   try {
     const { stdout } = await execFileAsync(
       'git',
-      ['-c', 'core.quotepath=off', 'diff', '--no-color', 'HEAD', '--', entry.filePath],
+      [
+        '-c',
+        'core.quotepath=off',
+        'diff',
+        '--no-color',
+        '--no-renames',
+        ...(entry.indexOnly ? ['--cached'] : []),
+        base,
+        '--',
+        entry.filePath,
+      ],
       {
         cwd,
         encoding: 'utf8',
@@ -366,29 +387,6 @@ const fetchTrackedPatchPerFile = async (
     status: entry.status,
     truncated: false,
   };
-};
-
-/**
- * Bounded `Promise.all` — runs at most `limit` async tasks at a time.
- */
-const mapWithConcurrency = async <T, R>(
-  items: T[],
-  limit: number,
-  fn: (item: T) => Promise<R>,
-): Promise<R[]> => {
-  const results: R[] = Array.from({ length: items.length });
-  let cursor = 0;
-  const workerCount = Math.min(limit, items.length);
-  await Promise.all(
-    Array.from({ length: workerCount }, async () => {
-      while (true) {
-        const idx = cursor++;
-        if (idx >= items.length) return;
-        results[idx] = await fn(items[idx]);
-      }
-    }),
-  );
-  return results;
 };
 
 /**
@@ -427,53 +425,17 @@ const listSubmodulePaths = async (dirPath: string): Promise<Set<string>> => {
   }
 };
 
-/**
- * Return dirty file paths bucketed into added / modified / deleted. Uses
- * `git status --porcelain -z` so paths are NUL-terminated and never C-quoted.
- */
 export const getGitWorkingTreeFiles = async (dirPath: string): Promise<GitWorkingTreeFiles> => {
-  const added: string[] = [];
-  const modified: string[] = [];
-  const deleted: string[] = [];
+  const files: GitWorkingTreeFiles = { added: [], deleted: [], modified: [] };
   try {
-    const { stdout } = await execFileAsync('git', ['status', '--porcelain', '-u', '-z'], {
-      cwd: dirPath,
-      timeout: 5000,
-    });
-    const tokens = stdout.split('\0');
-    let i = 0;
-    while (i < tokens.length) {
-      const entry = tokens[i];
-      i++;
-      if (entry.length < 3) continue;
-      const x = entry[0];
-      const y = entry[1];
-      const filePath = entry.slice(3);
-      if (x === 'R' || x === 'C') i++;
-      if (!filePath) continue;
-      if (x === '?' && y === '?') {
-        added.push(filePath);
-      } else if (x === '!' && y === '!') {
-        // ignored — skip
-      } else if (x === 'D' || y === 'D') {
-        deleted.push(filePath);
-      } else if (x === 'A' || y === 'A') {
-        added.push(filePath);
-      } else {
-        modified.push(filePath);
-      }
+    for (const { filePath, status } of await readWorkingTreeEntries(dirPath)) {
+      files[status].push(filePath);
     }
-    return { added, deleted, modified };
   } catch {
     return { added: [], deleted: [], modified: [] };
   }
+  return files;
 };
-
-interface PatchEntry {
-  filePath: string;
-  isUntracked: boolean;
-  status: GitFileDiffStatus;
-}
 
 /**
  * Shared implementation for working-tree patch collection. The public entry
@@ -489,39 +451,9 @@ const collectWorkingTreePatches = async (
   const entries: PatchEntry[] = [];
   const submoduleDirtyEntries: PatchEntry[] = [];
   try {
-    const { stdout } = await execFileAsync('git', ['status', '--porcelain', '-u', '-z'], {
-      cwd: dirPath,
-      timeout: 5000,
-    });
-    const tokens = stdout.split('\0');
-    let i = 0;
-    while (i < tokens.length) {
-      const entry = tokens[i];
-      i++;
-      if (entry.length < 3) continue;
-      const x = entry[0];
-      const y = entry[1];
-      const filePath = entry.slice(3);
-      if (x === 'R' || x === 'C') i++;
-      if (!filePath) continue;
-      let parsed: PatchEntry | null = null;
-      if (x === '?' && y === '?') {
-        parsed = { filePath, isUntracked: true, status: 'added' };
-      } else if (x === '!' && y === '!') {
-        // ignored
-      } else if (x === 'D' || y === 'D') {
-        parsed = { filePath, isUntracked: false, status: 'deleted' };
-      } else if (x === 'A' || y === 'A') {
-        parsed = { filePath, isUntracked: false, status: 'added' };
-      } else {
-        parsed = { filePath, isUntracked: false, status: 'modified' };
-      }
-      if (!parsed) continue;
-      if (submodulePaths.has(filePath)) {
-        submoduleDirtyEntries.push(parsed);
-      } else {
-        entries.push(parsed);
-      }
+    for (const entry of await readWorkingTreeEntries(dirPath)) {
+      if (submodulePaths.has(entry.filePath)) submoduleDirtyEntries.push(entry);
+      else entries.push(entry);
     }
   } catch (error: any) {
     log.warn('[collectWorkingTreePatches] status failed', {
@@ -532,52 +464,63 @@ const collectWorkingTreePatches = async (
   }
 
   const trackedEntries = entries.filter((e) => !e.isUntracked);
-  const trackedByPath = new Map(trackedEntries.map((e) => [e.filePath, e]));
   const trackedPatches = new Map<string, GitWorkingTreePatch>();
   if (trackedEntries.length > 0) {
-    let bulkDiff = '';
-    try {
-      bulkDiff = await runGitCaptureStream(
-        dirPath,
-        [
-          '-c',
-          'core.quotepath=off',
-          'diff',
-          '--no-color',
-          'HEAD',
-          '--',
-          ...trackedEntries.map((e) => e.filePath),
-        ],
-        30_000,
-      );
-    } catch (error: any) {
-      log.warn('[collectWorkingTreePatches] bulk diff failed; per-file fallback', {
-        cwd: dirPath,
-        stderr: error?.stderr?.toString?.() ?? error?.stderr,
-      });
-      if (typeof error?.partialStdout === 'string') bulkDiff = error.partialStdout;
-    }
-    for (const block of splitBulkDiff(bulkDiff)) {
-      const entry = trackedByPath.get(block.path);
-      if (!entry) continue;
-      trackedPatches.set(entry.filePath, buildTrackedPatch(entry, block, MAX_PATCH_BYTES));
+    const base = await workingTreeBase(dirPath);
+    // AD/CD paths only exist in the index. Collect them together even in large repositories.
+    for (const indexOnly of [false, true]) {
+      const batch = trackedEntries.filter((entry) => !!entry.indexOnly === indexOnly);
+      if (!batch.length) continue;
+      const trackedByPath = new Map(batch.map((entry) => [entry.filePath, entry]));
+      let bulkDiff = '';
+      try {
+        bulkDiff = await runGitCaptureStream(
+          dirPath,
+          [
+            '-c',
+            'core.quotepath=off',
+            'diff',
+            '--no-color',
+            '--no-renames',
+            ...(indexOnly ? ['--cached'] : []),
+            base,
+            '--',
+          ],
+          30_000,
+        );
+      } catch (error: any) {
+        log.warn('[collectWorkingTreePatches] bulk diff failed; per-file fallback', {
+          cwd: dirPath,
+          stderr: error?.stderr?.toString?.() ?? error?.stderr,
+        });
+        if (typeof error?.partialStdout === 'string') bulkDiff = error.partialStdout;
+      }
+      for (const block of splitBulkDiff(bulkDiff)) {
+        const entry = trackedByPath.get(block.path);
+        if (!entry) continue;
+        trackedPatches.set(entry.filePath, buildTrackedPatch(entry, block, MAX_PATCH_BYTES));
+      }
     }
     const stragglers = trackedEntries.filter((e) => !trackedPatches.has(e.filePath));
     if (stragglers.length > 0) {
       const recovered = await mapWithConcurrency(stragglers, 8, (entry) =>
-        fetchTrackedPatchPerFile(dirPath, entry, MAX_PATCH_BYTES),
+        fetchTrackedPatchPerFile(dirPath, base, entry, MAX_PATCH_BYTES),
       );
       for (const patch of recovered) trackedPatches.set(patch.filePath, patch);
     }
   }
 
   const untrackedEntries = entries.filter((e) => e.isUntracked);
-  const untrackedPatches = await Promise.all(
-    untrackedEntries.map((entry) => readUntrackedAsPatch(dirPath, entry, MAX_PATCH_BYTES)),
+  const untrackedPatches = await mapWithConcurrency(untrackedEntries, 8, (entry) =>
+    readUntrackedAsPatch(dirPath, entry, MAX_PATCH_BYTES),
   );
 
   const order: Record<GitFileDiffStatus, number> = { added: 0, modified: 1, deleted: 2 };
   const allPatches: GitWorkingTreePatch[] = [...trackedPatches.values(), ...untrackedPatches];
+  const stagedDeletions = new Set(entries.filter((e) => e.stagedDeletion).map((e) => e.filePath));
+  for (const patch of allPatches) {
+    if (stagedDeletions.has(patch.filePath)) patch.stagedDeletion = true;
+  }
   allPatches.sort((a, b) => order[a.status] - order[b.status]);
 
   let submodules: SubmoduleWorkingTreePatches[] | undefined;
@@ -606,7 +549,7 @@ const collectWorkingTreePatches = async (
 
 /**
  * Pull every dirty file's unified diff in one shot. Tracked changes come from a
- * single `git diff HEAD --` invocation split per-file in JS; untracked files are
+ * single `git diff` invocation split per-file in JS; untracked files are
  * read directly with `fs.readFile`. Per-file patches are capped at 256 KB.
  * Dirty submodules are surfaced as grouped `submodules[]` entries.
  */

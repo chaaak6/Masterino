@@ -1,4 +1,4 @@
-import { deepseek as deepseekChatModels, ModelProvider } from 'model-bank';
+import { ModelProvider } from 'model-bank';
 
 import {
   createAnthropicCompatibleParams,
@@ -54,10 +54,8 @@ export const LobeDeepSeekAnthropicAI = createAnthropicCompatibleRuntime(anthropi
 export const openAIParams = {
   baseURL: DEFAULT_DEEPSEEK_BASE_URL,
   chatCompletion: {
-    // DeepSeek upstream rejects requests where input alone exceeds the
-    // model context window with a 400 carrying `max_completion=0` in the
-    // message. Fail fast before round-tripping. See .
-    contextPreFlight: { models: deepseekChatModels },
+    // The agent already budgets the final payload, including media. A second
+    // JSON estimate here counted inline data and ignored the published window.
     handlePayload: buildDeepSeekOpenAIPayload,
   },
   debug: {

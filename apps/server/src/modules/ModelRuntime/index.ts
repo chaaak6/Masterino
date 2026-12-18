@@ -8,6 +8,7 @@ import { LobeVertexAI } from '@lobechat/model-runtime/vertexai';
 import {
   type AWSBedrockKeyVault,
   type AzureOpenAIKeyVault,
+  ChatErrorType,
   type ClientSecretPayload,
   type CloudflareKeyVault,
   type ComfyUIKeyVault,
@@ -51,7 +52,7 @@ export class AihubModelProviderReadinessError extends Error {
     retryable: boolean;
     status: AihubReadinessState['status'];
   };
-  readonly errorType = 'AihubReadinessUnavailable';
+  readonly errorType = ChatErrorType.AihubReadinessUnavailable;
   readonly kind?: AihubReadinessErrorKind | null;
   readonly retryAfterMs?: number;
   readonly retryable: boolean;
@@ -573,5 +574,7 @@ export const initModelRuntimeFromDB = async (
     userId,
     provider,
     payload.apiKey,
+    (apiKey) =>
+      initModelRuntimeWithUserPayload(provider, { ...payload, apiKey }, { userId }, hooks, options),
   );
 };

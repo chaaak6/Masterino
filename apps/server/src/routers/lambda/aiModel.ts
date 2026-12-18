@@ -12,20 +12,10 @@ import { z } from 'zod';
 import { withScopedPermission } from '@/business/server/trpc-middlewares/rbacPermission';
 import { wsCompatProcedure } from '@/business/server/trpc-middlewares/workspaceAuth';
 import { AiModelModel } from '@/database/models/aiModel';
-import { UserModel } from '@/database/models/user';
-import { AiInfraRepos } from '@/database/repositories/aiInfra';
 import { router } from '@/libs/trpc/lambda';
 import { serverDatabase } from '@/libs/trpc/lambda/middleware';
-import { getServerGlobalConfig } from '@/server/globalConfig';
-import { KeyVaultsGateKeeper } from '@/server/modules/KeyVaultsEncrypt';
-import {
-  applyPublishedModelDescriptions,
-  createEffectiveModelCatalog,
-} from '@/server/services/modelCatalog';
-import { filterAihubModels } from '@/server/services/modelCatalog/availability';
+import { createEffectiveModelCatalog } from '@/server/services/modelCatalog';
 import { matchesEmbeddingKind } from '@/server/services/modelCatalog/projection';
-import { ModelCatalogRepository } from '@/server/services/modelCatalog/repository';
-import { type ProviderConfig } from '@/types/user/settings';
 
 const AI_MODEL_UNIQUE_CONSTRAINT = 'ai_models_id_provider_id_user_id_pk';
 
@@ -62,23 +52,7 @@ const throwDuplicateAiModelError = (id: string): never => {
 
 const aiModelProcedure = wsCompatProcedure.use(serverDatabase).use(async (opts) => {
   const { ctx } = opts;
-  const wsId = ctx.workspaceId ?? undefined;
-
-  const gateKeeper = await KeyVaultsGateKeeper.initWithEnvKey();
-  const { aiProvider } = await getServerGlobalConfig();
-
-  return opts.next({
-    ctx: {
-      aiInfraRepos: new AiInfraRepos(
-        ctx.serverDB,
-        ctx.userId,
-        aiProvider as Record<string, ProviderConfig>,
-      ),
-      aiModelModel: new AiModelModel(ctx.serverDB, ctx.userId),
-      gateKeeper,
-      userModel: new UserModel(ctx.serverDB, ctx.userId),
-    },
-  });
+  return opts.next({ ctx: { aiModelModel: new AiModelModel(ctx.serverDB, ctx.userId) } });
 });
 
 export const aiModelRouter = router({
@@ -106,12 +80,17 @@ export const aiModelRouter = router({
     )
     .mutation(async ({ input, ctx }) => {
       assertNewApiProvider(input.id);
-      const catalog = new ModelCatalogRepository(ctx.serverDB);
-      return ctx.serverDB.transaction(async (db) => {
-        const settings = await catalog.settingsForSync(db);
-        const models = filterAihubModels(input.models, settings);
-        return new AiModelModel(db, ctx.userId).batchUpdateAiModels(input.id, models);
-      });
+      const catalog = await createEffectiveModelCatalog(ctx.serverDB, ctx.userId).read(
+        undefined,
+        false,
+      );
+      if (catalog.status !== 'changed' || catalog.stale)
+        throw new TRPCError({ code: 'SERVICE_UNAVAILABLE' });
+      const allowed = new Set(catalog.models.map((m) => m.id));
+      return ctx.aiModelModel.batchUpdateAiModels(
+        input.id,
+        input.models.filter((m) => allowed.has(m.id)),
+      );
     }),
 
   clearModelsByProvider: aiModelProcedure
@@ -173,25 +152,13 @@ export const aiModelRouter = router({
       );
       const offset = input.offset ?? 0;
       const end = input.limit === undefined ? undefined : offset + input.limit;
-      if (snapshot.status === 'disabled') {
-        const fallback = await ctx.aiInfraRepos.getAiProviderModelList(input.id, {
-          enabled: input.enabled,
-          type: input.type,
+      if (snapshot.status !== 'changed')
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message:
+            'Aihub model access could not be verified. Check the account binding and bridge, then retry.',
         });
-        const settings = await new ModelCatalogRepository(ctx.serverDB).settings();
-        return filterAihubModels(fallback, settings).slice(offset, end);
-      }
-      const models =
-        snapshot.status === 'changed'
-          ? (snapshot.models as unknown as AiProviderModelListItem[])
-          : await applyPublishedModelDescriptions(
-              ctx.serverDB,
-              (await ctx.aiInfraRepos.getAiProviderModelList(input.id)).map((model) => ({
-                ...model,
-                providerId: input.id,
-              })),
-              await new ModelCatalogRepository(ctx.serverDB).settings(),
-            );
+      const models = snapshot.models as unknown as AiProviderModelListItem[];
       const filtered = models.filter(
         (model) =>
           (input.enabled === undefined || model.enabled === input.enabled) &&

@@ -1,7 +1,7 @@
 import { type ChatToolPayloadWithResult } from '@lobechat/types';
 import { Accordion, AccordionItem, ActionIcon, Block, Flexbox, Icon, Text } from '@lobehub/ui';
 import { cssVar } from 'antd-style';
-import { AlertTriangle, Check, HandIcon, Maximize2, Minimize2, X } from 'lucide-react';
+import { AlertTriangle, Check, CircleStop, HandIcon, Maximize2, Minimize2, X } from 'lucide-react';
 import { AnimatePresence, m as motion } from 'motion/react';
 import { type Key, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -384,6 +384,9 @@ const WorkflowCollapse = memo<WorkflowCollapseProps>(
       }
 
       switch (completionStatus) {
+        case 'aborted': {
+          return wrapInBlock(<Icon color={cssVar.colorTextSecondary} icon={CircleStop} />);
+        }
         case 'error': {
           return wrapInBlock(<Icon color={cssVar.colorError} icon={X} />);
         }
