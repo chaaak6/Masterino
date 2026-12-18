@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -127,6 +127,38 @@ it.each([false, true])(
   },
 );
 
+it('diffs recreated paths using checkout line endings and limits the patch, not the old blob', async () => {
+  const cwd = await mkdtemp(path.join(tmpdir(), 'review-'));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd });
+  try {
+    git('init', '-q');
+    git('config', 'core.autocrlf', 'true');
+    await mkdir(path.join(cwd, 'dir'));
+    const file = path.join(cwd, 'dir/one two.txt');
+    const prefix = 'x'.repeat(999) + '\r\n';
+    const common = prefix.repeat(258);
+    await writeFile(file, common + 'z'.repeat(5000) + '\r\n');
+    git('add', 'dir');
+    git('-c', 'user.name=QA', '-c', 'user.email=qa@example.invalid', 'commit', '-qm', 'base');
+    git('rm', '--cached', 'dir/one two.txt');
+    await writeFile(file, common + 'edit\r\n');
+    const { patches } = await getGitWorkingTreePatches(cwd);
+    expect(patches).toMatchObject([
+      {
+        additions: 1,
+        deletions: 1,
+        filePath: 'dir/one two.txt',
+        stagedDeletion: true,
+        patch: expect.stringContaining('+edit'),
+        status: 'modified',
+        truncated: false,
+      },
+    ]);
+  } finally {
+    await rm(cwd, { force: true, recursive: true });
+  }
+});
+
 it.each(['rename', 'remove target', 'recreate source', 'both', 'untrack'])(
   'reports a single patch per path after a staged deletion (%s)',
   async (scenario) => {
@@ -151,6 +183,7 @@ it.each(['rename', 'remove target', 'recreate source', 'both', 'untrack'])(
           {
             filePath: 'source.txt',
             status: 'deleted',
+            stagedDeletion: true,
             patch: expect.stringContaining('-original'),
           },
         ]);

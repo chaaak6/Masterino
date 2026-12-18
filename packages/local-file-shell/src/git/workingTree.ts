@@ -253,12 +253,18 @@ const readUntrackedAsPatch = async (
   const text = buf.toString('utf8');
   // Git diff sees only the staged deletion and ignores its untracked replacement.
   if (entry.status === 'modified') {
-    const { stdout: before } = await execFileAsync('git', ['show', 'HEAD:' + entry.filePath], {
-      cwd,
-      encoding: 'buffer',
-      maxBuffer: maxBytes,
-      timeout: 5000,
-    }).catch(() => ({ stdout: undefined }));
+    // Compare checkout bytes on both sides. An old blob may exceed the patch
+    // limit by the size of the unchanged content in its replacement.
+    const { stdout: before } = await execFileAsync(
+      'git',
+      ['cat-file', '--filters', 'HEAD:' + entry.filePath],
+      {
+        cwd,
+        encoding: 'buffer',
+        maxBuffer: maxBytes + buf.length,
+        timeout: 5000,
+      },
+    ).catch(() => ({ stdout: undefined }));
     if (!before) return { ...emptyPatch(entry), truncated: true };
     if (before.subarray(0, 8192).includes(0)) return { ...emptyPatch(entry), isBinary: true };
     const patch = createTwoFilesPatch(
@@ -523,14 +529,16 @@ const collectWorkingTreePatches = async (
   }
 
   const untrackedEntries = entries.filter((e) => e.isUntracked);
-  const untrackedPatches = await mapWithConcurrency(untrackedEntries, 8, async (entry) => {
-    const patch = await readUntrackedAsPatch(dirPath, entry, MAX_PATCH_BYTES);
-    if (entry.status === 'modified') patch.stagedDeletion = true;
-    return patch;
-  });
+  const untrackedPatches = await mapWithConcurrency(untrackedEntries, 8, (entry) =>
+    readUntrackedAsPatch(dirPath, entry, MAX_PATCH_BYTES),
+  );
 
   const order: Record<GitFileDiffStatus, number> = { added: 0, modified: 1, deleted: 2 };
   const allPatches: GitWorkingTreePatch[] = [...trackedPatches.values(), ...untrackedPatches];
+  const stagedDeletions = new Set(entries.filter((e) => e.stagedDeletion).map((e) => e.filePath));
+  for (const patch of allPatches) {
+    if (stagedDeletions.has(patch.filePath)) patch.stagedDeletion = true;
+  }
   allPatches.sort((a, b) => order[a.status] - order[b.status]);
 
   let submodules: SubmoduleWorkingTreePatches[] | undefined;

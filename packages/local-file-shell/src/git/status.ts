@@ -54,6 +54,7 @@ export interface PatchEntry {
   filePath: string;
   indexOnly?: boolean;
   isUntracked: boolean;
+  stagedDeletion?: boolean;
   status: GitFileDiffStatus;
 }
 
@@ -99,9 +100,13 @@ export const readWorkingTreeEntries = async (dirPath: string): Promise<PatchEntr
       .then((result) => result.split('\n'))
       .catch(() => []);
     paths.forEach((filePath, j) => {
-      if (hashes[j] && hashes[j] !== deleted.get(filePath)) {
-        entries.set(filePath, { filePath, isUntracked: true, status: 'modified' });
-      }
+      const modified = Boolean(hashes[j] && hashes[j] !== deleted.get(filePath));
+      entries.set(filePath, {
+        filePath,
+        isUntracked: modified,
+        stagedDeletion: true,
+        status: modified ? 'modified' : 'deleted',
+      });
     });
   }
   return [...entries.values()];
