@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
   getInteractionDetails: vi.fn(),
 }));
 
+vi.mock('@lobechat/utils/server', () => ({ getUserAuth: vi.fn() }));
+
 vi.mock('debug', () => ({
   default: () => vi.fn(),
 }));
@@ -61,6 +63,7 @@ describe('GET /oidc/interaction/[uid]', () => {
         scope: 'openid profile email',
       },
       prompt: { name: 'consent' },
+      uid: 'uid-1',
     });
     mocks.getClientMetadata.mockResolvedValue({
       client_name: 'Masterino Desktop',
@@ -94,6 +97,7 @@ describe('GET /oidc/interaction/[uid]', () => {
         scope: 'openid',
       },
       prompt: { name: 'consent' },
+      session: { accountId: 'another-account' },
     });
     mocks.getClientMetadata.mockResolvedValue(undefined);
 
@@ -103,12 +107,14 @@ describe('GET /oidc/interaction/[uid]', () => {
     const body = await response.json();
     expect(body.clientMetadata).toEqual({ isFirstParty: false });
     expect(body.clientId).toBe('third-party-app');
+    expect(body.accountConflict).toBeUndefined();
   });
 
   it('returns interaction details for a login prompt', async () => {
     mocks.getInteractionDetails.mockResolvedValue({
       params: { client_id: 'lobehub-desktop' },
       prompt: { name: 'login' },
+      uid: 'uid-3',
     });
     mocks.getClientMetadata.mockResolvedValue({ client_name: 'Masterino Desktop' });
 

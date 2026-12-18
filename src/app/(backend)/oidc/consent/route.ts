@@ -5,6 +5,7 @@ import { type NextRequest, NextResponse } from 'next/server';
 import { appEnv } from '@/envs/app';
 import { OIDCService } from '@/server/services/oidc';
 
+import { desktopConsentState, isDesktopInteraction } from '../desktopConsent';
 import { scheduleAihubReadinessAfterOidcAuthorization } from './aihubReadiness';
 
 const log = debug('lobe-oidc:consent');
@@ -47,15 +48,46 @@ export async function POST(request: NextRequest) {
     }
 
     const { prompt } = details;
+    const isDesktop = isDesktopInteraction(details);
+    // The provider selects the interaction by cookie. A second tab can replace it.
+    if (isDesktop && details.uid !== uid) {
+      return NextResponse.json({ error: 'session_invalid' }, { status: 400 });
+    }
     let result;
     if (consent === 'accept') {
       log(`User accepted the request, Handling 'login' prompt`);
       const { userId } = await getUserAuth();
       log('Obtained userId: %s', userId);
-      if (!userId) throw new Error('Authenticated user id is required for OIDC consent');
-      scheduleAihubReadinessAfterOidcAuthorization(userId);
+      const state = desktopConsentState(details, userId);
+      if (!userId) {
+        if (!isDesktop) throw new Error('Authenticated user id is required for OIDC consent');
+        const signIn = new URL('/signin', appEnv.APP_URL);
+        signIn.searchParams.set('callbackUrl', '/oauth/consent/' + encodeURIComponent(uid));
+        return NextResponse.redirect(signIn, { status: 303 });
+      }
 
-      if (details.prompt.name === 'login') {
+      if (isDesktop) {
+        const confirmed = formData.get('confirmedAccountId');
+        const consentUrl = new URL('/oauth/consent/' + encodeURIComponent(uid), appEnv.APP_URL);
+        // Recheck on POST: a built-in client may have auto-submitted from a stale tab.
+        const staleConfirmation =
+          confirmed !== null &&
+          (state !== 'confirm' ||
+            confirmed !== userId ||
+            request.headers.get('origin') !== consentUrl.origin);
+        if (state === 'changed' || staleConfirmation) {
+          consentUrl.searchParams.set('accountChanged', '1');
+          return NextResponse.redirect(consentUrl, { status: 303 });
+        }
+        if (state === 'confirm' && confirmed === null) {
+          return NextResponse.redirect(consentUrl, { status: 303 });
+        }
+      }
+      if (state !== 'confirm') scheduleAihubReadinessAfterOidcAuthorization(userId);
+
+      // Let oidc-provider switch the browser session and resume the original request.
+      // Only the subsequent consent prompt may grant scopes for the new account.
+      if (prompt.name === 'login' || state === 'confirm') {
         result = {
           login: { accountId: userId, remember: true },
         };
@@ -66,7 +98,7 @@ export async function POST(request: NextRequest) {
         const clientId = details.params.client_id as string;
 
         // 2. Find or create Grant object
-        const grant = await oidcService.findOrCreateGrants(userId!, clientId, details.grantId);
+        const grant = await oidcService.findOrCreateGrants(userId, clientId, details.grantId);
 
         // 3. Add user-consented scopes and claims to Grant object
         //    This information is typically in details.prompt.details
