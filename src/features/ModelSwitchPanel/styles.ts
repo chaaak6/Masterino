@@ -19,6 +19,11 @@ export const styles = createStaticStyles(({ css, cssVar }) => ({
     user-select: none;
     overflow: hidden;
     padding: 0 !important;
+
+    /* Keep search and the scrollable list within the popup viewport. */
+    > :first-child {
+      max-height: min(66vh, var(--available-height, 66vh));
+    }
   `,
   detailPopup: css`
     user-select: none;

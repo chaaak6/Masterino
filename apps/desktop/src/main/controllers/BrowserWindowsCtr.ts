@@ -7,6 +7,8 @@ import type {
 } from '@lobechat/electron-client-ipc';
 
 import type { AppBrowsersIdentifiers, WindowTemplateIdentifiers } from '@/appBrowsers';
+import { isMac } from '@/const/env';
+import { QUICK_CHAT_ID } from '@/core/browser/quickChat';
 import { getIpcContext } from '@/utils/ipc';
 import { findMatchingRoute } from '~common/routes';
 
@@ -23,12 +25,52 @@ export default class BrowserWindowsCtr extends ControllerModule {
 
   @shortcut('quickComposer')
   async openQuickComposer() {
-    await this.app.screenCaptureManager.startSession();
+    if (isMac) this.app.browserManager.openQuickChatPopup(undefined, true);
+    else await this.app.screenCaptureManager.startSession();
   }
 
   @shortcut('quickChat')
   openQuickChat() {
     this.app.browserManager.openQuickChatPopup();
+  }
+
+  @IpcMethod()
+  takeQuickChatCaptureRequest() {
+    return this.withSenderIdentifier(
+      (id) => id === QUICK_CHAT_ID && this.app.browserManager.takeCaptureRequest(),
+    );
+  }
+
+  @IpcMethod()
+  async captureForQuickChat() {
+    return this.withSenderIdentifier(async (id) => {
+      if (id !== QUICK_CHAT_ID || !isMac) return;
+      const popup = this.app.browserManager.retrieveByIdentifier(id).browserWindow;
+      if (!popup.isVisible() || this.app.screenCaptureManager.isActive) return;
+      popup.hide();
+      try {
+        return await this.app.screenCaptureManager.pickImage();
+      } finally {
+        if (!popup.isDestroyed()) {
+          popup.show();
+          popup.focus();
+        }
+      }
+    });
+  }
+
+  @IpcMethod()
+  hideQuickChat(target?: { agentId: string; topicId?: string }) {
+    this.withSenderIdentifier((id) => {
+      if (id !== QUICK_CHAT_ID) return;
+      this.app.browserManager.retrieveByIdentifier(id).hide();
+      if (!target) return;
+      const topic = target.topicId ? '/' + encodeURIComponent(target.topicId) : '';
+      this.app.browserManager.showMainWindow();
+      this.app.browserManager.getMainWindow().broadcast('navigate', {
+        path: '/agent/' + encodeURIComponent(target.agentId) + topic,
+      });
+    });
   }
 
   @IpcMethod()

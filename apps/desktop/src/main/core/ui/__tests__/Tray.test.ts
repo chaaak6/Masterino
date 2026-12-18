@@ -19,6 +19,9 @@ vi.mock('electron', () => ({
   },
 }));
 
+const platform = vi.hoisted(() => ({ isMac: false }));
+vi.mock('@/const/env', () => platform);
+
 // Mock logger
 vi.mock('@/utils/logger', () => ({
   createLogger: () => ({
@@ -47,6 +50,7 @@ describe('Tray', () => {
     // Mock Electron Tray instance
     mockElectronTray = {
       setToolTip: vi.fn(),
+      setIgnoreDoubleClickEvents: vi.fn(),
       setContextMenu: vi.fn(),
       popUpContextMenu: vi.fn(),
       setImage: vi.fn(),
@@ -74,11 +78,12 @@ describe('Tray', () => {
     mockApp = {
       i18n: { ns: () => (key: string) => (key === 'tray.quit' ? 'Quit' : 'Show Main Window') },
       browserManager: {
+        toggleQuickChat: vi.fn(),
         showMainWindow: vi.fn(),
         getMainWindow: vi.fn(() => mockMainWindow),
       },
       screenCaptureManager: {
-        startSession: vi.fn(),
+        startSession: vi.fn().mockResolvedValue(undefined),
       },
     } as unknown as App;
 
@@ -268,6 +273,7 @@ describe('Tray', () => {
       // right-click handler from a fresh instance.
       const mockTrayForRightClick = {
         setToolTip: vi.fn(),
+        setIgnoreDoubleClickEvents: vi.fn(),
         setContextMenu: vi.fn(),
         popUpContextMenu: vi.fn(),
         setImage: vi.fn(),
@@ -314,6 +320,23 @@ describe('Tray', () => {
 
       expect(app.quit).toHaveBeenCalled();
     });
+  });
+
+  it('toggles chat immediately on macOS with no screen capture', () => {
+    platform.isMac = true;
+    try {
+      tray = new Tray({ iconPath: 'trayTemplate.png', identifier: 'main' }, mockApp);
+      const click = mockElectronTray.on.mock.calls.find(
+        ([event]: [string]) => event === 'click',
+      )[1];
+      const bounds = { height: 24, width: 22, x: 680, y: 0 };
+      click({}, bounds);
+      expect(mockElectronTray.setIgnoreDoubleClickEvents).toHaveBeenCalledWith(true);
+      expect(mockApp.browserManager.toggleQuickChat).toHaveBeenCalledWith(bounds);
+      expect(mockApp.screenCaptureManager.startSession).not.toHaveBeenCalled();
+    } finally {
+      platform.isMac = false;
+    }
   });
 
   describe('onClick', () => {

@@ -16,5 +16,6 @@ export interface ScreenCaptureBroadcastEvents {
   overlayCaptureUploadStatus: (payload: OverlayCaptureUploadStatusPayload) => void;
   overlayDispatchMessage: (payload: OverlayDispatchMessagePayload) => void;
   overlayUploadRequest: (payload: OverlayUploadRequestPayload) => void;
+  quickChatCaptureRequested: () => void;
   screenCaptureSession: (data: ScreenCaptureSession) => void;
 }

@@ -22,9 +22,8 @@ vi.mock('@/utils/logger', () => ({
 }));
 
 // Mock environment constants
-vi.mock('@/const/env', () => ({
-  isMac: true,
-}));
+const platform = vi.hoisted(() => ({ isMac: true, isWindows: false }));
+vi.mock('@/const/env', () => platform);
 
 // Mock Tray class
 vi.mock('../Tray', () => ({
@@ -38,6 +37,8 @@ describe('TrayManager', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    platform.isMac = true;
+    platform.isWindows = false;
 
     // Mock Tray instance
     mockTray = {
@@ -107,6 +108,50 @@ describe('TrayManager', () => {
   });
 
   describe('initializeMainTray', () => {
+    it.each([
+      ['production', 'tray.ico'],
+      ['test', 'trayTest.ico'],
+    ])('selects a color ICO for the %s Windows client', (flavor, iconPath) => {
+      platform.isMac = false;
+      platform.isWindows = true;
+      vi.stubEnv('DESKTOP_BUILD_FLAVOR', flavor);
+      vi.stubEnv('MASTERINO_DESKTOP_PROFILE', '');
+      try {
+        trayManager.initializeMainTray();
+        expect(Tray).toHaveBeenCalledWith(
+          expect.objectContaining({ iconPath, isTemplateImage: false }),
+          mockApp,
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it('keeps the PNG fallback on Linux', () => {
+      platform.isMac = false;
+      trayManager.initializeMainTray();
+      expect(Tray).toHaveBeenCalledWith(
+        expect.objectContaining({ iconPath: 'tray.png', isTemplateImage: false }),
+        mockApp,
+      );
+    });
+
+    it('uses the badged template in the test client', () => {
+      vi.stubEnv('DESKTOP_BUILD_FLAVOR', 'test');
+      try {
+        trayManager.initializeMainTray();
+        expect(Tray).toHaveBeenCalledWith(
+          expect.objectContaining({
+            iconPath: 'trayTestTemplate.png',
+            isTemplateImage: true,
+          }),
+          mockApp,
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
     it('should create main tray with a template image on macOS', () => {
       const result = trayManager.initializeMainTray();
 
