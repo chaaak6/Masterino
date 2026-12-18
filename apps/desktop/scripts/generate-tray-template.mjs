@@ -1,79 +1,38 @@
 #!/usr/bin/env node
-/**
- * Generate the macOS tray template icon set from the Masterino IP artwork.
- *
- * Template images contain black pixels plus alpha only; macOS recolors them
- * automatically for the active menu-bar theme.
- *
- * Run: node apps/desktop/scripts/generate-tray-template.mjs
- */
-import { mkdir } from 'node:fs/promises';
-import path from 'node:path';
+// Draw the lion at menu-bar scale. Render each density directly from the paths
+// so macOS can tint a clean alpha mask without resampling the full app icon.
 import { fileURLToPath } from 'node:url';
 
 import sharp from 'sharp';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const source = path.resolve(__dirname, '..', 'build', 'masterino-icon-small.png');
-const outDir = path.resolve(__dirname, '..', 'resources');
+const resources = new URL('../resources/', import.meta.url);
 
-const detailAlpha = (luminance, originalAlpha) => {
-  const detail = 255 - luminance;
-  const normalized =
-    detail <= 10 ? 0 : detail >= 48 ? 255 : Math.round(((detail - 10) * 255) / 38);
+function lion(size, test) {
+  const face = `
+    <path fill-rule="evenodd" d="
+      M3.2 7.4 C.1 4.6 3.6 .6 6.4 3.2 Q9 2.2 11.6 3.2
+      C14.4 .6 17.9 4.6 14.8 7.4
+      Q17 10.3 15.1 12.6 Q13.8 14.2 11.9 14.1
+      Q9 17.1 6.1 14.1 Q4.2 14.2 2.9 12.6 Q1 10.3 3.2 7.4 Z
+      M4.7 8.4 Q3.9 5.6 6.6 5.4 Q9 6.6 11.4 5.4
+      Q14.1 5.6 13.3 8.4 C16.1 11.3 12.2 14.4 9 12
+      C5.8 14.4 1.9 11.3 4.7 8.4 Z"/>
+    <rect x="6" y="7.5" width="1.65" height="3.2" rx=".825"/>
+    <rect x="10.35" y="7.5" width="1.65" height="3.2" rx=".825"/>
+    <path d="M7.8 11 Q9 10.4 10.2 11 L9 12.4 Z"/> `;
 
-  return Math.round((originalAlpha * normalized) / 255);
-};
+  // The development badge has a transparent moat, including on dark menu bars.
+  return Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 18 18">
+    <mask id="badge"><rect width="18" height="18" fill="white"/><circle cx="14.5" cy="14" r="3.25"/></mask>
+    ${test ? `<g mask="url(#badge)">${face}</g><circle cx="14.5" cy="14" r="2"/>` : face}
+  </svg>`);
+}
 
-async function render(size, outFile) {
-  const contentSize = Math.max(1, Math.round(size * 0.82));
-  const horizontalPadding = size - contentSize;
-  const verticalPadding = size - contentSize;
-  const { data, info } = await sharp(source)
-    .resize(contentSize, contentSize, {
-      background: { alpha: 0, b: 0, g: 0, r: 0 },
-      fit: 'contain',
-    })
-    .extend({
-      background: { alpha: 0, b: 0, g: 0, r: 0 },
-      bottom: verticalPadding - Math.floor(verticalPadding / 2),
-      left: Math.floor(horizontalPadding / 2),
-      right: horizontalPadding - Math.floor(horizontalPadding / 2),
-      top: Math.floor(verticalPadding / 2),
-    })
-    .ensureAlpha()
-    .raw()
-    .toBuffer({ resolveWithObject: true });
-  const output = Buffer.alloc(size * size * 4);
-
-  for (let index = 0; index < size * size; index += 1) {
-    const offset = index * info.channels;
-    const red = data[offset];
-    const green = data[offset + 1];
-    const blue = data[offset + 2];
-    const alpha = data[offset + 3];
-    const luminance = Math.round(red * 0.299 + green * 0.587 + blue * 0.114);
-    const outputOffset = index * 4;
-
-    output[outputOffset] = 0;
-    output[outputOffset + 1] = 0;
-    output[outputOffset + 2] = 0;
-    output[outputOffset + 3] = detailAlpha(luminance, alpha);
+for (const test of [false, true]) {
+  for (const scale of [1, 2]) {
+    const name = `tray${test ? 'Test' : ''}Template${scale === 2 ? '@2x' : ''}.png`;
+    await sharp(lion(18 * scale, test))
+      .png()
+      .toFile(fileURLToPath(new URL(name, resources)));
   }
-
-  await sharp(output, { raw: { channels: 4, height: size, width: size } })
-    .png()
-    .toFile(outFile);
-  console.log(`wrote ${path.relative(process.cwd(), outFile)} (${size}x${size})`);
 }
-
-async function main() {
-  await mkdir(outDir, { recursive: true });
-  await render(18, path.join(outDir, 'trayTemplate.png'));
-  await render(36, path.join(outDir, 'trayTemplate@2x.png'));
-}
-
-main().catch((error) => {
-  console.error(error);
-  process.exit(1);
-});

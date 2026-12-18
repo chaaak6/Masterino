@@ -1,4 +1,8 @@
 export default {
+  'quickChat.capture': 'Capture screen',
+  'quickChat.captureFailed': 'Could not capture the screen. Try again.',
+  'quickChat.expand': 'Open in main window',
+
   'attachments.copyImage': 'Copy image',
   'attachments.imageCopied': 'Image copied',
   'attachments.copyImageFailed':

@@ -7,7 +7,9 @@ import { type FC } from 'react';
 import { HotkeysProvider } from 'react-hotkeys-hook';
 import { Outlet } from 'react-router-dom';
 
+import { isQuickChat } from '@/features/Electron/QuickChat/isQuickChat';
 import ProtocolUrlHandler from '@/features/ProtocolUrlHandler';
+import SilentModelRefresh from '@/features/SilentModelRefresh';
 import { useChatStore } from '@/store/chat';
 import { topicSelectors } from '@/store/chat/selectors';
 
@@ -34,6 +36,7 @@ const PopupLayout: FC = () => {
         <Flexbox flex={1} style={{ minHeight: 0, overflow: 'hidden', position: 'relative' }}>
           <Outlet />
         </Flexbox>
+        <SilentModelRefresh refreshOnFocus={isQuickChat()} />
         <ProtocolUrlHandler />
       </Flexbox>
     </HotkeysProvider>

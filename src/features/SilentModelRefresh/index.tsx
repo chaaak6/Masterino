@@ -7,7 +7,7 @@ import { authSelectors } from '@/store/user/selectors';
 
 import { SilentModelRefreshController } from './controller';
 
-const SilentModelRefresh = memo(() => {
+const SilentModelRefresh = memo<{ refreshOnFocus?: boolean }>(({ refreshOnFocus }) => {
   const userId = useUserStore((s) => s.user?.id);
   const loggedIn = useUserStore(authSelectors.isLogin);
   const initialized = useAiInfraStore((s) => s.isInitAiProviderRuntimeState);
@@ -26,6 +26,7 @@ const SilentModelRefresh = memo(() => {
           },
           { signal },
         ),
+      refreshCatalogOnFocus: refreshOnFocus,
       applyServiceModels: (response) => {
         if (useUserStore.getState().user?.id !== userId) return;
         serviceModelsRevision = response.revision;
@@ -42,7 +43,7 @@ const SilentModelRefresh = memo(() => {
       controller.stop();
       useAiInfraStore.getState().clearSilentModelCatalog();
     };
-  }, [includeCatalog, loggedIn, userId]);
+  }, [includeCatalog, loggedIn, refreshOnFocus, userId]);
   return null;
 });
 export default SilentModelRefresh;

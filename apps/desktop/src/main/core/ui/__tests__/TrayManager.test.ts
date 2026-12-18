@@ -107,6 +107,22 @@ describe('TrayManager', () => {
   });
 
   describe('initializeMainTray', () => {
+    it('uses the badged template in the test client', () => {
+      vi.stubEnv('DESKTOP_BUILD_FLAVOR', 'test');
+      try {
+        trayManager.initializeMainTray();
+        expect(Tray).toHaveBeenCalledWith(
+          expect.objectContaining({
+            iconPath: 'trayTestTemplate.png',
+            isTemplateImage: true,
+          }),
+          mockApp,
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
     it('should create main tray with a template image on macOS', () => {
       const result = trayManager.initializeMainTray();
 

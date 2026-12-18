@@ -32,6 +32,7 @@ interface RefreshOptions {
     signal: AbortSignal,
   ) => Promise<SilentModelCatalogResponse>;
   clear: (refreshRuntime?: boolean) => void;
+  refreshCatalogOnFocus?: boolean;
 }
 
 /** One scheduler per mounted main interface. Does not wait for chat/CPU idleness. */
@@ -77,7 +78,14 @@ export class SilentModelRefreshController {
     clearTimeout(this.timer);
     if (!this.stopped) this.timer = setTimeout(() => void this.check(), delay);
   }
-  private onResume = () => this.requestCheck('resume');
+  private onResume = (event: Event) => {
+    // Quick chat can stay hidden while the account's model catalog changes.
+    if (event.type === 'focus' && this.options.refreshCatalogOnFocus && !this.lastFailure) {
+      void this.check();
+      return;
+    }
+    this.requestCheck('resume');
+  };
   private onManual = (event: Event) => {
     this.manual = (event as CustomEvent<boolean>).detail;
     if (this.manual) {

@@ -13,6 +13,9 @@ const { ipcMainHandleMock } = vi.hoisted(() => ({
   ipcMainHandleMock: vi.fn(),
 }));
 
+const platform = vi.hoisted(() => ({ isMac: false }));
+vi.mock('@/const/env', () => platform);
+
 vi.mock('electron', () => ({
   ipcMain: {
     handle: ipcMainHandleMock,
@@ -52,6 +55,7 @@ const { findMatchingRoute } = await import('~common/routes');
 
 const mockApp = {
   browserManager: {
+    openQuickChatPopup: vi.fn(),
     getIdentifierByWebContents: mockGetIdentifierByWebContents,
     getMainWindow: mockGetMainWindow,
     redirectToPage: mockRedirectToPage,
@@ -78,6 +82,7 @@ describe('BrowserWindowsCtr', () => {
   let browserWindowsCtr: BrowserWindowsCtr;
 
   beforeEach(() => {
+    platform.isMac = false;
     vi.clearAllMocks();
     ipcMainHandleMock.mockClear();
     browserWindowsCtr = new BrowserWindowsCtr(mockApp);
@@ -94,6 +99,20 @@ describe('BrowserWindowsCtr', () => {
   });
 
   describe('openQuickComposer', () => {
+    it('requests an attachment in the quick chat on macOS', async () => {
+      platform.isMac = true;
+      await browserWindowsCtr.openQuickComposer();
+      expect(mockApp.browserManager.openQuickChatPopup).toHaveBeenCalledWith(undefined, true);
+      expect(mockStartSession).not.toHaveBeenCalled();
+    });
+
+    it('does not allow an unrelated renderer to invoke the picker', async () => {
+      platform.isMac = true;
+      const context = { sender: {} } as IpcContext;
+      await runWithIpcContext(context, () => browserWindowsCtr.captureForQuickChat());
+      expect(mockRetrieveByIdentifier).not.toHaveBeenCalled();
+    });
+
     it('should start the quick composer session', async () => {
       await browserWindowsCtr.openQuickComposer();
       expect(mockStartSession).toHaveBeenCalled();

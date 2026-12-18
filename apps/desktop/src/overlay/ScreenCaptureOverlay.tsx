@@ -232,7 +232,7 @@ const ScreenCaptureOverlay = memo(() => {
 
   const handleMouseDown = useCallback(
     (e: ReactMouseEvent) => {
-      if (e.button === 2) {
+      if (e.button === 2 || e.clientY < (session?.menuBarHeight ?? 0)) {
         handleClose();
         return;
       }
@@ -270,6 +270,7 @@ const ScreenCaptureOverlay = memo(() => {
       }
     },
     [
+      session?.menuBarHeight,
       hasSelections,
       hoveredWindow,
       windows,
@@ -435,20 +436,22 @@ const ScreenCaptureOverlay = memo(() => {
         />
       )}
 
-      <ChatPanel
-        agentId={session?.defaultAgentId}
-        agents={session?.agents}
-        hidden={panelHidden}
-        modelId={session?.defaultModelId}
-        models={session?.models}
-        placementResetKey={placementResetKey}
-        selections={selections}
-        theme={session?.theme}
-        viewportHeight={viewportHeight}
-        viewportWidth={viewportWidth}
-        onRemoveSelection={removeSelection}
-        onSubmit={handleSubmit}
-      />
+      {session && !session.pickOnly && (
+        <ChatPanel
+          agentId={session?.defaultAgentId}
+          agents={session?.agents}
+          hidden={panelHidden}
+          modelId={session?.defaultModelId}
+          models={session?.models}
+          placementResetKey={placementResetKey}
+          selections={selections}
+          theme={session?.theme}
+          viewportHeight={viewportHeight}
+          viewportWidth={viewportWidth}
+          onRemoveSelection={removeSelection}
+          onSubmit={handleSubmit}
+        />
+      )}
 
       {showHint && (
         <div className={styles.hintPill} role="note">
