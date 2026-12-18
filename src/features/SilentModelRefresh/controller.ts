@@ -34,6 +34,7 @@ interface RefreshOptions {
   ) => Promise<SilentModelCatalogResponse>;
   checkServiceModels?: (signal: AbortSignal) => Promise<SilentModelCatalogResponse>;
   clear: (refreshRuntime?: boolean) => void;
+  refreshCatalogOnFocus?: boolean;
 }
 
 /** One scheduler per mounted main interface. Does not wait for chat/CPU idleness. */
@@ -80,9 +81,13 @@ export class SilentModelRefreshController {
     clearTimeout(this.timer);
     if (!this.stopped) this.timer = setTimeout(() => void this.check(), delay);
   }
-  // Refresh just the two assignment rows when returning from the admin page.
-  // This must not reload or clear the catalog, or postpone the regular check.
   private onFocus = () => {
+    // A hidden quick chat has its own renderer and can outlive a catalog change.
+    // Other windows only refresh the service assignments when regaining focus.
+    if (this.options.refreshCatalogOnFocus) {
+      if (!this.request) void this.check();
+      return;
+    }
     if (
       !this.options.checkServiceModels ||
       this.request ||

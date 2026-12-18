@@ -236,53 +236,6 @@ def canvas_for(
     return canvas
 
 
-def template_canvas(content: Image.Image, size: int, *, content_scale: float) -> Image.Image:
-    canvas = canvas_for(content, size, content_scale=content_scale)
-    alpha = canvas.getchannel("A")
-    visible = alpha.point(lambda value: 255 if value > 12 else 0)
-    visible_bbox = visible.getbbox()
-
-    # A source with a mostly opaque rectangular/rounded background would become
-    # an unreadable solid block if its alpha channel were used directly as a
-    # macOS template. In that case derive template opacity from luminance so the
-    # artwork's internal features remain visible in both light and dark menus.
-    if visible_bbox:
-        cropped_alpha = alpha.crop(visible_bbox)
-        opaque_pixels = sum(1 for value in pixels(cropped_alpha) if value >= 245)
-        opaque_ratio = opaque_pixels / (cropped_alpha.width * cropped_alpha.height)
-    else:
-        opaque_ratio = 0
-
-    luminance = canvas.convert("L")
-    opaque_luminance = [
-        value
-        for value, alpha_value in zip(pixels(luminance), pixels(alpha))
-        if alpha_value >= 245
-    ]
-    median_luminance = statistics.median(opaque_luminance) if opaque_luminance else 255
-
-    if opaque_ratio >= 0.95 or median_luminance >= 220:
-        detail = (
-            luminance.point(lambda value: 255 - value)
-            if median_luminance >= 128
-            else luminance
-        )
-        detail = detail.point(
-            lambda value: (
-                0
-                if value <= 10
-                else 255
-                if value >= 48
-                else round((value - 10) * 255 / 38)
-            )
-        )
-        alpha = ImageChops.multiply(alpha, detail)
-
-    template = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-    template.putalpha(alpha)
-    return template
-
-
 def save_png(image: Image.Image, targets: Iterable[str], output_root: Path) -> None:
     for relative in targets:
         target = output_root / relative
@@ -578,8 +531,8 @@ def main() -> None:
     favicon_48 = canvas_for(small_content, 48, content_scale=0.9)
     favicon_32 = canvas_for(small_content, 32, content_scale=0.9)
     tray_32 = canvas_for(small_content, 32, content_scale=0.86)
-    tray_template_18 = template_canvas(small_content, 18, content_scale=0.82)
-    tray_template_36 = template_canvas(small_content, 36, content_scale=0.82)
+    # macOS masks are authored separately at menu-bar scale by generate-tray-template.mjs.
+    tray_template_18 = Image.open(REPO_ROOT / "apps/desktop/resources/trayTemplate.png").convert("RGBA")
     apple_180 = canvas_for(content, 180, content_scale=0.82)
     pwa_192 = canvas_for(content, 192, content_scale=args.app_scale)
     pwa_512 = canvas_for(content, 512, content_scale=args.app_scale)
@@ -598,16 +551,11 @@ def main() -> None:
     save_ico(favicon_48, FAVICON_48_TARGETS, output_root, sizes=(16, 24, 32, 48))
     save_ico(favicon_32, FAVICON_32_TARGETS, output_root, sizes=(16, 24, 32))
     save_png(tray_32, ("apps/desktop/resources/tray.png",), output_root)
-    save_png(
-        tray_template_18,
-        ("apps/desktop/resources/trayTemplate.png",),
-        output_root,
-    )
-    save_png(
-        tray_template_36,
-        ("apps/desktop/resources/trayTemplate@2x.png",),
-        output_root,
-    )
+    if output_root != REPO_ROOT:
+        for name in ("trayTemplate", "trayTestTemplate"):
+            for scale in ("", "@2x"):
+                path = f"apps/desktop/resources/{name}{scale}.png"
+                (output_root / path).write_bytes((REPO_ROOT / path).read_bytes())
     save_png(apple_180, ("public/apple-touch-icon.png",), output_root)
     save_png(pwa_192, ("public/icons/icon-192x192.png",), output_root)
     save_png(pwa_512, ("public/icons/icon-512x512.png",), output_root)

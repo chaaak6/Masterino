@@ -83,11 +83,15 @@ export class TrayManager {
    */
   initializeMainTray() {
     logger.debug('Initialize main tray');
+    const test =
+      process.env.DESKTOP_BUILD_FLAVOR === 'test' ||
+      process.env.MASTERINO_DESKTOP_PROFILE === 'test-server';
+    const template = test ? 'trayTestTemplate.png' : 'trayTemplate.png';
     return this.retrieveOrInitialize({
-      iconPath: isMac ? 'trayTemplate.png' : 'tray.png',
+      iconPath: isMac ? template : 'tray.png',
       identifier: 'main',
       isTemplateImage: isMac,
-      tooltip: app.getName(),
+      tooltip: test ? app.getName() + ' (Test)' : app.getName(),
     });
   }
 

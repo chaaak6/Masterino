@@ -20,6 +20,34 @@ afterEach(() => {
   vi.useRealTimers();
 });
 describe('silent refresh scheduling and races', () => {
+  it('checks the popup catalog on refocus even during the panel cooldown', async () => {
+    const check = vi
+      .fn()
+      .mockResolvedValueOnce({ status: 'unchanged', revision: 'a', stale: false })
+      .mockResolvedValue({ status: 'changed', revision: 'b', models: [], stale: false });
+    const apply = vi.fn();
+    const checkServiceModels = vi.fn();
+    const controller = new SilentModelRefreshController({
+      apply,
+      check,
+      checkServiceModels,
+      clear: vi.fn(),
+      refreshCatalogOnFocus: true,
+    });
+    stop = controller.start();
+    await vi.advanceTimersByTimeAsync(1001);
+    window.dispatchEvent(new Event('focus'));
+    window.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(check).toHaveBeenLastCalledWith('a', expect.any(AbortSignal));
+    expect(checkServiceModels).not.toHaveBeenCalled();
+    expect(apply).toHaveBeenCalledWith(
+      expect.objectContaining({ revision: 'b' }),
+      expect.any(AbortSignal),
+    );
+  });
+
   it('keeps the prior revision for an overtaken result without reporting a failure', async () => {
     const check = vi
       .fn()

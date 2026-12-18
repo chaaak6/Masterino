@@ -158,7 +158,7 @@ export class MacOSMenu extends BaseMenuPlatform implements IMenuPlatform {
           },
           { type: 'separator' },
           {
-            click: () => this.app.screenCaptureManager.startSession(),
+            click: () => this.app.browserManager.openQuickChatPopup(undefined, true),
             label: t('tray.openMiniToolbar'),
           },
           { type: 'separator' },
@@ -703,7 +703,7 @@ export class MacOSMenu extends BaseMenuPlatform implements IMenuPlatform {
         label: t('tray.show', { appName }),
       },
       {
-        click: () => this.app.screenCaptureManager.startSession(),
+        click: () => this.app.browserManager.openQuickChatPopup(undefined, true),
         label: t('tray.openMiniToolbar'),
       },
       {
@@ -740,7 +740,7 @@ export class MacOSMenu extends BaseMenuPlatform implements IMenuPlatform {
         label: t('tray.show', { appName }),
       },
       {
-        click: () => this.app.screenCaptureManager.startSession(),
+        click: () => this.app.browserManager.openQuickChatPopup(undefined, true),
         label: t('tray.openMiniToolbar'),
       },
     ];
