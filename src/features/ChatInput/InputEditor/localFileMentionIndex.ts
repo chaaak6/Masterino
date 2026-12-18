@@ -70,15 +70,6 @@ const getCacheEntry = (scope: string) => {
   return entry;
 };
 
-export const warmProjectFileMentionIndex = (scope: string | undefined) => {
-  if (!scope) return;
-
-  const entry = getCacheEntry(scope);
-  if (entry.index || entry.refreshPromise) return;
-
-  void refreshIndex(scope, entry);
-};
-
 export const searchProjectFileMentionIndex = async (
   scope: string | undefined,
   query: string,
