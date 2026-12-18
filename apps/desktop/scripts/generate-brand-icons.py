@@ -459,7 +459,7 @@ def main() -> None:
     parser.add_argument(
         "--small-source",
         type=Path,
-        help="optional square close crop used for favicon and tray sizes",
+        help="optional square close crop used for favicons and small application icons",
     )
     parser.add_argument(
         "--output-root",
@@ -530,9 +530,10 @@ def main() -> None:
     app_512 = canvas_for(content, 512, content_scale=args.app_scale)
     favicon_48 = canvas_for(small_content, 48, content_scale=0.9)
     favicon_32 = canvas_for(small_content, 32, content_scale=0.9)
-    tray_32 = canvas_for(small_content, 32, content_scale=0.86)
-    # macOS masks are authored separately at menu-bar scale by generate-tray-template.mjs.
-    tray_template_18 = Image.open(REPO_ROOT / "apps/desktop/resources/trayTemplate.png").convert("RGBA")
+    # generate-tray-template.mjs owns the optically sized tray artwork on all platforms.
+    tray_dir = Path("apps/desktop/resources")
+    tray_32 = Image.open(REPO_ROOT / tray_dir / "tray.png").convert("RGBA")
+    tray_template_18 = Image.open(REPO_ROOT / tray_dir / "trayTemplate.png").convert("RGBA")
     apple_180 = canvas_for(content, 180, content_scale=0.82)
     pwa_192 = canvas_for(content, 192, content_scale=args.app_scale)
     pwa_512 = canvas_for(content, 512, content_scale=args.app_scale)
@@ -550,12 +551,14 @@ def main() -> None:
     save_icns(app_1024, APP_ICNS_TARGETS, output_root)
     save_ico(favicon_48, FAVICON_48_TARGETS, output_root, sizes=(16, 24, 32, 48))
     save_ico(favicon_32, FAVICON_32_TARGETS, output_root, sizes=(16, 24, 32))
-    save_png(tray_32, ("apps/desktop/resources/tray.png",), output_root)
     if output_root != REPO_ROOT:
-        for name in ("trayTemplate", "trayTestTemplate"):
-            for scale in ("", "@2x"):
-                path = f"apps/desktop/resources/{name}{scale}.png"
-                (output_root / path).write_bytes((REPO_ROOT / path).read_bytes())
+        (output_root / tray_dir).mkdir(parents=True, exist_ok=True)
+        for name in (
+            "tray.png", "tray.ico", "trayTest.ico",
+            "trayTemplate.png", "trayTemplate@2x.png",
+            "trayTestTemplate.png", "trayTestTemplate@2x.png",
+        ):
+            (output_root / tray_dir / name).write_bytes((REPO_ROOT / tray_dir / name).read_bytes())
     save_png(apple_180, ("public/apple-touch-icon.png",), output_root)
     save_png(pwa_192, ("public/icons/icon-192x192.png",), output_root)
     save_png(pwa_512, ("public/icons/icon-512x512.png",), output_root)

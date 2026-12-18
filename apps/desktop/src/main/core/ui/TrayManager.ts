@@ -1,7 +1,7 @@
 import type { MainBroadcastEventKey, MainBroadcastParams } from '@lobechat/electron-client-ipc';
 import { app } from 'electron';
 
-import { isMac } from '@/const/env';
+import { isMac, isWindows } from '@/const/env';
 import { createLogger } from '@/utils/logger';
 
 import type { App } from '../App';
@@ -86,9 +86,11 @@ export class TrayManager {
     const test =
       process.env.DESKTOP_BUILD_FLAVOR === 'test' ||
       process.env.MASTERINO_DESKTOP_PROFILE === 'test-server';
-    const template = test ? 'trayTestTemplate.png' : 'trayTemplate.png';
+    const prefix = test ? 'trayTest' : 'tray';
+    // Pass the multi-resolution ICO to Electron on Windows. Linux uses the PNG fallback.
+    const iconPath = isMac ? `${prefix}Template.png` : isWindows ? `${prefix}.ico` : 'tray.png';
     return this.retrieveOrInitialize({
-      iconPath: isMac ? template : 'tray.png',
+      iconPath,
       identifier: 'main',
       isTemplateImage: isMac,
       tooltip: test ? app.getName() + ' (Test)' : app.getName(),
