@@ -71,6 +71,75 @@ describe('effective context window', () => {
     expect(evaluation.decision).toMatchObject({ kind: 'send', source: 'assumed' });
   });
 
+  const aihub = { ...baseInput, providerId: 'newapi' };
+
+  it('assumes 1M only for AIHub when the window is missing or unknown', () => {
+    const assumed = { source: 'assumed', warnings: ['WINDOW_UNKNOWN'], windowTokens: 1_000_000 };
+    expect(resolveEffectiveContextWindow(aihub)).toEqual(assumed);
+    expect(
+      resolveEffectiveContextWindow({
+        ...aihub,
+        catalogSnapshot: catalogSnapshot(32_000, {
+          contextWindowSource: 'unknown',
+          providerId: 'newapi',
+        }),
+      }),
+    ).toEqual(assumed);
+    expect(resolveEffectiveContextWindow(baseInput).windowTokens).toBe(32_000);
+  });
+
+  it.each([32_000, 128_000, 1_000_000])('keeps a known AIHub window of %i', (windowTokens) => {
+    expect(
+      resolveEffectiveContextWindow({ ...aihub, configuredWindowTokens: windowTokens }),
+    ).toEqual({ source: 'manual', warnings: [], windowTokens });
+    expect(
+      resolveEffectiveContextWindow({
+        ...aihub,
+        catalogSnapshot: catalogSnapshot(windowTokens, { providerId: 'newapi' }),
+      }),
+    ).toEqual({ source: 'catalog', warnings: [], windowTokens });
+  });
+
+  it('honors a smaller observed AIHub limit before catalog and manual windows', () => {
+    expect(
+      resolveEffectiveContextWindow({
+        ...aihub,
+        catalogSnapshot: catalogSnapshot(1_000_000, { providerId: 'newapi' }),
+        configuredWindowTokens: 128_000,
+        observedWindowTokens: 32_000,
+      }),
+    ).toEqual({ source: 'observed', warnings: [], windowTokens: 32_000 });
+  });
+
+  it('sends 100k of compressible AIHub history unless a known smaller window requires compression', () => {
+    const input = {
+      ...aihub,
+      messages: [
+        message('old', 'user', 0, 'question'),
+        message('answer', 'assistant', 100_000),
+        message('latest', 'user', 0, 'continue'),
+      ],
+      trigger: 'threshold' as const,
+    };
+    const result = evaluateContextBudget(input);
+    expect(result.partition.candidateIds).toEqual(['old', 'answer']);
+    expect(result.estimatedPromptTokens).toBeGreaterThanOrEqual(100_000);
+    expect(result.decision).toMatchObject({ kind: 'send', source: 'assumed' });
+    expect(evaluateContextBudget({ ...input, configuredWindowTokens: 32_000 }).decision.kind).toBe(
+      'compress',
+    );
+  });
+
+  it('does not enforce the assumed AIHub window as a hard limit at final preflight', () => {
+    const result = evaluateContextBudget({
+      ...aihub,
+      messages: [message('answer', 'assistant', 1_100_000), message('latest', 'user', 0, 'go')],
+      trigger: 'final-preflight',
+    });
+    expect(result.estimatedPromptTokens).toBeGreaterThan(1_000_000);
+    expect(result.decision).toMatchObject({ kind: 'send', source: 'assumed' });
+  });
+
   it('prefers an observed provider limit over a larger frozen catalog window', () => {
     expect(
       resolveEffectiveContextWindow({
