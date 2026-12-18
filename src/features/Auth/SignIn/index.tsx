@@ -7,14 +7,16 @@ import { useSignIn } from './useSignIn';
 const SignIn = () => {
   const {
     disableEmailPassword,
+    disableEmailSignup,
     email,
     form,
     handleBackToEmail,
-    handleCheckUser,
+    handleIdentifier,
     handleForgotPassword,
     handleSignIn,
     handleSocialSignIn,
-    isSocialOnly,
+    handleGoToSignup,
+    sendMagicLink,
     lastAuthProvider,
     loading,
     oAuthSSOProviders,
@@ -27,14 +29,13 @@ const SignIn = () => {
     <SignInEmailStep
       disableEmailPassword={disableEmailPassword}
       form={form as any}
-      isSocialOnly={isSocialOnly}
       lastAuthProvider={lastAuthProvider}
       loading={loading}
       oAuthSSOProviders={oAuthSSOProviders}
       serverConfigInit={serverConfigInit}
       socialLoading={socialLoading}
-      onCheckUser={handleCheckUser}
-      onSetPassword={handleForgotPassword}
+      onIdentifier={handleIdentifier}
+      onSignup={disableEmailSignup ? undefined : handleGoToSignup}
       onSocialSignIn={handleSocialSignIn}
     />
   ) : (
@@ -44,6 +45,7 @@ const SignIn = () => {
       loading={loading}
       onBackToEmail={handleBackToEmail}
       onForgotPassword={handleForgotPassword}
+      onSendMagicLink={sendMagicLink}
       onSubmit={handleSignIn}
     />
   );

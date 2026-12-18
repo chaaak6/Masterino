@@ -16,6 +16,7 @@ export interface SignInPasswordStepProps {
   loading: boolean;
   onBackToEmail: () => void;
   onForgotPassword: () => Promise<void>;
+  onSendMagicLink?: () => Promise<void>;
   onSubmit: (values: { password: string }) => Promise<void>;
 }
 
@@ -25,6 +26,7 @@ export const SignInPasswordStep = ({
   loading,
   onBackToEmail,
   onForgotPassword,
+  onSendMagicLink,
   onSubmit,
 }: SignInPasswordStepProps) => {
   const { i18n, t } = useTranslation('auth');
@@ -39,20 +41,13 @@ export const SignInPasswordStep = ({
   return (
     <AuthCard
       subtitle={t('betterAuth.signin.passwordStep.subtitle')}
-      title={
-        <TypewriterEffect
-          cursorCharacter={<LoadingDots size={28} variant={'pulse'} />}
-          cursorFade={false}
-          hideCursorWhileTyping={'afterTyping'}
-          key={titleKey}
-          loop={false}
-          sentences={[title]}
-          textColors={[cssVar.colorText]}
-          typingSpeed={64}
-        />
-      }
       footer={
         <>
+          {onSendMagicLink && (
+            <Button disabled={loading} type="text" onClick={onSendMagicLink}>
+              {t('betterAuth.signin.magicLinkButton')}
+            </Button>
+          )}
           <Text fontSize={13} type={'secondary'}>
             <a
               style={{ color: 'inherit', cursor: 'pointer', textDecoration: 'underline' }}
@@ -70,6 +65,18 @@ export const SignInPasswordStep = ({
             {t('betterAuth.signin.backToEmail')}
           </Button>
         </>
+      }
+      title={
+        <TypewriterEffect
+          cursorCharacter={<LoadingDots size={28} variant={'pulse'} />}
+          cursorFade={false}
+          hideCursorWhileTyping={'afterTyping'}
+          key={titleKey}
+          loop={false}
+          sentences={[title]}
+          textColors={[cssVar.colorText]}
+          typingSpeed={64}
+        />
       }
     >
       <Text fontSize={20}>{email}</Text>

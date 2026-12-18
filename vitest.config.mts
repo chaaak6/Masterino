@@ -36,6 +36,7 @@ const alias = {
   // TODO: after refactor the errorResponse, we can remove it
   '@/utils/errorResponse': resolve(__dirname, './src/utils/errorResponse'),
   '@/utils/unzipFile': resolve(__dirname, './src/utils/unzipFile'),
+  '@/utils/server/response': resolve(__dirname, './packages/utils/src/server/response.ts'),
   '@/utils/server': resolve(__dirname, './src/utils/server'),
   '@/utils/identifier': resolve(__dirname, './src/utils/identifier'),
   '@/utils/electron': resolve(__dirname, './src/utils/electron'),

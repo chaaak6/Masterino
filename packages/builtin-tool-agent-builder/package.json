@@ -21,7 +21,7 @@
     "@lobehub/ui": "^5",
     "antd": "^6",
     "lucide-react": "*",
-    "next": "*",
+    "next": "^16.5.2",
     "react": "*",
     "react-i18next": "*"
   }

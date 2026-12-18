@@ -11,6 +11,18 @@ const readYaml = async (fileName: string) =>
   parse(await readFile(path.join(productionOverlay, fileName), 'utf8'));
 
 describe('Masterion production security configuration', () => {
+  it.each(['production-bluegreen-cutover', 'production'])(
+    'redirects the main site to HTTPS in %s independently of controller defaults',
+    async (overlay) => {
+      const ingress = await readYaml(`../${overlay}/ingress.yaml`);
+
+      expect(ingress.spec.tls.flatMap((entry: { hosts: string[] }) => entry.hosts)).toContain(
+        'masterino.bielcrystal.com',
+      );
+      expect(ingress.metadata.annotations['nginx.ingress.kubernetes.io/ssl-redirect']).toBe('true');
+    },
+  );
+
   it('keeps public email registration disabled and enables browser protections', async () => {
     const configMap = await readYaml('configmap.yaml');
 

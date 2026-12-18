@@ -191,6 +191,7 @@ describe('defineConfig', () => {
         (plugin: { id?: string }) => plugin.id === 'magic-link',
       );
 
+      expect(options.disabledPaths).toEqual(['/email-otp/check-verification-otp']);
       expect(options.emailAndPassword).toMatchObject({
         disableSignUp: signupDisabled,
         enabled: emailLoginEnabled,
