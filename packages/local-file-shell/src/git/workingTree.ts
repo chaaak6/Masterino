@@ -1,11 +1,11 @@
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
 import { createLogger } from '../logger';
 import { getGitBranch } from './info';
-import { type PatchEntry, readWorkingTreeEntries } from './status';
+import { type PatchEntry, readWorkingTreeEntries, runGitCaptureStream } from './status';
 import type {
   GitBranchDiffPatches,
   GitFileDiffStatus,
@@ -282,50 +282,6 @@ const readUntrackedAsPatch = async (
   };
 };
 
-/**
- * Stream a git invocation's stdout via `spawn` instead of `execFile`'s
- * fixed-size buffer. Resolves with the full stdout string; rejects with an Error
- * carrying `stderr` and `partialStdout` fields so callers can salvage partial
- * output (or fall back) on failure.
- */
-const runGitCaptureStream = (cwd: string, args: string[], timeoutMs: number): Promise<string> =>
-  new Promise((resolve, reject) => {
-    const child = spawn('git', args, { cwd });
-    const stdoutChunks: Buffer[] = [];
-    let stderrBuf = '';
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill('SIGTERM');
-    }, timeoutMs);
-    child.stdout.on('data', (chunk: Buffer) => stdoutChunks.push(chunk));
-    child.stderr.on('data', (chunk: Buffer) => {
-      stderrBuf += chunk.toString('utf8');
-    });
-    child.on('error', (err) => {
-      clearTimeout(timer);
-      reject(Object.assign(err, { stderr: stderrBuf }));
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      const stdout = Buffer.concat(stdoutChunks).toString('utf8');
-      if (timedOut) {
-        const err: any = new Error('git command timed out');
-        err.stderr = stderrBuf;
-        err.partialStdout = stdout;
-        return reject(err);
-      }
-      if (code !== 0) {
-        const err: any = new Error(`git exited with code ${code}`);
-        err.code = code;
-        err.stderr = stderrBuf;
-        err.partialStdout = stdout;
-        return reject(err);
-      }
-      resolve(stdout);
-    });
-  });
-
 const workingTreeBase = async (cwd: string) => {
   const options = { cwd, timeout: 5000 };
   try {
@@ -350,14 +306,24 @@ const workingTreeBase = async (cwd: string) => {
 const fetchTrackedPatchPerFile = async (
   cwd: string,
   base: string,
-  entry: DirtyEntry,
+  entry: PatchEntry,
   maxBytes: number,
 ): Promise<GitWorkingTreePatch> => {
   let text: string;
   try {
     const { stdout } = await execFileAsync(
       'git',
-      ['-c', 'core.quotepath=off', 'diff', '--no-color', base, '--', entry.filePath],
+      [
+        '-c',
+        'core.quotepath=off',
+        'diff',
+        '--no-color',
+        '--no-renames',
+        ...(entry.indexOnly ? ['--cached'] : []),
+        base,
+        '--',
+        entry.filePath,
+      ],
       {
         cwd,
         encoding: 'utf8',
@@ -486,36 +452,42 @@ const collectWorkingTreePatches = async (
   }
 
   const trackedEntries = entries.filter((e) => !e.isUntracked);
-  const trackedByPath = new Map(trackedEntries.map((e) => [e.filePath, e]));
   const trackedPatches = new Map<string, GitWorkingTreePatch>();
   if (trackedEntries.length > 0) {
     const base = await workingTreeBase(dirPath);
-    let bulkDiff = '';
-    try {
-      bulkDiff = await runGitCaptureStream(
-        dirPath,
-        [
-          '-c',
-          'core.quotepath=off',
-          'diff',
-          '--no-color',
-          base,
-          '--',
-          ...trackedEntries.map((e) => e.filePath),
-        ],
-        30_000,
-      );
-    } catch (error: any) {
-      log.warn('[collectWorkingTreePatches] bulk diff failed; per-file fallback', {
-        cwd: dirPath,
-        stderr: error?.stderr?.toString?.() ?? error?.stderr,
-      });
-      if (typeof error?.partialStdout === 'string') bulkDiff = error.partialStdout;
-    }
-    for (const block of splitBulkDiff(bulkDiff)) {
-      const entry = trackedByPath.get(block.path);
-      if (!entry) continue;
-      trackedPatches.set(entry.filePath, buildTrackedPatch(entry, block, MAX_PATCH_BYTES));
+    // AD/CD paths only exist in the index. Collect them together even in large repositories.
+    for (const indexOnly of [false, true]) {
+      const batch = trackedEntries.filter((entry) => !!entry.indexOnly === indexOnly);
+      if (!batch.length) continue;
+      const trackedByPath = new Map(batch.map((entry) => [entry.filePath, entry]));
+      let bulkDiff = '';
+      try {
+        bulkDiff = await runGitCaptureStream(
+          dirPath,
+          [
+            '-c',
+            'core.quotepath=off',
+            'diff',
+            '--no-color',
+            '--no-renames',
+            ...(indexOnly ? ['--cached'] : []),
+            base,
+            '--',
+          ],
+          30_000,
+        );
+      } catch (error: any) {
+        log.warn('[collectWorkingTreePatches] bulk diff failed; per-file fallback', {
+          cwd: dirPath,
+          stderr: error?.stderr?.toString?.() ?? error?.stderr,
+        });
+        if (typeof error?.partialStdout === 'string') bulkDiff = error.partialStdout;
+      }
+      for (const block of splitBulkDiff(bulkDiff)) {
+        const entry = trackedByPath.get(block.path);
+        if (!entry) continue;
+        trackedPatches.set(entry.filePath, buildTrackedPatch(entry, block, MAX_PATCH_BYTES));
+      }
     }
     const stragglers = trackedEntries.filter((e) => !trackedPatches.has(e.filePath));
     if (stragglers.length > 0) {
@@ -527,8 +499,8 @@ const collectWorkingTreePatches = async (
   }
 
   const untrackedEntries = entries.filter((e) => e.isUntracked);
-  const untrackedPatches = await Promise.all(
-    untrackedEntries.map((entry) => readUntrackedAsPatch(dirPath, entry, MAX_PATCH_BYTES)),
+  const untrackedPatches = await mapWithConcurrency(untrackedEntries, 8, (entry) =>
+    readUntrackedAsPatch(dirPath, entry, MAX_PATCH_BYTES),
   );
 
   const order: Record<GitFileDiffStatus, number> = { added: 0, modified: 1, deleted: 2 };

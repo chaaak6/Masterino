@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -97,48 +98,78 @@ it.each([false, true])(
         await rm(other);
       }
 
+      const added = removed ? ['removed.txt', 'tracked.txt'] : ['tracked.txt'];
       expect(await getGitWorkingTreeFiles(cwd)).toEqual({
-        added: ['tracked.txt'],
+        added,
         deleted: [],
         modified: [],
       });
       expect(await getGitWorkingTreeStatus(cwd)).toEqual({
-        added: 1,
+        added: added.length,
         deleted: 0,
         modified: 0,
-        total: 1,
+        total: added.length,
         clean: false,
       });
       const { patches } = await getGitWorkingTreePatches(cwd);
 
-      expect(patches).toMatchObject([{ additions: 2, filePath: 'tracked.txt', status: 'added' }]);
-      expect(patches[0].patch).toContain('+first\n+second');
+      const byFile = new Map(patches.map((p) => [p.filePath, p]));
+      expect(patches).toHaveLength(added.length);
+      expect(byFile.get('tracked.txt')).toMatchObject({
+        additions: 2,
+        status: 'added',
+        patch: expect.stringContaining('+first\n+second'),
+      });
+      if (removed) expect(byFile.get('removed.txt')?.patch).toContain('+removed');
     } finally {
       await rm(cwd, { force: true, recursive: true });
     }
   },
 );
 
-it('shows the original deletion when a staged rename target is removed', async () => {
-  const cwd = await mkdtemp(path.join(tmpdir(), 'review-'));
-  const git = (...args: string[]) => execFileSync('git', args, { cwd });
-  try {
-    git('init', '-q');
-    await writeFile(path.join(cwd, 'source.txt'), 'original\n');
-    git('add', 'source.txt');
-    git('-c', 'user.name=QA', '-c', 'user.email=qa@example.invalid', 'commit', '-qm', 'base');
-    git('mv', 'source.txt', 'target.txt');
-    await rm(path.join(cwd, 'target.txt'));
+it.each([false, true])(
+  'shows the original deletion for a staged rename (target removed: %s)',
+  async (removed) => {
+    const cwd = await mkdtemp(path.join(tmpdir(), 'review-'));
+    const git = (...args: string[]) => execFileSync('git', args, { cwd });
+    try {
+      git('init', '-q');
+      await writeFile(path.join(cwd, 'source.txt'), 'original\n');
+      git('add', 'source.txt');
+      git('-c', 'user.name=QA', '-c', 'user.email=qa@example.invalid', 'commit', '-qm', 'base');
+      git('mv', 'source.txt', 'target.txt');
+      if (removed) await rm(path.join(cwd, 'target.txt'));
 
-    expect(await getGitWorkingTreeFiles(cwd)).toEqual({
-      added: [],
-      deleted: ['source.txt'],
-      modified: [],
-    });
-    expect((await getGitWorkingTreePatches(cwd)).patches).toMatchObject([
-      { filePath: 'source.txt', status: 'deleted', deletions: 1 },
-    ]);
+      expect(await getGitWorkingTreeFiles(cwd)).toEqual({
+        added: removed ? [] : ['target.txt'],
+        deleted: ['source.txt'],
+        modified: [],
+      });
+      const { patches } = await getGitWorkingTreePatches(cwd);
+      expect(patches.at(-1)).toMatchObject({
+        filePath: 'source.txt',
+        status: 'deleted',
+        deletions: 1,
+      });
+      if (!removed)
+        expect(patches[0]).toMatchObject({ filePath: 'target.txt', status: 'added', additions: 1 });
+    } finally {
+      await rm(cwd, { force: true, recursive: true });
+    }
+  },
+);
+
+it('keeps the full status when porcelain output exceeds one MiB', async () => {
+  const cwd = await mkdtemp(path.join(tmpdir(), 'review-'));
+  try {
+    execFileSync('git', ['init', '-q'], { cwd });
+    const paths = Array.from({ length: 5000 }, (_, i) => 'a'.repeat(210) + i + '.txt');
+    for (const name of paths) writeFileSync(path.join(cwd, name), 'one line\n');
+    expect(await getGitWorkingTreeStatus(cwd)).toMatchObject({ clean: false, total: paths.length });
+    expect((await getGitWorkingTreeFiles(cwd)).added).toHaveLength(paths.length);
+    const { patches } = await getGitWorkingTreePatches(cwd);
+    expect(patches.filter((p) => p.additions === 1)).toHaveLength(paths.length);
   } finally {
     await rm(cwd, { force: true, recursive: true });
   }
-});
+}, 30000);
