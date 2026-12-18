@@ -62,24 +62,47 @@ export const readWorkingTreeEntries = async (dirPath: string): Promise<PatchEntr
   // Ask Git for path changes, matching the --no-renames patch format.
   const stdout = await runGitCaptureStream(
     dirPath,
-    ['status', '--porcelain', '--no-renames', '-u', '-z'],
+    ['status', '--porcelain=v2', '--no-renames', '-u', '-z'],
     5000,
   );
   const entries = new Map<string, PatchEntry>();
-  for (const entry of stdout.split('\0')) {
-    const code = entry.slice(0, 2);
-    const filePath = entry.slice(3);
-    if (!filePath || code === '!!') continue;
-    const isUntracked = code === '??';
+  const deleted = new Map<string, string>();
+  const recreated: string[] = [];
+  for (const line of stdout.split('\0')) {
+    if (line.startsWith('? ')) {
+      const filePath = line.slice(2);
+      if (deleted.has(filePath)) recreated.push(filePath);
+      else entries.set(filePath, { filePath, isUntracked: true, status: 'added' });
+      continue;
+    }
+
+    // Porcelain v2 has 8 fields before an ordinary path and 10 before an unmerged path.
+    const conflict = line.startsWith('u ');
+    if (!conflict && !line.startsWith('1 ')) continue;
+    const fields = line.split(' ', conflict ? 10 : 8);
+    const filePath = line.slice(fields.join(' ').length + 1);
+    const code = fields[1];
     const indexOnly = code === 'AD';
+    if (code === 'D.') deleted.set(filePath, fields[6]);
     let status: GitFileDiffStatus = 'modified';
-    // Porcelain lists staged deletions before untracked files. A recreated
-    // path needs one HEAD-to-disk patch, not two opposing changes.
-    if (isUntracked) status = entries.has(filePath) ? 'modified' : 'added';
-    else if (indexOnly) status = 'added';
+    if (indexOnly) status = 'added';
     else if (code.includes('D')) status = 'deleted';
     else if (code.includes('A')) status = 'added';
-    entries.set(filePath, { filePath, isUntracked, indexOnly, status });
+    entries.set(filePath, { filePath, isUntracked: false, indexOnly, status });
+  }
+
+  // git rm --cached leaves the original file on disk. Only a different blob
+  // replaces the staged deletion with a single HEAD-to-disk modification.
+  for (let i = 0; i < recreated.length; i += 128) {
+    const paths = recreated.slice(i, i + 128);
+    const hashes = await runGitCaptureStream(dirPath, ['hash-object', '--', ...paths], 5000)
+      .then((result) => result.split('\n'))
+      .catch(() => []);
+    paths.forEach((filePath, j) => {
+      if (hashes[j] && hashes[j] !== deleted.get(filePath)) {
+        entries.set(filePath, { filePath, isUntracked: true, status: 'modified' });
+      }
+    });
   }
   return [...entries.values()];
 };

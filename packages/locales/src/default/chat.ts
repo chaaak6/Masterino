@@ -1337,6 +1337,7 @@ export default {
   'workingPanel.review.mode.unstaged': 'Unstaged',
   'workingPanel.review.more': 'More options',
   'workingPanel.review.refresh': 'Refresh',
+  'workingPanel.review.stagedDeletion': 'Staged for deletion',
   'workingPanel.review.revert': 'Discard changes',
   'workingPanel.review.revert.confirm.cancel': 'Cancel',
   'workingPanel.review.revert.confirm.description': "This can't be undone.",

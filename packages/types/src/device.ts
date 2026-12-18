@@ -220,6 +220,8 @@ export interface DeviceGitWorkingTreePatch {
   isBinary: boolean;
   /** Unified diff text. Empty when binary or truncated. */
   patch: string;
+  /** The index deletes this path, but a local replacement exists. */
+  stagedDeletion?: boolean;
   /** Diff bucket. */
   status: 'added' | 'modified' | 'deleted';
   /** Patch elided because it exceeded the per-file size cap. */

@@ -523,9 +523,11 @@ const collectWorkingTreePatches = async (
   }
 
   const untrackedEntries = entries.filter((e) => e.isUntracked);
-  const untrackedPatches = await mapWithConcurrency(untrackedEntries, 8, (entry) =>
-    readUntrackedAsPatch(dirPath, entry, MAX_PATCH_BYTES),
-  );
+  const untrackedPatches = await mapWithConcurrency(untrackedEntries, 8, async (entry) => {
+    const patch = await readUntrackedAsPatch(dirPath, entry, MAX_PATCH_BYTES);
+    if (entry.status === 'modified') patch.stagedDeletion = true;
+    return patch;
+  });
 
   const order: Record<GitFileDiffStatus, number> = { added: 0, modified: 1, deleted: 2 };
   const allPatches: GitWorkingTreePatch[] = [...trackedPatches.values(), ...untrackedPatches];

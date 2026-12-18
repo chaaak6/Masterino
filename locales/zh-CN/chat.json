@@ -1197,6 +1197,7 @@
   "workingPanel.review.revert.confirm.title": "撤销此文件的变更？",
   "workingPanel.review.revert.failed": "撤销失败：{{error}}",
   "workingPanel.review.revert.success": "已撤销 {{fileName}} 的变更",
+  "workingPanel.review.stagedDeletion": "已暂存删除",
   "workingPanel.review.textDiff.disable": "关闭文字差异",
   "workingPanel.review.textDiff.enable": "启用文字差异",
   "workingPanel.review.title": "审查",

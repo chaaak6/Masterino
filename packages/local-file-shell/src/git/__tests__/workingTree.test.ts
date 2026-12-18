@@ -127,8 +127,8 @@ it.each([false, true])(
   },
 );
 
-it.each(['rename', 'remove target', 'recreate source', 'both'])(
-  'reports a single patch per path after git mv (%s)',
+it.each(['rename', 'remove target', 'recreate source', 'both', 'untrack'])(
+  'reports a single patch per path after a staged deletion (%s)',
   async (scenario) => {
     const removed = scenario === 'remove target' || scenario === 'both';
     const recreated = scenario === 'recreate source' || scenario === 'both';
@@ -139,6 +139,23 @@ it.each(['rename', 'remove target', 'recreate source', 'both'])(
       await writeFile(path.join(cwd, 'source.txt'), 'original\n');
       git('add', 'source.txt');
       git('-c', 'user.name=QA', '-c', 'user.email=qa@example.invalid', 'commit', '-qm', 'base');
+      if (scenario === 'untrack') {
+        git('rm', '--cached', 'source.txt');
+        expect(await getGitWorkingTreeFiles(cwd)).toEqual({
+          added: [],
+          deleted: ['source.txt'],
+          modified: [],
+        });
+        expect(await getGitWorkingTreeStatus(cwd)).toMatchObject({ total: 1, deleted: 1 });
+        expect((await getGitWorkingTreePatches(cwd)).patches).toMatchObject([
+          {
+            filePath: 'source.txt',
+            status: 'deleted',
+            patch: expect.stringContaining('-original'),
+          },
+        ]);
+        return;
+      }
       git('mv', 'source.txt', 'target.txt');
       if (removed) await rm(path.join(cwd, 'target.txt'));
 
@@ -161,7 +178,10 @@ it.each(['rename', 'remove target', 'recreate source', 'both'])(
           patch: expect.stringContaining('-original'),
         },
       ]);
-      if (recreated) expect(patches[1].patch).toContain('+replacement');
+      if (recreated) {
+        expect(patches[1].stagedDeletion).toBe(true);
+        expect(patches[1].patch).toContain('+replacement');
+      }
     } finally {
       await rm(cwd, { force: true, recursive: true });
     }

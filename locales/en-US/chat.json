@@ -1197,6 +1197,7 @@
   "workingPanel.review.revert.confirm.title": "Discard changes to this file?",
   "workingPanel.review.revert.failed": "Couldn't discard changes: {{error}}",
   "workingPanel.review.revert.success": "Discarded changes to {{fileName}}",
+  "workingPanel.review.stagedDeletion": "Staged for deletion",
   "workingPanel.review.textDiff.disable": "Disable inline text diff",
   "workingPanel.review.textDiff.enable": "Enable inline text diff",
   "workingPanel.review.title": "Review",
