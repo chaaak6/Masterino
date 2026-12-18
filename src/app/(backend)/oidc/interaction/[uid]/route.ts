@@ -1,3 +1,4 @@
+import { getUserAuth } from '@lobechat/utils/server';
 import debug from 'debug';
 import { type NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
@@ -6,6 +7,8 @@ import { authEnv } from '@/envs/auth';
 import { defaultClients } from '@/libs/oidc-provider/config';
 import { OIDCService } from '@/server/services/oidc';
 import type { OidcInteractionDetailsResponse, OidcInteractionErrorResponse } from '@/types/oidc';
+
+import { desktopConsentState, isDesktopInteraction } from '../../desktopConsent';
 
 const log = debug('lobe-oidc:interaction');
 
@@ -38,9 +41,36 @@ export async function GET(request: NextRequest, props: { params: Promise<{ uid: 
     const clientId = (details.params.client_id as string) || 'unknown';
     const scopes = (details.params.scope as string)?.split(' ') || [];
 
+    let accountConflict: OidcInteractionDetailsResponse['accountConflict'];
+    const isDesktop = isDesktopInteraction(details);
+    if (isDesktop && details.uid !== uid) {
+      return NextResponse.json<OidcInteractionErrorResponse>(
+        { error: 'session_invalid' },
+        { status: 400 },
+      );
+    }
+    if (isDesktop && details.prompt.name === 'consent' && details.session?.accountId) {
+      const { userId, betterAuth } = await getUserAuth();
+      const state = desktopConsentState(details, userId);
+      if (state === 'changed') {
+        return NextResponse.json<OidcInteractionErrorResponse>(
+          { error: 'account_changed' },
+          { status: 409 },
+        );
+      }
+      if (state === 'confirm' && userId) {
+        const user = betterAuth?.user;
+        accountConflict = {
+          accountLabel: user?.username || user?.email || user?.name || userId,
+          userId,
+        };
+      }
+    }
+
     const clientDetail = await oidcService.getClientMetadata(clientId);
 
-    return NextResponse.json<OidcInteractionDetailsResponse>({
+    const response = NextResponse.json<OidcInteractionDetailsResponse>({
+      accountConflict,
       clientId,
       clientMetadata: {
         clientName: clientDetail?.client_name,
@@ -52,6 +82,8 @@ export async function GET(request: NextRequest, props: { params: Promise<{ uid: 
       scopes,
       uid,
     });
+    response.headers.set('Cache-Control', 'no-store');
+    return response;
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : undefined;
 
