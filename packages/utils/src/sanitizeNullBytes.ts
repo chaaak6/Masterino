@@ -1,24 +1,30 @@
-/**
- * Sanitize null bytes (\u0000) from values before PostgreSQL insertion.
- * PostgreSQL cannot store \u0000 in text/jsonb columns.
- *
- * For strings: directly removes null bytes.
- * For objects: serializes to JSON, recovers corrupted Unicode escapes
- * (e.g. \u0000e9 → \u00e9 = é), strips remaining null escapes, then parses back.
- */
+// Some tool results contain a NUL followed by two hex digits instead of a
+// Unicode character (e.g. "mont\0e9e" for "montée"). Keep this JSON-only repair.
+const cleanJsonString = (text: string) =>
+  text.replaceAll(/\0([0-9a-f]{2})?/gi, (_, hex?: string) =>
+    hex && hex !== '00' ? String.fromCharCode(Number.parseInt(hex, 16)) : '',
+  );
+
+/** Remove actual NULs before PostgreSQL insertion, preserving literal source escapes. */
 export const sanitizeNullBytes = <T>(val: T): T => {
-  if (val == null) return val;
+  if (typeof val === 'string') return val.replaceAll('\0', '') as T;
+  if (val === null || typeof val !== 'object') return val;
 
-  if (typeof val === 'string') {
-    return val.replaceAll('\0', '') as T;
-  }
+  const json = JSON.stringify(val);
+  if (!json.includes('\\u0000')) return JSON.parse(json);
 
-  if (typeof val === 'object') {
-    const json = JSON.stringify(val);
-    // Recover corrupted Unicode: \u0000XX → \u00XX, then strip remaining \u0000
-    const fixed = json.replaceAll(/\\u0000([0-9a-fA-F]{2})/g, '\\u00$1').replaceAll('\\u0000', '');
-    return JSON.parse(fixed);
-  }
-
-  return val;
+  // Editing serialized JSON can leave a dangling backslash in source code or
+  // nested tool arguments. A reviver sees decoded strings, including object keys.
+  return JSON.parse(json, (_, value: unknown) => {
+    if (typeof value === 'string') return cleanJsonString(value);
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const keys = Object.keys(value);
+      if (keys.some((key) => key.includes('\0'))) {
+        return Object.fromEntries(
+          Object.entries(value).map(([key, item]) => [cleanJsonString(key), item]),
+        );
+      }
+    }
+    return value;
+  });
 };
