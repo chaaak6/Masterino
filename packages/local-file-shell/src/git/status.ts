@@ -59,31 +59,27 @@ export interface PatchEntry {
 
 // All three consumers use paths relative to HEAD. A rename is a deletion and an addition.
 export const readWorkingTreeEntries = async (dirPath: string): Promise<PatchEntry[]> => {
-  const stdout = await runGitCaptureStream(dirPath, ['status', '--porcelain', '-u', '-z'], 5000);
-  const entries: PatchEntry[] = [];
-  const tokens = stdout.split('\0');
-  for (let i = 0; i < tokens.length; i++) {
-    const entry = tokens[i];
+  // Ask Git for path changes, matching the --no-renames patch format.
+  const stdout = await runGitCaptureStream(
+    dirPath,
+    ['status', '--porcelain', '--no-renames', '-u', '-z'],
+    5000,
+  );
+  const entries = new Map<string, PatchEntry>();
+  for (const entry of stdout.split('\0')) {
     const code = entry.slice(0, 2);
     const filePath = entry.slice(3);
     if (!filePath || code === '!!') continue;
-    if (code[0] === 'R' || code[0] === 'C') {
-      const source = tokens[++i];
-      if (code[0] === 'R')
-        entries.push({ filePath: source, isUntracked: false, status: 'deleted' });
-      if (code === 'RD') continue;
-    }
-    // An added file removed from disk is still part of the next commit.
-    if (code === 'AD' || code === 'CD') {
-      entries.push({ filePath, isUntracked: false, status: 'added', indexOnly: true });
-      continue;
-    }
     const isUntracked = code === '??';
+    const indexOnly = code === 'AD';
     let status: GitFileDiffStatus = 'modified';
-    if (code.includes('D')) status = 'deleted';
-    else if (isUntracked || code.includes('A') || code[0] === 'R' || code[0] === 'C')
-      status = 'added';
-    entries.push({ filePath, isUntracked, status });
+    // Porcelain lists staged deletions before untracked files. A recreated
+    // path needs one HEAD-to-disk patch, not two opposing changes.
+    if (isUntracked) status = entries.has(filePath) ? 'modified' : 'added';
+    else if (indexOnly) status = 'added';
+    else if (code.includes('D')) status = 'deleted';
+    else if (code.includes('A')) status = 'added';
+    entries.set(filePath, { filePath, isUntracked, indexOnly, status });
   }
-  return entries;
+  return [...entries.values()];
 };

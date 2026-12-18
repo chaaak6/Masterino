@@ -127,9 +127,11 @@ it.each([false, true])(
   },
 );
 
-it.each([false, true])(
-  'shows the original deletion for a staged rename (target removed: %s)',
-  async (removed) => {
+it.each(['rename', 'remove target', 'recreate source', 'both'])(
+  'reports a single patch per path after git mv (%s)',
+  async (scenario) => {
+    const removed = scenario === 'remove target' || scenario === 'both';
+    const recreated = scenario === 'recreate source' || scenario === 'both';
     const cwd = await mkdtemp(path.join(tmpdir(), 'review-'));
     const git = (...args: string[]) => execFileSync('git', args, { cwd });
     try {
@@ -140,19 +142,26 @@ it.each([false, true])(
       git('mv', 'source.txt', 'target.txt');
       if (removed) await rm(path.join(cwd, 'target.txt'));
 
+      if (recreated) await writeFile(path.join(cwd, 'source.txt'), 'replacement\n');
+      const status = recreated ? 'modified' : 'deleted';
       expect(await getGitWorkingTreeFiles(cwd)).toEqual({
-        added: removed ? [] : ['target.txt'],
-        deleted: ['source.txt'],
-        modified: [],
+        added: ['target.txt'],
+        deleted: recreated ? [] : ['source.txt'],
+        modified: recreated ? ['source.txt'] : [],
       });
+      expect(await getGitWorkingTreeStatus(cwd)).toMatchObject({ total: 2, added: 1, [status]: 1 });
       const { patches } = await getGitWorkingTreePatches(cwd);
-      expect(patches.at(-1)).toMatchObject({
-        filePath: 'source.txt',
-        status: 'deleted',
-        deletions: 1,
-      });
-      if (!removed)
-        expect(patches[0]).toMatchObject({ filePath: 'target.txt', status: 'added', additions: 1 });
+      expect(patches).toMatchObject([
+        { filePath: 'target.txt', status: 'added', patch: expect.stringContaining('+original') },
+        {
+          filePath: 'source.txt',
+          status,
+          deletions: 1,
+          additions: recreated ? 1 : 0,
+          patch: expect.stringContaining('-original'),
+        },
+      ]);
+      if (recreated) expect(patches[1].patch).toContain('+replacement');
     } finally {
       await rm(cwd, { force: true, recursive: true });
     }

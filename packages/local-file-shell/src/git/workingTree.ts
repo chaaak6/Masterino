@@ -3,6 +3,8 @@ import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { createTwoFilesPatch } from 'diff';
+
 import { createLogger } from '../logger';
 import { getGitBranch } from './info';
 import { type PatchEntry, readWorkingTreeEntries, runGitCaptureStream } from './status';
@@ -196,7 +198,7 @@ const buildTrackedPatch = (
 };
 
 /**
- * Build a synthetic add-only patch for an untracked file by reading it from
+ * Build an untracked or recreated file patch by reading it from
  * disk. Binary detection uses a NUL-byte sniff over the first 8 KB.
  */
 const readUntrackedAsPatch = async (
@@ -219,7 +221,7 @@ const readUntrackedAsPatch = async (
   }
   const aPath = quoteGitPath('a/', entry.filePath);
   const bPath = quoteGitPath('b/', entry.filePath);
-  if (size === 0) {
+  if (size === 0 && entry.status === 'added') {
     return {
       ...emptyPatch(entry),
       patch:
@@ -249,6 +251,28 @@ const readUntrackedAsPatch = async (
     if (buf[i] === 0) return { ...emptyPatch(entry), isBinary: true };
   }
   const text = buf.toString('utf8');
+  // Git diff sees only the staged deletion and ignores its untracked replacement.
+  if (entry.status === 'modified') {
+    const { stdout: before } = await execFileAsync('git', ['show', 'HEAD:' + entry.filePath], {
+      cwd,
+      encoding: 'buffer',
+      maxBuffer: maxBytes,
+      timeout: 5000,
+    }).catch(() => ({ stdout: undefined }));
+    if (!before) return { ...emptyPatch(entry), truncated: true };
+    if (before.subarray(0, 8192).includes(0)) return { ...emptyPatch(entry), isBinary: true };
+    const patch = createTwoFilesPatch(
+      aPath,
+      bPath,
+      before.toString('utf8'),
+      text,
+      undefined,
+      undefined,
+      { timeout: 500 },
+    );
+    if (!patch) return { ...emptyPatch(entry), truncated: true };
+    return buildTrackedPatch(entry, { patch, isBinary: false, path: entry.filePath }, maxBytes);
+  }
   const rawLines = text.split('\n');
   const trailingEmpty = rawLines.length > 0 && rawLines.at(-1) === '';
   const lineCount = trailingEmpty ? rawLines.length - 1 : rawLines.length;
