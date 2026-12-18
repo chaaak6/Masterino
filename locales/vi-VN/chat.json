@@ -1197,6 +1197,7 @@
   "workingPanel.review.revert.confirm.title": "Hủy thay đổi trong tệp này?",
   "workingPanel.review.revert.failed": "Không thể hủy thay đổi: {{error}}",
   "workingPanel.review.revert.success": "Đã hủy thay đổi trong {{fileName}}",
+  "workingPanel.review.stagedDeletion": "Đã đưa vào vùng chờ xóa",
   "workingPanel.review.textDiff.disable": "Tắt so sánh văn bản nội tuyến",
   "workingPanel.review.textDiff.enable": "Bật so sánh văn bản nội tuyến",
   "workingPanel.review.title": "Xem xét",
