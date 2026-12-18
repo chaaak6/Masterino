@@ -83,6 +83,25 @@ describe('Agent workspace file panel', () => {
     runtime.agentDevice = undefined;
   });
 
+  it('does not start the file tree when collapsed or on another tab', () => {
+    runtime.local = true;
+    panel.showRightPanel = false;
+    Object.assign(workspace, { cwd: '/project', target: 'local' });
+    const { unmount } = render(<WorkingSidebar />);
+    expect(screen.queryByRole('status', { hidden: true })).toBeNull();
+    panel.showRightPanel = true;
+    panel.workingSidebarTab = 'resources';
+    workspace.cwd = '/next';
+    unmount();
+    const next = render(<WorkingSidebar />);
+    expect(screen.queryByRole('status', { hidden: true })).toBeNull();
+    panel.workingSidebarTab = 'files';
+    workspace.cwd = '/visible';
+    next.unmount();
+    render(<WorkingSidebar />);
+    expect(screen.getByRole('status')).toHaveTextContent('local: /visible');
+  });
+
   it.each([
     { showRightPanel: false, workingSidebarTab: 'files' },
     { showRightPanel: true, workingSidebarTab: 'resources' },

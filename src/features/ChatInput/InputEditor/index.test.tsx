@@ -219,7 +219,7 @@ vi.mock('./ReferTopic', () => ({ INSERT_REFER_TOPIC_COMMAND: 'insert-refer-topic
 vi.mock('./useLocalFileMention', () => ({
   useLocalFileMention: () => ({
     enableLocalFileMention: permission.localFiles,
-    searchLocalFiles: vi.fn(async () => []),
+    searchLocalFiles: vi.fn(async () => ({ items: [] })),
   }),
 }));
 vi.mock('./useMentionCategories', () => ({ useMentionCategories: () => [] }));

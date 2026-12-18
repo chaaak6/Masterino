@@ -115,7 +115,7 @@ const getAncestorIds = (filePath: string): string[] => {
 const Files = memo<FilesProps>(({ active = true, deviceId, workingDirectory }) => {
   const { t } = useTranslation('chat');
   const isRemote = !!deviceId;
-  const { data, isLoading, isValidating, mutate } = useProjectFiles(
+  const { data, error, isLoading, isValidating, mutate } = useProjectFiles(
     deviceId,
     active ? workingDirectory : undefined,
   );
@@ -253,7 +253,7 @@ const Files = memo<FilesProps>(({ active = true, deviceId, workingDirectory }) =
     [dirtyFilePaths, isRemote, openNode, setWorkingSidebarTab, t],
   );
 
-  const fileCount = data?.totalCount ?? entries.filter((e) => !e.isDirectory).length;
+  const fileCount = useMemo(() => entries.filter((e) => !e.isDirectory).length, [entries]);
   const isEmpty = nodes.length === 0;
 
   if (!data && isLoading) {
@@ -276,9 +276,22 @@ const Files = memo<FilesProps>(({ active = true, deviceId, workingDirectory }) =
           onClick={() => void mutate()}
         />
       </div>
+      {error && !isEmpty && (
+        <div role="alert" style={{ padding: '4px 14px' }}>
+          {t('workingPanel.files.failed')}
+        </div>
+      )}
+      {data?.truncated && (
+        <div role="status" style={{ padding: '4px 14px' }}>
+          {t('workingPanel.files.partial')}
+        </div>
+      )}
       {isEmpty ? (
         <Center flex={1} gap={8} paddingBlock={24}>
-          <Empty description={t('workingPanel.files.empty')} icon={FileIcon} />
+          <Empty
+            description={error ? t('workingPanel.files.failed') : t('workingPanel.files.empty')}
+            icon={FileIcon}
+          />
         </Center>
       ) : (
         <div className={styles.tree} style={treeStyleVars}>

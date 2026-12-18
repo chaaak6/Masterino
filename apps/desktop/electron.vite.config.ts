@@ -235,6 +235,10 @@ export default defineConfig({
       rolldownOptions: {
         input: {
           'index': path.resolve(__dirname, 'src/main/index.ts'),
+          'project-index-worker': path.resolve(
+            __dirname,
+            'src/main/modules/projectIndex/worker.ts',
+          ),
           'document-worker': path.resolve(
             __dirname,
             '../../packages/file-loaders/src/documents/worker.ts',

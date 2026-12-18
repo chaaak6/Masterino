@@ -49,6 +49,7 @@ export default {
   'permission.approval': 'Needs approval',
   'permission.disabled': 'Disabled \u2014 hidden from AI',
   'mention.noResults': 'No results',
+  'mention.partialFiles': 'Search results only include indexed files. Some files were skipped.',
   'mention.agent': 'Agent',
   'mention.member': 'Member',
   'mention.skill': 'Skill',

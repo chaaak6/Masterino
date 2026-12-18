@@ -3,6 +3,7 @@ import { createStaticStyles } from 'antd-style';
 import { PanelRightCloseIcon } from 'lucide-react';
 import { lazy, memo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { SWRConfig } from 'swr';
 
 import { DESKTOP_HEADER_ICON_SMALL_SIZE } from '@/const/layoutTokens';
 import { isDesktop } from '@/const/version';
@@ -18,6 +19,7 @@ import ProgressSection from './ProgressSection';
 import ResourcesSection from './ResourcesSection';
 import Review from './Review';
 
+const fileCache = { provider: () => new Map() };
 const ParamsSection = lazy(() => import('./ParamsSection'));
 
 const styles = createStaticStyles(({ css, cssVar }) => ({
@@ -103,7 +105,6 @@ const AgentWorkingSidebar = memo(() => {
     if (storedTab === 'resources') return 'resources';
     if (isHetero) return 'resources';
     if (reviewAvailable) return 'review';
-    if (filesAvailable) return 'files';
     return 'resources';
   };
   const activeTab: Tab = resolveActiveTab();
@@ -174,12 +175,13 @@ const AgentWorkingSidebar = memo(() => {
           )}
           {filesAvailable && (
             <Flexbox className={activeTab === 'files' ? styles.pane : styles.paneHidden}>
-              <Files
-                active={!!expanded && activeTab === 'files'}
-                deviceId={remoteDeviceId}
-                key={JSON.stringify([remoteDeviceId, workingDirectory])}
-                workingDirectory={workingDirectory}
-              />
+              <SWRConfig key={JSON.stringify([remoteDeviceId, workingDirectory])} value={fileCache}>
+                <Files
+                  active={!!expanded && activeTab === 'files'}
+                  deviceId={remoteDeviceId}
+                  workingDirectory={workingDirectory}
+                />
+              </SWRConfig>
             </Flexbox>
           )}
           <Flexbox
