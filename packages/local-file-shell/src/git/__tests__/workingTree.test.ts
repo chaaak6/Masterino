@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -123,6 +123,32 @@ it.each([false, true])(
       if (removed) expect(byFile.get('removed.txt')?.patch).toContain('+removed');
     } finally {
       await rm(cwd, { force: true, recursive: true });
+    }
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'isolates an unreadable replacement from neighboring paths',
+  async () => {
+    const cwd = await mkdtemp(path.join(tmpdir(), 'review-'));
+    const git = (...args: string[]) => execFileSync('git', args, { cwd });
+    try {
+      git('init', '-q');
+      for (const file of ['a.txt', 'b.txt', 'c.txt'])
+        await writeFile(path.join(cwd, file), 'original\n');
+      git('add', '.');
+      git('-c', 'user.name=QA', '-c', 'user.email=qa@example.invalid', 'commit', '-qm', 'base');
+      git('rm', '--cached', 'a.txt', 'b.txt', 'c.txt');
+      await rm(path.join(cwd, 'a.txt'));
+      await symlink('missing', path.join(cwd, 'a.txt'));
+      await writeFile(path.join(cwd, 'b.txt'), 'replacement\n');
+      const files = await getGitWorkingTreeFiles(cwd);
+      expect(files.modified).toContain('b.txt');
+      expect(files.deleted).toContain('c.txt');
+      const { patches } = await getGitWorkingTreePatches(cwd);
+      expect(patches.find((p) => p.filePath === 'b.txt')?.patch).toContain('+replacement');
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
     }
   },
 );

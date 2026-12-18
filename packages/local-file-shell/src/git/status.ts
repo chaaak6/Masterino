@@ -50,6 +50,29 @@ export const runGitCaptureStream = (
     });
   });
 
+/**
+ * Bounded `Promise.all` — runs at most `limit` async tasks at a time.
+ */
+export const mapWithConcurrency = async <T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> => {
+  const results: R[] = Array.from({ length: items.length });
+  let cursor = 0;
+  const workerCount = Math.min(limit, items.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (true) {
+        const idx = cursor++;
+        if (idx >= items.length) return;
+        results[idx] = await fn(items[idx]);
+      }
+    }),
+  );
+  return results;
+};
+
 export interface PatchEntry {
   filePath: string;
   indexOnly?: boolean;
@@ -94,20 +117,17 @@ export const readWorkingTreeEntries = async (dirPath: string): Promise<PatchEntr
 
   // git rm --cached leaves the original file on disk. Only a different blob
   // replaces the staged deletion with a single HEAD-to-disk modification.
-  for (let i = 0; i < recreated.length; i += 128) {
-    const paths = recreated.slice(i, i + 128);
-    const hashes = await runGitCaptureStream(dirPath, ['hash-object', '--', ...paths], 5000)
-      .then((result) => result.split('\n'))
-      .catch(() => []);
-    paths.forEach((filePath, j) => {
-      const modified = Boolean(hashes[j] && hashes[j] !== deleted.get(filePath));
-      entries.set(filePath, {
-        filePath,
-        isUntracked: modified,
-        stagedDeletion: true,
-        status: modified ? 'modified' : 'deleted',
-      });
+  await mapWithConcurrency(recreated, 8, async (filePath) => {
+    const hash = await runGitCaptureStream(dirPath, ['hash-object', '--', filePath], 5000)
+      .then((result) => result.trim())
+      .catch(() => undefined);
+    const modified = hash !== undefined && hash !== deleted.get(filePath);
+    entries.set(filePath, {
+      filePath,
+      isUntracked: modified,
+      stagedDeletion: true,
+      status: modified ? 'modified' : 'deleted',
     });
-  }
+  });
   return [...entries.values()];
 };

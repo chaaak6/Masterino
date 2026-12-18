@@ -7,7 +7,12 @@ import { createTwoFilesPatch } from 'diff';
 
 import { createLogger } from '../logger';
 import { getGitBranch } from './info';
-import { type PatchEntry, readWorkingTreeEntries, runGitCaptureStream } from './status';
+import {
+  mapWithConcurrency,
+  type PatchEntry,
+  readWorkingTreeEntries,
+  runGitCaptureStream,
+} from './status';
 import type {
   GitBranchDiffPatches,
   GitFileDiffStatus,
@@ -382,29 +387,6 @@ const fetchTrackedPatchPerFile = async (
     status: entry.status,
     truncated: false,
   };
-};
-
-/**
- * Bounded `Promise.all` — runs at most `limit` async tasks at a time.
- */
-const mapWithConcurrency = async <T, R>(
-  items: T[],
-  limit: number,
-  fn: (item: T) => Promise<R>,
-): Promise<R[]> => {
-  const results: R[] = Array.from({ length: items.length });
-  let cursor = 0;
-  const workerCount = Math.min(limit, items.length);
-  await Promise.all(
-    Array.from({ length: workerCount }, async () => {
-      while (true) {
-        const idx = cursor++;
-        if (idx >= items.length) return;
-        results[idx] = await fn(items[idx]);
-      }
-    }),
-  );
-  return results;
 };
 
 /**
