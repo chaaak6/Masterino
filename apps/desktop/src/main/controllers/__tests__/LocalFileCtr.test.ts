@@ -8,8 +8,8 @@ import { type App } from '@/core/App';
 
 import LocalFileCtr from '../LocalFileCtr';
 
-const { execaMock, ipcMainHandleMock, fetchMock } = vi.hoisted(() => ({
-  execaMock: vi.fn(),
+const { indexMock, ipcMainHandleMock, fetchMock } = vi.hoisted(() => ({
+  indexMock: vi.fn(),
   ipcMainHandleMock: vi.fn(),
   fetchMock: vi.fn(),
 }));
@@ -18,8 +18,8 @@ vi.mock('@/utils/net-fetch', () => ({
   netFetch: fetchMock,
 }));
 
-vi.mock('execa', () => ({
-  execa: execaMock,
+vi.mock('@/modules/projectIndex/client', () => ({
+  getDesktopProjectIndex: indexMock,
 }));
 
 vi.mock('fast-glob', () => ({ default: vi.fn() }));
@@ -806,92 +806,22 @@ describe('LocalFileCtr', () => {
     });
   });
 
-  describe('getProjectFileIndex', () => {
-    it('should build a project file index from git files', async () => {
-      execaMock
-        .mockResolvedValueOnce({ exitCode: 0, stdout: '/workspace/project' })
-        .mockResolvedValueOnce({
-          exitCode: 0,
-          stdout: 'src/index.ts\nsrc/components/Button.tsx',
-        })
-        .mockResolvedValueOnce({ exitCode: 0, stdout: 'tmp/local.ts' });
+  it('never falls back to the process directory or a tree listing for a mention', async () => {
+    await expect(localFileCtr.getProjectFileIndex({ query: 'file' })).rejects.toThrow('workspace');
+    await expect(
+      localFileCtr.getProjectFileIndex({ query: ' ', scope: '/project' }),
+    ).rejects.toThrow('query');
+    expect(indexMock).not.toHaveBeenCalled();
+  });
 
-      const result = await localFileCtr.getProjectFileIndex({ scope: '/workspace/project' });
-
-      expect(result.source).toBe('git');
-      expect(result.root).toBe('/workspace/project');
-      expect(result.entries).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            isDirectory: true,
-            path: '/workspace/project/src',
-            relativePath: 'src/',
-          }),
-          expect.objectContaining({
-            isDirectory: false,
-            path: '/workspace/project/src/index.ts',
-            relativePath: 'src/index.ts',
-          }),
-          expect.objectContaining({
-            isDirectory: false,
-            path: '/workspace/project/tmp/local.ts',
-            relativePath: 'tmp/local.ts',
-          }),
-        ]),
-      );
-      expect(result.totalCount).toBe(result.entries.length);
-    });
-
-    it('should fall back to glob when git indexing fails', async () => {
-      execaMock.mockResolvedValueOnce({ exitCode: 1, stdout: '' });
-      mockSearchService.glob.mockResolvedValue({
-        engine: 'fast-glob',
-        files: ['/workspace/project/src', '/workspace/project/src/index.ts'],
-        success: true,
-        total_files: 2,
-      });
-      vi.mocked(mockFsPromises.stat).mockImplementation(async (filePath: string) => ({
-        isDirectory: () => filePath === '/workspace/project/src',
-      }));
-
-      const result = await localFileCtr.getProjectFileIndex({ scope: '/workspace/project' });
-
-      expect(result.source).toBe('glob');
-      expect(result.entries).toEqual([
-        expect.objectContaining({
-          isDirectory: true,
-          path: '/workspace/project/src',
-          relativePath: 'src/',
-        }),
-        expect.objectContaining({
-          isDirectory: false,
-          path: '/workspace/project/src/index.ts',
-          relativePath: 'src/index.ts',
-        }),
-      ]);
-    });
-
-    it('should mark glob entries as files when stat fails', async () => {
-      execaMock.mockResolvedValueOnce({ exitCode: 1, stdout: '' });
-      mockSearchService.glob.mockResolvedValue({
-        engine: 'fast-glob',
-        files: ['/workspace/project/src/index.ts'],
-        success: true,
-        total_files: 1,
-      });
-      vi.mocked(mockFsPromises.stat).mockRejectedValue(new Error('missing'));
-
-      const result = await localFileCtr.getProjectFileIndex({ scope: '/workspace/project' });
-
-      expect(result.source).toBe('glob');
-      expect(result.entries).toEqual([
-        expect.objectContaining({
-          isDirectory: false,
-          path: '/workspace/project/src/index.ts',
-          relativePath: 'src/index.ts',
-        }),
-      ]);
-    });
+  it('uses the worker result root for preview and forwards the file mention query', async () => {
+    const result = { entries: [], root: '/project', source: 'git', totalCount: 0 };
+    indexMock.mockResolvedValueOnce(result);
+    expect(await localFileCtr.getProjectFileIndex({ scope: '/project/src', query: 'file' })).toBe(
+      result,
+    );
+    expect(indexMock).toHaveBeenCalledWith('/project/src', 'file', undefined);
+    expect(mockLocalFileProtocolManager.approveIndexedProjectRoot).toHaveBeenCalledWith('/project');
   });
 
   describe('handleGlobFiles', () => {

@@ -9,30 +9,45 @@ import { type Operation } from '../slices/operation/types';
 export const isCompressionOperationType = (type?: string) =>
   type === 'contextCompression' || type === 'generateSummary';
 
-export const getCompressionCandidateMessageIds = (messages: UIChatMessage[]) =>
-  messages
-    .filter((message) => message.role !== 'compressedGroup')
-    .map((message) => message.id)
-    .filter(Boolean);
+const rowAndToolIds = ({ id, tools }: Pick<UIChatMessage, 'id' | 'tools'>) => [
+  id,
+  ...(tools ?? []).flatMap((tool) => (tool.result_msg_id ? [tool.result_msg_id] : [])),
+];
 
-/** Persisted row IDs represented inside a compressed group, including nested tool results. */
-export const getCompressedMessageIds = (group: UIChatMessage): string[] => {
-  if (group.compressedMessageIds) return group.compressedMessageIds;
-  const ids: string[] = [];
-  for (const message of group.compressedMessages ?? []) {
-    ids.push(message.id);
-    for (const tool of message.tools ?? []) {
-      if (tool.result_msg_id) ids.push(tool.result_msg_id);
-    }
-    for (const child of message.children ?? []) {
-      ids.push(child.id);
-      for (const tool of child.tools ?? []) {
-        if (tool.result_msg_id) ids.push(tool.result_msg_id);
-      }
-    }
-  }
-  return ids;
+// The group shares its ID with the first assistant. Its other rows are hidden by the renderer.
+export const getRunMessageIds = (row: UIChatMessage) =>
+  (row.role === 'assistantGroup' || row.role === 'supervisor') && row.children?.length
+    ? row.children.flatMap(rowAndToolIds)
+    : [row.id];
+
+export const getRunCompressionIds = (
+  messages: readonly UIChatMessage[],
+  candidateIds?: readonly string[],
+) => {
+  const requested = candidateIds && new Set(candidateIds);
+  const sources = messages.filter(
+    ({ id, role }) =>
+      id && !id.startsWith('tmp_') && role !== 'system' && (!requested || requested.has(id)),
+  );
+  // History can reuse a checkpoint ending at an assistant without pending calls.
+  // Keep a trailing interrupted batch with the next turn when a complete prefix exists.
+  const end = sources.findLastIndex((row) => {
+    if (row.role === 'assistant') return !row.tools?.length;
+    const last = row.children?.at(-1);
+    return !!last && !last.tools?.length;
+  });
+  const prefix = end < 0 ? sources : sources.slice(0, end + 1);
+  return prefix.some(({ role }) => role !== 'compressedGroup')
+    ? [...new Set(prefix.flatMap(getRunMessageIds))]
+    : [];
 };
+
+export const getCompressedMessageIds = (group: UIChatMessage): string[] =>
+  group.compressedMessageIds ??
+  (group.compressedMessages ?? []).flatMap((message) => [
+    ...rowAndToolIds(message),
+    ...(message.children ?? []).flatMap(rowAndToolIds),
+  ]);
 
 export const createPendingCompressedGroup = ({
   agentId,

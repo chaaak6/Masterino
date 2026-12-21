@@ -35,14 +35,6 @@ export class AiModelActionImpl {
     await this.#get().refreshAiModelList();
   };
 
-  batchUpdateAiModels = async (models: AiProviderModelListItem[]): Promise<void> => {
-    const { activeAiProvider: id } = this.#get();
-    if (!id) return;
-
-    await aiModelService.batchUpdateAiModels(id, models);
-    await this.#get().refreshAiModelList();
-  };
-
   clearModelsByProvider = async (provider: string): Promise<void> => {
     await aiModelService.clearModelsByProvider(provider);
     await this.#get().refreshAiModelList();
@@ -56,33 +48,6 @@ export class AiModelActionImpl {
   createNewAiModel = async (data: CreateAiModelParams): Promise<void> => {
     await aiModelService.createAiModel(data);
     await this.#get().refreshAiModelList();
-  };
-
-  fetchRemoteModelList = async (providerId: string): Promise<void> => {
-    const { modelsService } = await import('@/services/models');
-
-    const data = await modelsService.getModels(providerId);
-    if (data) {
-      await this.#get().batchUpdateAiModels(
-        data.map((model) => ({
-          ...model,
-          abilities: {
-            files: model.files,
-            functionCall: model.functionCall,
-            imageOutput: model.imageOutput,
-            reasoning: model.reasoning,
-            search: model.search,
-            video: model.video,
-            vision: model.vision,
-          },
-          enabled: model.enabled || false,
-          source: 'remote',
-          type: model.type || 'chat',
-        })),
-      );
-
-      await this.#get().refreshAiModelList();
-    }
   };
 
   internal_toggleAiModelLoading = (id: string, loading: boolean): void => {

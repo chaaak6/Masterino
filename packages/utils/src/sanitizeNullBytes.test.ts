@@ -27,6 +27,21 @@ describe('sanitizeNullBytes', () => {
     expect(sanitizeNullBytes('montée')).toBe('montée');
   });
 
+  it('only strips real null bytes from top-level text', () => {
+    expect(sanitizeNullBytes('mont\0e9e \\u0000')).toBe('monte9e \\u0000');
+  });
+
+  it('preserves source escapes alongside real null bytes in JSON keys and values', () => {
+    const source = '中文 /\\u0000/g \\\\u0000 \\u0000e9';
+    const input = { 'k\0ey': [{ '\\u0000': source + '\0-mont\0e9e' }] };
+
+    expect(sanitizeNullBytes(input)).toEqual({ key: [{ '\\u0000': source + '-montée' }] });
+  });
+
+  it('does not silently turn an escaped source sequence into a newline', () => {
+    expect(sanitizeNullBytes({ code: '\\u0000n' })).toEqual({ code: '\\u0000n' });
+  });
+
   // --- object / jsonb ---
 
   it('should recover corrupted Unicode \\u0000XX → \\u00XX in objects', () => {

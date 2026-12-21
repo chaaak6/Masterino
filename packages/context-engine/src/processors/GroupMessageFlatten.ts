@@ -65,6 +65,7 @@ export class GroupMessageFlattenProcessor extends BaseProcessor {
             createdAt: message.createdAt,
             id: child.id,
             meta: message.meta,
+            metadata: child.metadata,
             role: 'assistant',
             updatedAt: message.updatedAt,
           };

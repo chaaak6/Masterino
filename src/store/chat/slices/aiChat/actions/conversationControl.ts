@@ -269,16 +269,15 @@ export class ConversationControlActionImpl {
       }
     });
 
-    // Restore editor state if it's the active session
-    if (contextKey === messageMapKey({ agentId: activeAgentId, topicId: activeTopicId })) {
-      // Find the latest sendMessage operation with editor state
-      for (const opId of [...operationIds].reverse()) {
-        const op = this.#get().operations[opId];
-        if (op && op.type === 'sendMessage' && op.metadata.inputEditorTempState) {
-          this.#get().mainInputEditor?.setJSONState(op.metadata.inputEditorTempState);
-          break;
-        }
-      }
+    if (targetTopicId !== activeTopicId) return;
+
+    // Only the latest send can own this draft. A later Stop must not replay it.
+    const latest = operationIds
+      .map((id) => this.#get().operations[id])
+      .findLast((op) => op?.type === 'sendMessage');
+    if (latest?.status === 'cancelled' && latest.metadata.inputEditorTempState) {
+      this.#get().mainInputEditor?.setJSONState(latest.metadata.inputEditorTempState);
+      this.#get().updateOperationMetadata(latest.id, { inputEditorTempState: null });
     }
   };
 

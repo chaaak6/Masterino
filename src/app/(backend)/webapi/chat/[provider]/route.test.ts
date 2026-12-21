@@ -2,6 +2,7 @@
 import { type LobeRuntimeAI } from '@lobechat/model-runtime';
 import { ModelRuntime } from '@lobechat/model-runtime';
 import { ChatErrorType } from '@lobechat/types';
+import { TRPCError } from '@trpc/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { auth } from '@/auth';
@@ -90,12 +91,16 @@ describe('POST handler', () => {
     );
   });
 
-  it('does not generate a summary for a stale operation revision', async () => {
+  it('uses the current authorized summary model when the assignment changes mid-run', async () => {
     vi.mocked(resolveServiceModel).mockResolvedValueOnce({
       model: 'published-id',
       provider: 'newapi',
       revision: '2:0',
     });
+    const chat = vi.fn().mockResolvedValue(new Response('summary'));
+    vi.mocked(initModelRuntimeFromDB).mockResolvedValue(
+      new ModelRuntime({ chat } as unknown as LobeRuntimeAI),
+    );
     const req = new Request('https://test.com', {
       body: JSON.stringify({ model: 'old-id' }),
       headers: {
@@ -107,8 +112,11 @@ describe('POST handler', () => {
 
     const response = await POST(req, { params: Promise.resolve({ provider: 'newapi' }) });
 
-    expect(response.status).toBe(400);
-    expect(initModelRuntimeFromDB).not.toHaveBeenCalled();
+    expect(await response.text()).toBe('summary');
+    expect(chat).toHaveBeenCalledWith(
+      expect.objectContaining({ model: 'published-id' }),
+      expect.anything(),
+    );
   });
 
   describe('init chat model', () => {
@@ -181,6 +189,22 @@ describe('POST handler', () => {
         user: 'test-user-id',
         signal: expect.anything(),
       });
+    });
+
+    it('returns 403 without retrying a revoked model', async () => {
+      const chat = vi.fn().mockRejectedValue(new TRPCError({ code: 'FORBIDDEN' }));
+      vi.mocked(initModelRuntimeFromDB).mockResolvedValue(
+        new ModelRuntime({ baseURL: 'abc', chat }),
+      );
+
+      const response = await POST(request, { params: Promise.resolve({ provider: 'newapi' }) });
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({
+        body: { code: 'FORBIDDEN', retryable: false },
+        errorType: ChatErrorType.Forbidden,
+      });
+      expect(chat).toHaveBeenCalledOnce();
     });
 
     it('should return an error response when chat completion fails', async () => {
@@ -263,7 +287,7 @@ describe('POST handler', () => {
           headers: new Headers(),
         });
       const mockParams = Promise.resolve({ provider: 'newapi' });
-      const mockChatResponse = new Response('ok');
+      const mockChatResponse = new Response('ok', { headers: { 'x-test': 'retry' }, status: 201 });
       const transientError = Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
       const mockRuntime: LobeRuntimeAI = {
         baseURL: 'abc',
@@ -278,7 +302,9 @@ describe('POST handler', () => {
 
       const response = await POST(request, { params: mockParams });
 
-      expect(response).toBe(mockChatResponse);
+      expect(response.status).toBe(201);
+      expect(response.headers.get('x-test')).toBe('retry');
+      expect(await response.text()).toBe('ok');
       expect(mockRuntime.chat).toHaveBeenCalledTimes(3);
       expect(createTraceOptions).toHaveBeenCalledTimes(3);
       expect(traceError).toHaveBeenCalledTimes(2);

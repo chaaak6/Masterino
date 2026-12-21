@@ -51,31 +51,49 @@ const projectProviderTextContent = (content: unknown): unknown => {
   });
 };
 
-const messagePayloadProjection = (message: CountContextTokensParams['messages'][number]) => ({
+type InputMessage = CountContextTokensParams['messages'][number];
+
+const projectOutput = (message: Pick<InputMessage, 'content' | 'reasoning' | 'tools'>) => ({
   content: projectProviderTextContent(message.content),
   reasoning: message.reasoning,
-  role: message.role,
-  toolCallId: message.tool_call_id,
-  tools:
-    message.role === 'assistant'
-      ? message.tools?.map((tool) => ({
-          apiName: tool.apiName,
-          arguments: tool.arguments,
-          id: tool.id,
-          thoughtSignature: tool.thoughtSignature,
-          type: tool.type,
-        }))
-      : undefined,
+  tools: message.tools?.map(({ apiName, arguments: args, id, thoughtSignature, type }) => ({
+    apiName,
+    arguments: args,
+    id,
+    thoughtSignature,
+    type,
+  })),
 });
+
+const messagePayloadProjection = (message: InputMessage) => {
+  const children =
+    message.role === 'assistantGroup' || message.role === 'supervisor'
+      ? message.children
+      : undefined;
+  return {
+    ...projectOutput(message),
+    children: children?.map(projectOutput),
+    role: message.role,
+    toolCallId: message.tool_call_id,
+    toolResults: children?.flatMap(
+      (child) =>
+        child.tools?.flatMap((tool) =>
+          tool.result ? [{ content: tool.result.content, id: tool.id }] : [],
+        ) ?? [],
+    ),
+  };
+};
 
 const fingerprintPayload = ({
   messages,
   providerMedia,
   tools,
-}: Pick<CountContextTokensParams, 'messages' | 'providerMedia' | 'tools'>): string =>
+}: Pick<CountContextTokensParams, 'providerMedia' | 'tools'> & {
+  messages: ReturnType<typeof messagePayloadProjection>[];
+}): string =>
   `ctx-v1-${Md5.hashStr(
     stableSerialize({
-      messages: messages.map(messagePayloadProjection),
+      messages,
       providerMedia: providerMedia?.map(({ estimatedTokens, id, messageId }) => ({
         estimatedTokens,
         id,
@@ -165,50 +183,48 @@ export const countContextTokens = ({
 }: CountContextTokensParams): ContextTokenAccounting => {
   const driftMultiplier = options?.driftMultiplier ?? DEFAULT_DRIFT_MULTIPLIER;
 
+  const projected = messages.map(messagePayloadProjection);
   const messageBreakdowns: MessageTokenBreakdown[] = messages.map((msg, index) => {
     const bySource: Partial<Record<TokenSourceType, number>> = {};
 
-    // Assistant fast-path: recorded usage covers content + tool_calls + reasoning
-    // produced by THIS turn's generation. Use it directly when available. Prefer
-    // the dedicated `usage` field, falling back to legacy `metadata.usage`.
+    // Folded rows have empty display text. Their usage already sums child outputs.
     const recordedOutputTokens =
-      msg.role === 'assistant'
+      msg.role === 'assistant' || msg.role === 'assistantGroup' || msg.role === 'supervisor'
         ? (msg.usage?.totalOutputTokens ?? msg.metadata?.usage?.totalOutputTokens)
         : undefined;
 
     if (recordedOutputTokens && recordedOutputTokens > 0) {
       bumpSource(bySource, 'content', recordedOutputTokens);
     } else {
-      // Per-field estimation
-      bumpSource(bySource, 'content', estimate(projectProviderTextContent(msg.content)));
-
-      // Tool calls: lobe stores these on `msg.tools` (NOT OpenAI's `tool_calls`)
-      // We project to what's actually sent: id + apiName + arguments + type.
-      // Skipping internal-only fields (intervention, source, executor, result_msg_id)
-      // which don't ship to the provider.
-      // Gemini's `thoughtSignature` is preserved by ToolCallProcessor and
-      // forwarded by the Google context builder — count it under its own
-      // bucket since it's provider-specific and can be sizeable on every call.
-      if (msg.role === 'assistant' && Array.isArray(msg.tools) && msg.tools.length > 0) {
-        let tcSum = 0;
-        let sigSum = 0;
-        for (const tc of msg.tools) {
-          tcSum += estimate(tc.id);
-          tcSum += estimate(tc.apiName);
-          tcSum += estimate(tc.arguments);
-          tcSum += estimate(tc.type);
-          sigSum += estimate(tc.thoughtSignature);
+      const row = projected[index];
+      // Interrupted groups may lack usage. Count the same assistant fields as flat rows.
+      for (const output of row.children?.length ? row.children : [row]) {
+        bumpSource(bySource, 'content', estimate(output.content));
+        const reasoning = output.reasoning;
+        bumpSource(
+          bySource,
+          'reasoning',
+          estimate(typeof reasoning === 'string' ? reasoning : reasoning?.content),
+        );
+        if (row.role !== 'assistant' && !row.children) continue;
+        for (const tool of output.tools ?? []) {
+          bumpSource(
+            bySource,
+            'toolCalls',
+            estimate(tool.id) +
+              estimate(tool.apiName) +
+              estimate(tool.arguments) +
+              estimate(tool.type),
+          );
+          bumpSource(bySource, 'thoughtSignature', estimate(tool.thoughtSignature));
         }
-        bumpSource(bySource, 'toolCalls', tcSum);
-        bumpSource(bySource, 'thoughtSignature', sigSum);
       }
+    }
 
-      // Reasoning trace (thinking-mode models echo this back next turn)
-      const reasoning = msg.reasoning;
-      if (reasoning) {
-        const reasoningContent = typeof reasoning === 'string' ? reasoning : reasoning.content;
-        bumpSource(bySource, 'reasoning', estimate(reasoningContent));
-      }
+    // Folded usage covers assistant output. Tool responses are separate model inputs.
+    for (const result of projected[index].toolResults ?? []) {
+      bumpSource(bySource, 'content', estimate(result.content));
+      bumpSource(bySource, 'toolCallId', estimate(result.id));
     }
 
     // tool_call_id is sent regardless of fast-path (it's on `tool` role messages,
@@ -258,7 +274,7 @@ export const countContextTokens = ({
     bySource,
     driftMultiplier,
     messages: messageBreakdowns,
-    payloadFingerprint: fingerprintPayload({ messages, providerMedia, tools }),
+    payloadFingerprint: fingerprintPayload({ messages: projected, providerMedia, tools }),
     rawTotal,
     tools: toolBreakdowns,
   };

@@ -6,10 +6,7 @@ import { AiProviderModel } from '@/database/models/aiProvider';
 import { AiInfraRepos } from '@/database/repositories/aiInfra';
 import { getServerGlobalConfig } from '@/server/globalConfig';
 import { KeyVaultsGateKeeper } from '@/server/modules/KeyVaultsEncrypt';
-import {
-  defaultCatalogSettings,
-  ModelCatalogRepository,
-} from '@/server/services/modelCatalog/repository';
+import { EffectiveModelCatalog } from '@/server/services/modelCatalog';
 import { type AiProviderDetailItem, type AiProviderRuntimeState } from '@/types/aiProvider';
 
 import { aiProviderRouter } from '../aiProvider';
@@ -51,11 +48,13 @@ describe('aiProviderRouter', () => {
   };
 
   beforeEach(() => {
-    vi.stubEnv('MASTERINO_MODEL_CATALOG_ENABLED', 'false');
     vi.clearAllMocks();
-    vi.spyOn(ModelCatalogRepository.prototype, 'settings').mockResolvedValue(
-      defaultCatalogSettings,
-    );
+    vi.spyOn(EffectiveModelCatalog.prototype, 'read').mockResolvedValue({
+      status: 'changed',
+      revision: 'initial',
+      models: [],
+      stale: false,
+    });
 
     vi.mocked(getServerGlobalConfig).mockReturnValue({
       aiProvider: {},
@@ -65,8 +64,7 @@ describe('aiProviderRouter', () => {
   });
 
   afterEach(() => {
-    vi.unstubAllEnvs();
-    vi.mocked(ModelCatalogRepository.prototype.settings).mockRestore();
+    vi.restoreAllMocks();
   });
 
   const createMockContext = () => ({
@@ -147,53 +145,71 @@ describe('aiProviderRouter', () => {
   });
 
   describe('getAiProviderRuntimeState', () => {
-    it.each([
-      ['newapi', 'chat'],
-      ['newapi', 'embedding'],
-      ['newapi', 'image'],
-      ['newapi', 'video'],
-      ['newapi', 'rerank'],
-      ['custom', 'chat'],
-    ])(
-      'projects stored tariffs for %s/%s before returning runtime state',
-      async (providerId, type) => {
-        const snapshot = {
-          version: 1,
-          currency: 'CNY',
-          source: 'aihub',
-          status: 'available',
-          scope: 'account',
-          group: 'vip',
-          groupRatio: 0.5,
-          exchangeRate: 7,
-          fetchedAt: '2026-09-08T00:00:00Z',
-          pricingVersion: 'private',
-          unreachableTier: true,
-          tiers: [{ rates: { input: 2, output: 8 } }],
-        };
+    it('redacts stored tariffs outside the managed provider', async () => {
+      const providerId = 'custom';
+      const type = 'chat';
+      const snapshot = {
+        version: 1,
+        currency: 'CNY',
+        source: 'aihub',
+        status: 'available',
+        scope: 'account',
+        group: 'vip',
+        groupRatio: 0.5,
+        exchangeRate: 7,
+        fetchedAt: '2026-09-08T00:00:00Z',
+        pricingVersion: 'private',
+        unreachableTier: true,
+        tiers: [{ rates: { input: 2, output: 8 } }],
+      };
+      vi.mocked(AiInfraRepos).prototype.getAiProviderRuntimeState = vi.fn().mockResolvedValue({
+        ...mockRuntimeState,
+        enabledAiModels: [
+          {
+            id: 'chat',
+            providerId,
+            type,
+            abilities: {},
+            settings: { aihubPricing: snapshot },
+          },
+        ],
+      });
+      const caller = aiProviderRouter.createCaller(createMockContext());
+      const result = await caller.getAiProviderRuntimeState({});
+      expect(result.enabledAiModels[0].settings?.aihubPricing).toEqual({
+        version: 1,
+        currency: 'CNY',
+        scope: 'account',
+        status: 'available',
+        stale: undefined,
+        displayRates: { input: { min: 2, max: 2 }, output: { min: 8, max: 8 } },
+      });
+      expect(snapshot.group).toBe('vip');
+    });
+    it.each([{ ids: ['added'] }, { ids: [] }])(
+      'replaces stale personal rows on startup, even for an empty grant set %#',
+      async ({ ids }) => {
+        const provider = { id: 'newapi', name: 'Aihub' };
+        const item = { type: 'chat' as const, providerId: 'newapi', enabled: true, abilities: {} };
         vi.mocked(AiInfraRepos).prototype.getAiProviderRuntimeState = vi.fn().mockResolvedValue({
           ...mockRuntimeState,
-          enabledAiModels: [
-            {
-              id: 'chat',
-              providerId,
-              type,
-              abilities: {},
-              settings: { aihubPricing: snapshot },
-            },
+          enabledAiProviders: [provider],
+          enabledAiModels: [{ ...item, id: 'revoked' }],
+        });
+        vi.mocked(EffectiveModelCatalog.prototype.read).mockResolvedValue({
+          status: 'changed',
+          revision: 'v2',
+          stale: false,
+          models: [
+            ...ids.map((id) => ({ ...item, id })),
+            { ...item, id: 'disabled', enabled: false },
           ],
         });
-        const caller = aiProviderRouter.createCaller(createMockContext());
-        const result = await caller.getAiProviderRuntimeState({});
-        expect(result.enabledAiModels[0].settings?.aihubPricing).toEqual({
-          version: 1,
-          currency: 'CNY',
-          scope: 'account',
-          status: 'available',
-          stale: undefined,
-          displayRates: { input: { min: 2, max: 2 }, output: { min: 8, max: 8 } },
-        });
-        expect(snapshot.group).toBe('vip');
+        const result = await aiProviderRouter
+          .createCaller(createMockContext())
+          .getAiProviderRuntimeState({});
+        expect(result.enabledAiModels.map((m) => m.id)).toEqual(ids);
+        expect(result.enabledChatAiProviders).toEqual(ids.length ? [provider] : []);
       },
     );
 
@@ -215,19 +231,6 @@ describe('aiProviderRouter', () => {
     });
 
     it('drops a retired model and its now-empty Aihub category even with descriptions disabled', async () => {
-      vi.mocked(ModelCatalogRepository.prototype.settings).mockResolvedValue({
-        ...defaultCatalogSettings,
-        availability: [
-          {
-            modelId: 'old-image',
-            retired: true,
-            updatedAt: '2026-11-27T00:00:00Z',
-            updatedBy: 'admin',
-            version: 1,
-          },
-        ],
-        availabilityVersion: 1,
-      });
       const retired = { id: 'old-image', enabled: true, providerId: 'newapi', type: 'image' };
       const stillEnabled = { ...retired, id: 'new-chat', type: 'chat' };
       const otherProvider = { ...retired, providerId: 'custom' };
@@ -241,10 +244,17 @@ describe('aiProviderRouter', () => {
         enabledImageAiProviders: [aihub, custom],
       });
 
+      vi.mocked(EffectiveModelCatalog.prototype.read).mockResolvedValue({
+        status: 'changed',
+        stale: false,
+        revision: 'availability',
+        availabilityVersion: 1,
+        models: [{ ...stillEnabled, type: 'chat', abilities: {} }],
+      });
       const caller = aiProviderRouter.createCaller(createMockContext());
       const result = await caller.getAiProviderRuntimeState({});
       expect(result.aihubAvailabilityVersion).toBe(1);
-      expect(result.enabledAiModels).toEqual([stillEnabled, otherProvider]);
+      expect(result.enabledAiModels).toEqual([otherProvider, { ...stillEnabled, abilities: {} }]);
       expect(result.enabledAiProviders).toEqual([aihub, custom]);
       expect(result.enabledChatAiProviders).toEqual([aihub]);
       expect(result.enabledImageAiProviders).toEqual([custom]);

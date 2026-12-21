@@ -77,21 +77,22 @@ export class MessageOptimisticUpdateActionImpl {
     try {
       const ctx = this.#get().internal_getConversationContext(context);
       const key = messageMapKey(ctx);
-      // A tool continuation appends to the current page. Replacing it with a full
-      // timeline reintroduces archived groups and loses the reader's position.
-      const continuation =
-        ctx.scope === 'main' &&
+      // Parallel tool receipts can arrive out of order. Each write owns only
+      // its placeholder, never the loaded page or another tool's result.
+      const appendOnly =
+        (!ctx.scope || ctx.scope === 'main') &&
         !!ctx.topicId &&
         !ctx.groupId &&
         !ctx.threadId &&
         !message.selectReply &&
-        message.role === 'assistant' &&
-        !!message.parentId &&
-        this.#get().dbMessagesMap[key]?.some(
-          (row) => row.id === message.parentId && row.role === 'tool',
-        );
+        (message.role === 'tool' ||
+          (message.role === 'assistant' &&
+            !!message.parentId &&
+            this.#get().dbMessagesMap[key]?.some(
+              (row) => row.id === message.parentId && row.role === 'tool',
+            )));
       const result = await messageService.createMessage(
-        continuation ? { ...message, includeTimelineSnapshot: false } : message,
+        appendOnly ? { ...message, includeTimelineSnapshot: false } : message,
       );
       if (message.attachments?.items.length)
         await bindLocalAttachmentMessage(
@@ -100,11 +101,11 @@ export class MessageOptimisticUpdateActionImpl {
           message.topicId ?? 'active',
         );
 
-      if (continuation) {
+      if (appendOnly) {
         // Older servers still send every row. Only reconcile our placeholder,
         // preserving pages and tool receipts that arrived during the request.
         const created = result.messages.find((row) => row.id === result.id);
-        if (!created) throw new Error('Missing persisted assistant continuation');
+        if (!created) throw new Error('Missing persisted message');
         const current = this.#get().dbMessagesMap[key] ?? [];
         const alreadyLoaded = current.some((row) => row.id === result.id);
         const next = alreadyLoaded

@@ -688,7 +688,11 @@ describe('MessageModel Create Tests', () => {
       await serverDB.insert(agents).values({ id: 'agent-commit-tool-result', userId });
     });
 
-    const createToolMessage = async (id: string) => {
+    const createToolMessage = async (
+      id: string,
+      apiName = 'runCommand',
+      args = '{"command":"pwd"}',
+    ) => {
       const parentMessageId = `parent_${id}`;
       await messageModel.create(
         {
@@ -703,8 +707,8 @@ describe('MessageModel Create Tests', () => {
         id,
         parentMessageId,
         toolCall: {
-          apiName: 'runCommand',
-          arguments: '{"command":"pwd"}',
+          apiName,
+          arguments: args,
           executor: 'client',
           identifier: 'lobe-local-system',
           source: 'builtin',
@@ -786,6 +790,47 @@ describe('MessageModel Create Tests', () => {
 
       expect(replay).toEqual({ disposition: 'existing', id });
     });
+
+    it.each([
+      { apiName: 'readFile', args: { path: 'index.html' } },
+      { apiName: 'writeFile', args: { content: "text.replace('\\u0000', '')" } },
+      { apiName: 'runCommand', args: { command: "echo '\\u0000'" } },
+    ])(
+      'preserves literal escapes through $apiName preparation, commit and replay',
+      async ({ apiName, args }) => {
+        const id = 'msg_escape_' + apiName;
+        const serialized = JSON.stringify(args);
+        await createToolMessage(id, apiName, serialized);
+        const content = 'const key = `${hostid}\\u0000${slot}`;';
+        const input: CommitToolResultInput = {
+          executionAttemptId: 'attempt_' + apiName,
+          id,
+          result: {
+            content,
+            metadata: { separator: '\\u0000' },
+            state: { lines: [content, 'a\0-b'] },
+            success: true,
+          },
+        };
+
+        await expect(messageModel.commitToolResult(input)).resolves.toEqual({
+          disposition: 'committed',
+          id,
+        });
+        await expect(messageModel.commitToolResult(input)).resolves.toEqual({
+          disposition: 'existing',
+          id,
+        });
+        expect(await messageModel.findById(id)).toMatchObject({
+          content,
+          metadata: { separator: '\\u0000' },
+        });
+        expect(await messageModel.findMessagePlugin(id)).toMatchObject({
+          arguments: serialized,
+          state: { lines: [content, 'a-b'] },
+        });
+      },
+    );
 
     it('sanitizes null bytes before fingerprinting and writing every result projection', async () => {
       const id = 'msg_commit_null_bytes';

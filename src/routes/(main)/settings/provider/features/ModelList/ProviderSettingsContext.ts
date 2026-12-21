@@ -6,7 +6,6 @@ export interface ProviderSettingsContextValue {
   showAddNewModel?: boolean;
   showClearModels?: boolean;
   showDeployName?: boolean;
-  showModelFetcher?: boolean;
 }
 
 export const ProviderSettingsContext = createContext<ProviderSettingsContextValue>({});

@@ -444,6 +444,33 @@ describe('NewApiService', () => {
     );
   });
 
+  it('requires the authorization bridge even when account reads use api mode', async () => {
+    vi.stubEnv('AIHUB_DATA_SOURCE', 'api');
+    vi.stubEnv('AIHUB_BRIDGE_URL', '');
+    vi.stubEnv('AIHUB_BRIDGE_TOKEN', '');
+    mocks.bindingStore.set('current-user', {
+      managedTokenId: 13,
+      newApiUserId: 17,
+      status: 'active',
+      userId: 'current-user',
+      encryptedAccessToken: null,
+    });
+    const listModels = vi.fn().mockResolvedValue([{ id: 'unverified' }]);
+    const service = new NewApiService({
+      client: { listModels } as any,
+      db: {} as any,
+      gateKeeper: createGateKeeper(),
+      userId: 'current-user',
+    });
+    try {
+      await expect(service.listCurrentAuthorizedModelIds()).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+      });
+      expect(listModels).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
   it('fails fast in bridge mode when the bridge read source is disabled', async () => {
     mocks.bindingStore.set('current-user', {
       encryptedAccessToken: null,

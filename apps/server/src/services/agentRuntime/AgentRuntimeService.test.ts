@@ -560,7 +560,7 @@ describe('AgentRuntimeService', () => {
     });
 
     it('wires structured context-window evidence to the persisted model catalog', async () => {
-      vi.mocked(getModelPropertyWithFallback).mockResolvedValueOnce(128_000);
+      vi.mocked(getModelPropertyWithFallback).mockClear();
       let capturedConfig: any;
       const serviceWithFactory = new AgentRuntimeService(mockDb, mockUserId, {
         agentFactory: (config) => {
@@ -605,6 +605,9 @@ describe('AgentRuntimeService', () => {
         operationId: 'test-operation-1',
         stepIndex: 1,
       });
+      // A builtin card with the same name must never shrink a managed window.
+      expect(getModelPropertyWithFallback).not.toHaveBeenCalled();
+      expect(capturedConfig.compressionConfig.maxWindowToken).toBeUndefined();
       await capturedConfig.onContextWindowObserved({
         contextWindowRejectionTokens: 32_000,
         modelId: 'company-chat',

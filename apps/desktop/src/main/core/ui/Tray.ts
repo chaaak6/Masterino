@@ -9,6 +9,7 @@ import type {
 import { app, Menu, nativeImage, Tray as ElectronTray } from 'electron';
 
 import { resourcesDir } from '@/const/dir';
+import { isMac } from '@/const/env';
 import { createLogger } from '@/utils/logger';
 
 import type { App } from '../App';
@@ -130,32 +131,40 @@ export class Tray {
       // Set default context menu
       this.setContextMenu();
 
-      // Left-click: deferred so a follow-up `double-click` can pre-empt it.
-      this._tray.on('click', () => {
-        logger.debug(`[${this.identifier}] Tray clicked`);
-        if (this._clickTimer) clearTimeout(this._clickTimer);
-        this._clickTimer = setTimeout(() => {
-          this._clickTimer = undefined;
-          this.onClick();
-        }, CLICK_DEBOUNCE_MS);
-      });
+      if (isMac) {
+        this._tray.setIgnoreDoubleClickEvents(true);
+        this._tray.on('click', (_event, bounds) => {
+          this.app.browserManager.toggleQuickChat(bounds);
+        });
+      } else {
+        // Left-click: deferred so a follow-up `double-click` can pre-empt it.
+        this._tray.on('click', () => {
+          logger.debug(`[${this.identifier}] Tray clicked`);
+          if (this._clickTimer) clearTimeout(this._clickTimer);
+          this._clickTimer = setTimeout(() => {
+            this._clickTimer = undefined;
+            this.onClick();
+          }, CLICK_DEBOUNCE_MS);
+        });
 
-      // Double-click (macOS / Windows): cancel the pending single-click and
-      // surface the main window instead.
-      this._tray.on('double-click', () => {
-        logger.debug(`[${this.identifier}] Tray double-clicked`);
-        if (this._clickTimer) {
-          clearTimeout(this._clickTimer);
-          this._clickTimer = undefined;
-        }
-        this.onDoubleClick();
-      });
+        // Double-click: cancel the pending single-click and
+        // surface the main window instead.
+        this._tray.on('double-click', () => {
+          logger.debug(`[${this.identifier}] Tray double-clicked`);
+          if (this._clickTimer) {
+            clearTimeout(this._clickTimer);
+            this._clickTimer = undefined;
+          }
+          this.onDoubleClick();
+        });
+      }
 
       // Right-click: pop the stored context menu manually so left-click stays
       // free (macOS would auto-open the menu on either button if we called
       // `_tray.setContextMenu`).
       this._tray.on('right-click', () => {
         logger.debug(`[${this.identifier}] Tray right-clicked`);
+        if (this._clickTimer) clearTimeout(this._clickTimer);
         if (this._contextMenu && this._tray) {
           this._tray.popUpContextMenu(this._contextMenu);
         }
@@ -204,13 +213,14 @@ export class Tray {
   }
 
   /**
-   * Handle tray click event — opens the Quick Composer overlay.
-   * Right-click opens the context menu (handled by Electron automatically).
+   * Non-macOS single click opens the Quick Composer overlay.
    */
   onClick() {
     logger.debug(`[${this.identifier}] Tray click → startSession`);
     try {
-      void this.app.screenCaptureManager.startSession();
+      void this.app.screenCaptureManager.startSession().catch((error) => {
+        logger.error('Failed to start capture session', error);
+      });
     } catch (error) {
       logger.error(`[${this.identifier}] Failed to start capture session:`, error);
     }

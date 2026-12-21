@@ -3,11 +3,13 @@ import { type LobeChatDatabase } from '@lobechat/database';
 import {
   agents,
   agentsToSessions,
+  chatGroups,
   files,
   messageGroups,
   messagePlugins,
   messages,
   sessions,
+  threads,
   topics,
   users,
 } from '@lobechat/database/schemas';
@@ -756,6 +758,81 @@ describe('MessageService Integration Tests', () => {
   });
 
   describe('finalizeCompression', () => {
+    it.each(['group', 'thread'] as const)(
+      'folds a previous summary on %s reload without leaking into main',
+      async (kind) => {
+        const topicId = 'shared-topic';
+        const scope = kind === 'thread' ? { threadId: 'branch' } : { groupId: 'room' };
+        await serverDB.insert(topics).values({ id: topicId, userId });
+        if (kind === 'thread')
+          await serverDB
+            .insert(threads)
+            .values({ id: 'branch', topicId, type: 'standalone', userId });
+        else await serverDB.insert(chatGroups).values({ id: 'room', userId });
+        const id = (i: number) => 'scoped-' + i;
+        await serverDB.insert(messages).values(
+          Array.from({ length: 5 }, (_, i) => ({
+            ...scope,
+            id: id(i),
+            role: i % 2 ? 'assistant' : 'user',
+            content: id(i),
+            createdAt: new Date(1700000000000 + i * 1000),
+            parentId: i ? id(i - 1) : null,
+            topicId,
+            userId,
+          })),
+        );
+        const service = new MessageService(serverDB, userId);
+        const params = { ...scope, topicId };
+        const first = await service.createCompressionGroup(topicId, [id(0), id(1)], params);
+        await service.finalizeCompression(first.messageGroupId, 'old', { ...params, agentId: '' });
+        const next = await service.createCompressionGroup(
+          topicId,
+          [first.messageGroupId, id(2), id(3)],
+          params,
+        );
+        await service.finalizeCompression(next.messageGroupId, 'merged', {
+          ...params,
+          agentId: '',
+        });
+        const timeline = await service.queryMessages(params);
+        expect(timeline.map((m) => m.content)).toEqual(['merged', id(4)]);
+        expect(timeline[0].compressedMessageIds).toEqual([id(0), id(1), id(2), id(3)]);
+        expect(await service.queryMessages({ topicId })).toEqual([]);
+      },
+    );
+
+    it('retains an excluded row between verified summary members across rolling compression', async () => {
+      const topicId = 'gap-topic';
+      const id = (i: number) => 'gap-' + i;
+      await serverDB.insert(topics).values({ id: topicId, userId });
+      await serverDB.insert(messages).values(
+        ['user', 'system', 'assistant', 'user', 'assistant', 'user'].map((role, i) => ({
+          id: id(i),
+          role,
+          content: id(i),
+          createdAt: new Date(1700000000000 + i * 1000),
+          parentId: i ? id(i - 1) : null,
+          topicId,
+          userId,
+        })),
+      );
+      const service = new MessageService(serverDB, userId);
+      const first = await service.createCompressionGroup(topicId, [id(0), id(2)]);
+      await service.finalizeCompression(first.messageGroupId, 'old', { topicId, agentId: '' });
+      const next = await service.createCompressionGroup(topicId, [
+        first.messageGroupId,
+        id(3),
+        id(4),
+      ]);
+      await service.finalizeCompression(next.messageGroupId, 'merged', { topicId, agentId: '' });
+      const history = async () =>
+        (await service.queryAgentMessages({ historyHeadId: id(5), topicId })).map((m) => m.content);
+      expect(await history()).toEqual([id(1), 'merged', id(5)]);
+      await service.updateMessage(id(0), { content: 'edited' }, {});
+      expect(await history()).toEqual(['edited', id(1), id(2), id(3), id(4), id(5)]);
+    });
+
     it('rolls a prior summary forward and restores originals if the prior coverage changes', async () => {
       const topicId = 'rolling-history';
       const id = (i: number) => `rolling-${i}`;
@@ -852,6 +929,55 @@ describe('MessageService Integration Tests', () => {
         id(4),
         id(5),
       ]);
+    });
+
+    it.each([
+      ['assistant', 'tool-z'],
+      ['assistant', 'call'],
+      ['user', 'call'],
+      ['user', 'tool-a'],
+    ])('reuses parallel results before %s resumes from %s', async (role, parent) => {
+      const topicId = 'parallel-tools-checkpoint';
+      const service = new MessageService(serverDB, userId);
+      await serverDB.insert(topics).values({ id: topicId, userId });
+      const turn = [
+        ['q', 'user', null],
+        ['call', 'assistant', 'q'],
+        ['tool-z', 'tool', 'call'],
+        ['tool-a', 'tool', 'call'],
+        ...(role === 'user' ? [['followup', 'user', parent]] : []),
+        ['answer', 'assistant', role === 'user' ? 'followup' : parent],
+        ['next', 'user', 'answer'],
+      ] as const;
+      await serverDB.insert(messages).values(
+        turn.map(([id, role, parentId], i) => ({
+          id,
+          role,
+          parentId,
+          topicId,
+          userId,
+          content: id,
+          tools: id === 'call' ? [{ id: 'z' }, { id: 'a' }] : null,
+          createdAt: new Date(Date.UTC(2026, 0, 1) + (i === 3 ? 2 : i) * 1000),
+        })),
+      );
+      const staged = await service.createCompressionGroup(
+        topicId,
+        turn.slice(0, -1).map(([id]) => id),
+      );
+      await service.finalizeCompression(
+        staged.messageGroupId,
+        'Both tools finished',
+        { agentId: 'unused', topicId },
+        false,
+      );
+      for (const historyHeadId of ['next', undefined]) {
+        const history = await service.queryAgentMessages({ topicId, historyHeadId });
+        expect(
+          history.map(({ content }) => content),
+          historyHeadId ?? 'no head',
+        ).toEqual(['Both tools finished', 'next']);
+      }
     });
 
     it('reuses only the summary covered by the explicitly selected answer', async () => {

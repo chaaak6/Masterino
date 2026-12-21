@@ -4,6 +4,7 @@ import { parseExceededContextWindowError } from '@lobechat/agent-runtime';
 import { type ChatCompletionErrorPayload } from '@lobechat/model-runtime';
 import { AGENT_RUNTIME_ERROR_SET } from '@lobechat/model-runtime';
 import { ChatErrorType } from '@lobechat/types';
+import { TRPCError } from '@trpc/server';
 
 import { checkAuth } from '@/app/(backend)/middleware/auth';
 import { AiModelModel } from '@/database/models/aiModel';
@@ -23,9 +24,7 @@ import {
   runWithTransientRetry,
 } from './resilience';
 
-// If user don't use fluid compute, will build  failed
-// this enforce user to enable fluid compute
-export const maxDuration = 300;
+export const maxDuration = 1800;
 
 export const POST = checkAuth(async (req: Request, { params, userId, serverDB }) => {
   let provider = (await params)!.provider!;
@@ -71,6 +70,7 @@ export const POST = checkAuth(async (req: Request, { params, userId, serverDB })
       const expectedRevision = req.headers.get('X-Masterino-Service-Revision');
       if (
         expectedRevision &&
+        !(task === 'historyCompress' && selected) &&
         (selected?.revision !== expectedRevision || data.model !== selected.model)
       ) {
         return createErrorResponse(ChatErrorType.BadRequest, {
@@ -163,7 +163,9 @@ export const POST = checkAuth(async (req: Request, { params, userId, serverDB })
       : await execute();
   } catch (e) {
     const {
-      errorType = ChatErrorType.InternalServerError,
+      errorType = e instanceof TRPCError && e.code === 'FORBIDDEN'
+        ? ChatErrorType.Forbidden
+        : ChatErrorType.InternalServerError,
       error: errorContent,
       ...res
     } = e as ChatCompletionErrorPayload;

@@ -125,13 +125,19 @@ export const modelCatalogRouter = router({
       }),
     );
   }),
-  discover: manage.input(userIdInput.optional()).query(({ ctx, input }) => {
-    if (!input?.userId) return new NewApiBridgeClient().listAvailableModelIds();
-    return new NewApiService({
-      db: ctx.serverDB,
-      userId: input.userId,
-    }).listCurrentAuthorizedModelIds();
-  }),
+  discover: manage
+    .input(userIdInput.extend({ serviceOnly: z.boolean().optional() }).optional())
+    .query(async ({ ctx, input }) => {
+      if (input?.serviceOnly)
+        return [
+          ...(await new ServiceModelAssignments(ctx.serverDB).available(input.userId)).keys(),
+        ];
+      if (!input?.userId) return new NewApiBridgeClient().listAvailableModelIds();
+      return new NewApiService({
+        db: ctx.serverDB,
+        userId: input.userId,
+      }).listCurrentAuthorizedModelIds();
+    }),
   history: manage
     .input(z.object({ modelId }))
     .query(({ ctx, input }) => ctx.catalog.history(input.modelId)),

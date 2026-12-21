@@ -180,6 +180,7 @@ export const createMentionMenu = (
             <SearchView
               activeKey={activeKey}
               options={visibleItems}
+              partialFiles={stateRef.current.partialFiles}
               onSelectItem={handleSelectItem}
             />
           )}

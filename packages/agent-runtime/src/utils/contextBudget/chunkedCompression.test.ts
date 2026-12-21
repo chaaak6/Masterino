@@ -68,6 +68,13 @@ describe('compressContextHierarchically', () => {
     expect(JSON.stringify(result.group)).not.toContain('provider secret');
   });
 
+  it('propagates cancellation without attempting the next chunk or authorizing a fallback call', async () => {
+    const cancelled = new DOMException('Stop', 'AbortError');
+    const summarize = vi.fn().mockRejectedValue(cancelled);
+    await expect(compressContextHierarchically({ ...common, summarize })).rejects.toBe(cancelled);
+    expect(summarize).toHaveBeenCalledOnce();
+  });
+
   it('returns a visible skipped outcome when there are no candidates', async () => {
     const result = await compressContextHierarchically({
       ...common,

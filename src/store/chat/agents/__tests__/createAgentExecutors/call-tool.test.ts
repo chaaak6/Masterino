@@ -5,7 +5,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { LOADING_FLAT } from '@/const/message';
 import { messageService } from '@/services/message';
-import { type OperationCancelContext } from '@/store/chat/slices/operation/types';
 
 import { createAssistantMessage, createCallToolInstruction, createMockStore } from './fixtures';
 import { createInitialState, createTestContext, executeWithMockContext } from './helpers';
@@ -893,14 +892,17 @@ describe('call_tool executor', () => {
     });
 
     it('should stop before local execution when the root operation is cancelled during prepare', async () => {
-      const mockStore = createMockStore();
+      const mockStore = createMockStore({ optimisticUpdateToolMessage: vi.fn() });
       const context = createTestContext();
       mockStore.dbMessagesMap[context.messageKey] = [createAssistantMessage()];
 
-      vi.mocked(messageService.ensureToolMessage).mockImplementationOnce(async ({ id }) => {
-        mockStore.cancelOperation(context.operationId, 'root cancelled during prepare');
-        return { disposition: 'created', id };
-      });
+      vi.mocked(messageService.ensureToolMessage).mockImplementationOnce(
+        async ({ id }, options) => {
+          mockStore.cancelOperation(context.operationId, 'root cancelled during prepare');
+          options?.signal?.throwIfAborted();
+          return { disposition: 'created', id };
+        },
+      );
 
       await expect(
         executeWithMockContext({
@@ -911,6 +913,13 @@ describe('call_tool executor', () => {
           context,
         }),
       ).rejects.toMatchObject({ name: 'AbortError' });
+      expect(mockStore.optimisticUpdateToolMessage).toHaveBeenCalledTimes(1);
+      expect(mockStore.optimisticUpdateToolMessage).toHaveBeenCalledWith(
+        vi.mocked(messageService.ensureToolMessage).mock.calls[0][0].id,
+        { content: 'Tool execution was cancelled by user.', intervention: { status: 'aborted' } },
+        expect.objectContaining({ operationId: expect.any(String) }),
+        { returnUpdatedMessage: true },
+      );
 
       expect(messageService.ensureToolMessage).toHaveBeenCalledTimes(1);
       expect(mockStore.internal_executeDifferentTypePlugin).not.toHaveBeenCalled();
@@ -987,65 +996,6 @@ describe('call_tool executor', () => {
   });
 
   describe('Cancel Handler Behavior', () => {
-    it('should register cancel handler for createToolMessage operation', async () => {
-      // Given
-      const mockStore = createMockStore();
-      const context = createTestContext();
-
-      const assistantMessage = createAssistantMessage();
-      mockStore.dbMessagesMap[context.messageKey] = [assistantMessage];
-
-      const instruction = createCallToolInstruction();
-      const state = createInitialState();
-
-      // When
-      await executeWithMockContext({
-        executor: 'call_tool',
-        instruction,
-        state,
-        mockStore,
-        context,
-      });
-
-      // Then
-      expect(mockStore.onOperationCancel).toHaveBeenCalledTimes(2);
-
-      const createToolMsgOpId = (mockStore.startOperation as Mock).mock.results[1].value
-        .operationId;
-      expect(mockStore.onOperationCancel).toHaveBeenCalledWith(
-        createToolMsgOpId,
-        expect.any(Function),
-      );
-    });
-
-    it('should register cancel handler for executeToolCall operation', async () => {
-      // Given
-      const mockStore = createMockStore();
-      const context = createTestContext();
-
-      const assistantMessage = createAssistantMessage();
-      mockStore.dbMessagesMap[context.messageKey] = [assistantMessage];
-
-      const instruction = createCallToolInstruction();
-      const state = createInitialState();
-
-      // When
-      await executeWithMockContext({
-        executor: 'call_tool',
-        instruction,
-        state,
-        mockStore,
-        context,
-      });
-
-      // Then
-      const executeToolOpId = (mockStore.startOperation as Mock).mock.results[2].value.operationId;
-      expect(mockStore.onOperationCancel).toHaveBeenCalledWith(
-        executeToolOpId,
-        expect.any(Function),
-      );
-    });
-
     it('should project retry attempts onto preparation and result-sync operations', async () => {
       // Given
       const mockStore = createMockStore();
@@ -2070,80 +2020,61 @@ describe('call_tool executor', () => {
       expect(mockStore.internal_invokeDifferentTypePlugin).not.toHaveBeenCalled();
     });
 
-    it('should handle executeToolCall cancellation and update message to aborted state', async () => {
-      // Given
-      const mockStore = createMockStore();
+    it('finishes the same result on stop during backoff without executing the tool again', async () => {
+      const mockStore = createMockStore({ optimisticUpdateToolMessage: vi.fn() });
       const context = createTestContext();
+      mockStore.dbMessagesMap[context.messageKey] = [createAssistantMessage()];
+      const commit = vi.mocked(messageService.commitToolResult);
+      commit
+        .mockImplementationOnce(async () => {
+          setTimeout(() => mockStore.cancelOperation(context.operationId), 0);
+          throw Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
+        })
+        .mockImplementationOnce(async ({ id }) => ({ disposition: 'committed', id }));
 
-      const assistantMessage = createAssistantMessage();
-      mockStore.dbMessagesMap[context.messageKey] = [assistantMessage];
+      await expect(
+        executeWithMockContext({
+          executor: 'call_tool',
+          instruction: createCallToolInstruction(),
+          state: createInitialState(),
+          mockStore,
+          context,
+        }),
+      ).rejects.toMatchObject({ name: 'AbortError' });
 
-      const toolCall: ChatToolPayload = {
-        id: 'tool_exec_cancel',
-        identifier: 'slow-tool',
-        apiName: 'slow-operation',
-        arguments: JSON.stringify({ delay: 5000 }),
-        type: 'default',
-      };
+      await vi.waitFor(() => expect(commit).toHaveBeenCalledTimes(2));
+      expect(commit.mock.calls[1]).toEqual(commit.mock.calls[0]);
+      expect(mockStore.internal_invokeDifferentTypePlugin).toHaveBeenCalledOnce();
+      expect(mockStore.optimisticUpdateToolMessage).not.toHaveBeenCalled();
+    });
 
-      const instruction = createCallToolInstruction(toolCall);
-      const state = createInitialState();
-
-      // Track cancel handler registration
-      let executeToolCancelHandler:
-        | ((context: OperationCancelContext) => void | Promise<void>)
-        | undefined;
-      const originalOnOperationCancel = mockStore.onOperationCancel;
-      mockStore.onOperationCancel = vi.fn(
-        (opId: string, handler: (context: OperationCancelContext) => void | Promise<void>) => {
-          const op = mockStore.operations[opId];
-          if (op?.type === 'executeToolCall') {
-            executeToolCancelHandler = handler;
-          }
-          return originalOnOperationCancel(opId, handler);
-        },
-      );
-
-      // When
-      await executeWithMockContext({
-        executor: 'call_tool',
-        instruction,
-        state,
-        mockStore,
-        context,
+    it('keeps an already submitted tool result when stopped during its acknowledgement', async () => {
+      const mockStore = createMockStore({ optimisticUpdateToolMessage: vi.fn() });
+      const context = createTestContext();
+      mockStore.dbMessagesMap[context.messageKey] = [createAssistantMessage()];
+      vi.mocked(messageService.commitToolResult).mockImplementationOnce(async ({ id }, options) => {
+        mockStore.cancelOperation(context.operationId);
+        options?.signal?.throwIfAborted();
+        return { disposition: 'committed', id };
       });
 
-      // Then
-      expect(executeToolCancelHandler).toBeDefined();
+      await expect(
+        executeWithMockContext({
+          executor: 'call_tool',
+          instruction: createCallToolInstruction(),
+          state: createInitialState(),
+          mockStore,
+          context,
+        }),
+      ).rejects.toMatchObject({ name: 'AbortError' });
 
-      // Verify cancel handler updates message correctly
-      if (executeToolCancelHandler) {
-        await executeToolCancelHandler({
-          operationId: 'exec-op-id',
-          type: 'executeToolCall',
-          reason: 'user_cancelled',
-        });
-
-        // Should update message content
-        expect(mockStore.optimisticUpdateMessageContent).toHaveBeenCalledWith(
-          expect.any(String),
-          'Tool execution was cancelled by user.',
-          undefined,
-          expect.objectContaining({ operationId: expect.any(String) }),
-        );
-
-        // Should update plugin intervention status
-        expect(mockStore.optimisticUpdateMessagePlugin).toHaveBeenCalledWith(
-          expect.any(String),
-          { intervention: { status: 'aborted' } },
-          expect.objectContaining({ operationId: expect.any(String) }),
-        );
-      }
+      expect(messageService.commitToolResult).toHaveBeenCalledTimes(1);
+      expect(mockStore.optimisticUpdateToolMessage).not.toHaveBeenCalled();
     });
 
     it('should skip completion when tool execution finishes after operation was cancelled', async () => {
       // Given
-      const mockStore = createMockStore();
+      const mockStore = createMockStore({ optimisticUpdateToolMessage: vi.fn() });
       const context = createTestContext();
 
       const assistantMessage = createAssistantMessage();
@@ -2197,6 +2128,13 @@ describe('call_tool executor', () => {
           context,
         }),
       ).rejects.toMatchObject({ name: 'AbortError' });
+      expect(mockStore.optimisticUpdateToolMessage).toHaveBeenCalledTimes(1);
+      expect(mockStore.optimisticUpdateToolMessage).toHaveBeenCalledWith(
+        vi.mocked(messageService.ensureToolMessage).mock.calls[0][0].id,
+        { content: 'Tool execution was cancelled by user.', intervention: { status: 'aborted' } },
+        expect.objectContaining({ operationId: expect.any(String) }),
+        { returnUpdatedMessage: true },
+      );
 
       expect(mockStore.internal_invokeDifferentTypePlugin).toHaveBeenCalled();
       // Should not have completed the executeToolCall operation (because it was aborted)

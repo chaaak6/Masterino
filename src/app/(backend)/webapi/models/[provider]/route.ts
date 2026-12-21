@@ -3,8 +3,7 @@ import { NextResponse } from 'next/server';
 
 import { checkAuth } from '@/app/(backend)/middleware/auth';
 import { initModelRuntimeFromDB } from '@/server/modules/ModelRuntime';
-import { filterAihubModels } from '@/server/services/modelCatalog/availability';
-import { ModelCatalogRepository } from '@/server/services/modelCatalog/repository';
+import { createEffectiveModelCatalog } from '@/server/services/modelCatalog';
 import { createErrorResponse } from '@/utils/errorResponse';
 
 import { resolveValidWorkspaceIdFromRequest } from '../../_utils/workspace';
@@ -25,6 +24,13 @@ export const GET = checkAuth(async (req, { params, userId, serverDB }) => {
   const provider = (await params)!.provider!;
 
   try {
+    if (provider === 'newapi') {
+      const catalog = await createEffectiveModelCatalog(serverDB, userId).read(undefined, false);
+      if (catalog.status !== 'changed') throw new Error('Model catalog unavailable');
+      return NextResponse.json(
+        catalog.models.map(({ abilities, ...model }) => ({ ...model, ...abilities })),
+      );
+    }
     const workspaceId = await resolveValidWorkspaceIdFromRequest({ req, serverDB, userId });
 
     // Read user's provider config from database
@@ -32,13 +38,7 @@ export const GET = checkAuth(async (req, { params, userId, serverDB }) => {
       allowEnvironmentFallback: false,
     });
 
-    const models = await agentRuntime.models();
-    const list =
-      provider === 'newapi' && models
-        ? filterAihubModels(models, await new ModelCatalogRepository(serverDB).settings())
-        : models;
-
-    return NextResponse.json(list);
+    return NextResponse.json(await agentRuntime.models());
   } catch (e) {
     return createModelListErrorResponse(provider, e);
   }

@@ -6,7 +6,7 @@ import { createChatStoreToolCallMessageAdapter } from './adapters/chatStoreMessa
 import { createChatStoreToolCallOperationAdapter } from './adapters/chatStoreOperationAdapter';
 import { createChatStoreToolExecutorAdapter } from './adapters/chatStoreToolExecutorAdapter';
 import { createDefaultToolCallRetryPolicy } from './retryPolicy';
-import { ToolCallLifecycle, type ToolCallOperationRecord } from './ToolCallLifecycle';
+import { ToolCallLifecycle } from './ToolCallLifecycle';
 
 export const createChatStoreToolCallLifecycle = (input: {
   approvalMode?: ExecutionApprovalMode;
@@ -14,13 +14,10 @@ export const createChatStoreToolCallLifecycle = (input: {
   get: () => ChatStore;
   messageAgentId?: string;
   messageGroupId?: string;
-  onOperationStart?: (operation: ToolCallOperationRecord) => void;
 }) =>
   new ToolCallLifecycle({
     executor: createChatStoreToolExecutorAdapter(input.get),
     messages: createChatStoreToolCallMessageAdapter(input),
-    operations: createChatStoreToolCallOperationAdapter(input.get, {
-      onStart: input.onOperationStart,
-    }),
+    operations: createChatStoreToolCallOperationAdapter(input.get),
     retry: createDefaultToolCallRetryPolicy(),
   });

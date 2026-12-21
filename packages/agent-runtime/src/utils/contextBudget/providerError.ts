@@ -30,7 +30,7 @@ const recordsInErrorChain = (error: unknown): Record<string, unknown>[] => {
   for (let depth = 0; depth < 5 && current && typeof current === 'object'; depth += 1) {
     const record = current as Record<string, unknown>;
     records.push(record);
-    current = record.cause ?? record.error;
+    current = record.cause ?? record.error ?? record.body;
   }
 
   return records;
@@ -66,14 +66,18 @@ export const parseExceededContextWindowError = (
   let isContextError = false;
 
   for (const record of records) {
-    const code = record.code ?? record.type ?? record.name;
+    if (Number(record.code) === 429003 || Number(record.status) === 429) return;
+    const code = record.errorType ?? record.code ?? record.type ?? record.name;
     if (typeof code === 'string' && CONTEXT_ERROR_CODES.has(code)) isContextError = true;
 
     if (typeof record.message === 'string') {
+      if (/\bTPM\b|tokens per minute/i.test(record.message)) return;
       messages.push(record.message);
       if (
         /maximum context length/i.test(record.message) ||
-        /context.{0,32}(?:exceed|too (?:large|long)|maximum|limit|window)/i.test(record.message)
+        /(?:context|prompt tokens).{0,48}(?:exceed|too (?:large|long)|maximum|limit)|exceed.{0,32}context (?:window|length)/i.test(
+          record.message,
+        )
       ) {
         isContextError = true;
       }

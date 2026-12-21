@@ -7,6 +7,8 @@ import { useBindWorkspaceOnce } from '@/features/ChatInput/ControlBar/useBindWor
 import { useWorkspaceBindingIntentConfirmation } from '@/features/ChatInput/ControlBar/useWorkspaceBindingIntentConfirmation';
 import { ChatInput } from '@/features/Conversation';
 import { contextSelectors, useConversationStore } from '@/features/Conversation/store';
+import CaptureButton from '@/features/Electron/QuickChat/CaptureButton';
+import { isQuickChat } from '@/features/Electron/QuickChat/isQuickChat';
 import { useEffectiveWorkspace } from '@/hooks/useEffectiveWorkspace';
 import { useModelSupportImageOutput } from '@/hooks/useModelSupportImageOutput';
 import { useAgentStore } from '@/store/agent';
@@ -58,6 +60,7 @@ const MainChatInput = memo(() => {
         isConfigLoading={isAgentConfigLoading}
         leftActions={leftActions}
         rightActions={rightActions}
+        sendAreaPrefix={isQuickChat() ? <CaptureButton /> : undefined}
         onBeforeSend={confirmWorkspaceBinding}
         {...(isDevMode
           ? { sendMenu: { items: sendMenuItems } }

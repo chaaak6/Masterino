@@ -49,6 +49,6 @@ export const resolveEffectiveContextWindow = ({
   return {
     source: 'assumed',
     warnings: [WINDOW_UNKNOWN_WARNING],
-    windowTokens: ASSUMED_CONTEXT_WINDOW_TOKENS,
+    windowTokens: providerId === 'newapi' ? 1_000_000 : ASSUMED_CONTEXT_WINDOW_TOKENS,
   };
 };

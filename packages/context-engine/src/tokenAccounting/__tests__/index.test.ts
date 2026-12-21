@@ -145,6 +145,56 @@ describe('countContextTokens', () => {
       expect(r.messages[0].total).toBe(r.messages[0].bySource.content);
     });
 
+    it.each(['assistantGroup', 'supervisor'] as const)(
+      'counts the aggregated output of a folded %s once, even with empty display text',
+      (role) => {
+        const row = mkMsg({ role, usage: { totalOutputTokens: 36000 } });
+        expect(countContextTokens({ messages: [row] }).rawTotal).toBe(36000);
+      },
+    );
+
+    it.each(['assistantGroup', 'supervisor'] as const)(
+      'includes tool results exactly once when folding history into a %s',
+      (role) => {
+        const usage = { totalOutputTokens: 120 };
+        const tool = {
+          apiName: 'readFile',
+          arguments: '{}',
+          id: 'call-1',
+          identifier: 'files',
+          type: 'builtin' as const,
+        };
+        const content = '结算金额 3245 元。'.repeat(250);
+        const folded = (text: string) =>
+          countContextTokens({
+            messages: [
+              mkMsg({
+                role,
+                usage,
+                children: [
+                  {
+                    content: '正在核验',
+                    id: 'child',
+                    tools: [{ ...tool, result: { content: text, id: 'result' } }],
+                    usage,
+                  },
+                ],
+              }),
+            ],
+          });
+        const flat = countContextTokens({
+          messages: [
+            mkMsg({ role: 'assistant', tools: [tool], usage }),
+            mkMsg({ role: 'tool', content, tool_call_id: tool.id }),
+          ],
+        });
+
+        expect(folded(content).bySource).toEqual(flat.bySource);
+        expect(folded(content).messages[0].total).toBe(flat.rawTotal);
+        expect(folded(content).payloadFingerprint).not.toBe(folded('edited').payloadFingerprint);
+      },
+    );
+
     it('uses recorded usage.totalOutputTokens for assistant when present', () => {
       const r = countContextTokens({
         messages: [
@@ -521,3 +571,29 @@ describe('countContextTokens', () => {
     });
   });
 });
+
+it.each(['assistantGroup', 'supervisor'] as const)(
+  'counts interrupted %s children without usage, including their arguments',
+  (role) => {
+    const child = {
+      id: 'child',
+      content: 'answer',
+      reasoning: { content: 'reason' },
+      tools: [
+        {
+          apiName: 'read',
+          arguments: 'file'.repeat(300),
+          id: 'call',
+          identifier: 'files',
+          type: 'builtin' as const,
+          thoughtSignature: 'signature',
+        },
+      ],
+    };
+    const folded = (content: string) =>
+      countContextTokens({ messages: [mkMsg({ role, children: [{ ...child, content }] })] });
+    const flat = countContextTokens({ messages: [mkMsg({ ...child, role: 'assistant' })] });
+    expect(folded(child.content).bySource).toEqual(flat.bySource);
+    expect(folded('edited').payloadFingerprint).not.toBe(folded(child.content).payloadFingerprint);
+  },
+);

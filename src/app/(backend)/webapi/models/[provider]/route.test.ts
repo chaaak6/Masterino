@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { auth } from '@/auth';
 import { initModelRuntimeFromDB } from '@/server/modules/ModelRuntime';
+import { EffectiveModelCatalog } from '@/server/services/modelCatalog';
 
 import { GET } from './route';
 
@@ -123,6 +124,21 @@ describe('GET handler', () => {
   });
 
   describe('success cases', () => {
+    it('uses the authorized catalog for legacy Aihub requests without calling provider discovery', async () => {
+      vi.spyOn(EffectiveModelCatalog.prototype, 'read').mockResolvedValue({
+        status: 'changed',
+        stale: false,
+        revision: 'rev',
+        models: [
+          { id: 'allowed', providerId: 'newapi', type: 'chat', abilities: { vision: true } },
+        ],
+      });
+      const response = await GET(request, { params: Promise.resolve({ provider: 'newapi' }) });
+      expect(await response.json()).toEqual([
+        expect.objectContaining({ id: 'allowed', vision: true }),
+      ]);
+      expect(initModelRuntimeFromDB).not.toHaveBeenCalled();
+    });
     it('should return model list on success', async () => {
       const mockParams = Promise.resolve({ provider: 'openai' });
 

@@ -1,12 +1,12 @@
 import { countContextTokens } from '@lobechat/context-engine';
 import type { UIChatMessage } from '@lobechat/types';
 import type {
-  ContextBudgetDecision,
   ContextBudgetOffendingItem,
   ContextCompressionOutcome,
 } from '@lobechat/types/src/contextBudget';
 import {
   canContinueAfterCompression,
+  contextBudgetFailure,
   decideContextBudget,
 } from '@lobechat/types/src/contextBudget';
 
@@ -15,7 +15,6 @@ import type {
   ContextBudgetEvaluation,
   ContextMessagePartition,
   EvaluateContextBudgetInput,
-  FinalPayloadMediaEstimate,
 } from './types';
 import { normalizeCompressionAttempt } from './types';
 
@@ -33,30 +32,6 @@ export const partitionContextMessages = (
   const explicitCandidates = options.candidateIds ? new Set(options.candidateIds) : undefined;
   const explicitPreserved = options.preservedIds ? new Set(options.preservedIds) : undefined;
 
-  if (explicitCandidates || explicitPreserved) {
-    const candidateIds: string[] = [];
-    const candidateMessages: UIChatMessage[] = [];
-    const preservedIds: string[] = [];
-    const preservedMessages: UIChatMessage[] = [];
-
-    for (const item of indexed) {
-      if (
-        explicitCandidates?.has(item.id) &&
-        !explicitPreserved?.has(item.id) &&
-        item.message.role !== 'system' &&
-        !isPinned(item.message)
-      ) {
-        candidateIds.push(item.id);
-        candidateMessages.push(item.message);
-      } else {
-        preservedIds.push(item.id);
-        preservedMessages.push(item.message);
-      }
-    }
-
-    return { candidateIds, candidateMessages, preservedIds, preservedMessages };
-  }
-
   let tailStart = indexed.findLastIndex(({ message }) => message.role === 'user');
   if (tailStart < 0) tailStart = Math.max(0, indexed.length - 1);
 
@@ -67,7 +42,11 @@ export const partitionContextMessages = (
 
   indexed.forEach((item, index) => {
     const nonCompressible =
-      index >= tailStart || item.message.role === 'system' || isPinned(item.message);
+      item.message.role === 'system' ||
+      isPinned(item.message) ||
+      (explicitCandidates || explicitPreserved
+        ? !explicitCandidates?.has(item.id) || explicitPreserved?.has(item.id)
+        : index >= tailStart);
     if (nonCompressible) {
       preservedIds.push(item.id);
       preservedMessages.push(item.message);
@@ -78,14 +57,6 @@ export const partitionContextMessages = (
   });
 
   return { candidateIds, candidateMessages, preservedIds, preservedMessages };
-};
-
-const mediaForTail = (
-  providerMedia: FinalPayloadMediaEstimate[],
-  candidateIds: readonly string[],
-): FinalPayloadMediaEstimate[] => {
-  const candidates = new Set(candidateIds);
-  return providerMedia.filter((item) => !item.messageId || !candidates.has(item.messageId));
 };
 
 const scaled = (tokens: number, driftMultiplier: number): number =>
@@ -179,9 +150,7 @@ function protectRecentTurns(
     : partitionContextMessages(input.messages, { candidateIds: [...candidates] });
 }
 
-export const evaluateContextBudget = (
-  input: EvaluateContextBudgetInput,
-): ContextBudgetEvaluation => {
+const evaluate = (input: EvaluateContextBudgetInput, recover = true): ContextBudgetEvaluation => {
   const window = resolveEffectiveContextWindow(input);
   const initialPartition = partitionContextMessages(input.messages, input);
   const providerMedia = input.providerMedia ?? [];
@@ -196,14 +165,23 @@ export const evaluateContextBudget = (
     1,
     window.windowTokens - Math.max(0, Math.floor(input.outputReserveTokens ?? 0)),
   );
-  const countTail = (partition: ContextMessagePartition) =>
-    countContextTokens({
-      messages: partition.preservedMessages,
-      options: { driftMultiplier: input.driftMultiplier },
-      providerMedia: mediaForTail(providerMedia, partition.candidateIds),
-      tools,
-    });
-  const requiredTailTokens = countTail(initialPartition).adjustedTotal;
+  // Reuse the measurement instead of hashing and tokenizing the tail twice.
+  const countTail = (partition: ContextMessagePartition) => {
+    const candidates = new Set(partition.candidateIds);
+    let raw = accounting.rawTotal;
+    for (const item of accounting.messages)
+      if (candidates.has(getMessageId(input.messages[item.index], item.index))) raw -= item.total;
+    for (const item of accounting.attachments)
+      if (item.messageId && candidates.has(item.messageId)) raw -= item.estimatedTokens;
+    return scaled(raw, accounting.driftMultiplier);
+  };
+  const requiredTailTokens = countTail(initialPartition);
+  const compressionAttempt = normalizeCompressionAttempt(input.attemptState?.compressionAttempt);
+  const resume =
+    recover &&
+    compressionAttempt === 1 &&
+    input.trigger === 'final-preflight' &&
+    input.providerId === 'newapi';
   const partition = protectRecentTurns(
     input,
     accounting,
@@ -211,17 +189,16 @@ export const evaluateContextBudget = (
     Math.max(
       0,
       Math.min(
-        20_000,
-        Math.floor(availablePromptTokens * 0.25),
+        resume
+          ? Math.floor(availablePromptTokens * 0.75) - requiredTailTokens
+          : Math.min(20_000, Math.floor(availablePromptTokens * 0.25)),
         availablePromptTokens - requiredTailTokens,
       ),
     ),
   );
-  const tailTokens =
-    partition === initialPartition ? requiredTailTokens : countTail(partition).adjustedTotal;
+  const tailTokens = partition === initialPartition ? requiredTailTokens : countTail(partition);
   const softBudget = Math.max(1, Math.floor(availablePromptTokens * (input.thresholdRatio ?? 0.5)));
   const offending = collectOffendingItems(input, accounting);
-  const compressionAttempt = normalizeCompressionAttempt(input.attemptState?.compressionAttempt);
   const sentPayloadFingerprints = input.attemptState?.sentPayloadFingerprints ?? [];
   // A soft threshold can initiate compression only when older history can be
   // compressed to reach it. Otherwise the request is governed by the hard limit.
@@ -230,7 +207,18 @@ export const evaluateContextBudget = (
     tailTokens <= softBudget &&
     partition.candidateIds.length > 0 &&
     compressionAttempt === 0;
-  const budgetTokens = canUseThreshold ? softBudget : availablePromptTokens;
+  // An unknown AIHub window is a hint, not an observed provider rejection.
+  // Do not block a new model on the default 32K estimate before its first call.
+  const unverified =
+    input.providerId === 'newapi' &&
+    window.source === 'assumed' &&
+    input.trigger !== 'provider-error' &&
+    input.trigger !== 'manual';
+  const budgetTokens = canUseThreshold
+    ? softBudget
+    : unverified
+      ? Math.max(availablePromptTokens, accounting.adjustedTotal)
+      : availablePromptTokens;
 
   const decision = decideContextBudget({
     budgetTokens,
@@ -246,6 +234,42 @@ export const evaluateContextBudget = (
     trigger: input.trigger,
     windowTokens: window.windowTokens,
   });
+
+  // A failed automatic summary must not trap the next turn. Keep the full
+  // request if it fits. Otherwise send a temporary window of complete turns.
+  // No checkpoint is written and the source history is never replaced.
+  if (
+    resume &&
+    decision.kind === 'fail' &&
+    (decision.code === 'RETRY_EXHAUSTED' ||
+      (decision.code === 'DUPLICATE_REQUEST' &&
+        input.rejectedPayloadFingerprint === accounting.payloadFingerprint)) &&
+    partition.candidateIds.length > 0 &&
+    sentPayloadFingerprints.length < 2
+  ) {
+    const omitted = new Set(partition.candidateIds);
+    const messages = partition.preservedMessages.slice();
+    const first = partition.candidateMessages.find(
+      (m) => m.role === 'user' && typeof m.content === 'string',
+    );
+    const room = availablePromptTokens - tailTokens;
+    if (first && room > 1024) {
+      const prefix = input.messages.indexOf(partition.candidateMessages[0]);
+      messages.splice(prefix, 0, {
+        id: first.id,
+        role: 'user',
+        createdAt: first.createdAt,
+        updatedAt: first.updatedAt,
+        content:
+          '[Earlier request excerpt. Intervening history omitted.]\n' + first.content.slice(0, 512),
+      });
+    }
+    const providerMedia = input.providerMedia?.filter(
+      (m) => !m.messageId || !omitted.has(m.messageId),
+    );
+    const fitted = evaluate({ ...input, messages, providerMedia }, false);
+    return { ...fitted, fittedMessages: messages };
+  }
 
   return {
     budgetTokens,
@@ -273,49 +297,59 @@ export const evaluateContextBudget = (
   };
 };
 
-const ACTIONS_BY_OUTCOME_CODE = {
-  DUPLICATE_REQUEST: [],
-  NO_CANDIDATES: ['truncate_tool_results', 'detach_attachments', 'switch_model', 'fork_topic'],
-  RETRY_EXHAUSTED: ['switch_model', 'fork_topic'],
-  SUMMARY_FAILED: ['switch_model', 'fork_topic'],
-  TAIL_TOO_LARGE: ['truncate_tool_results', 'detach_attachments', 'switch_model', 'fork_topic'],
-} as const;
+export const evaluateContextBudget = (
+  input: EvaluateContextBudgetInput,
+): ContextBudgetEvaluation => {
+  const result = evaluate(input);
+  if (
+    result.decision.kind !== 'fail' ||
+    (result.decision.code !== 'TAIL_TOO_LARGE' &&
+      !(input.trigger === 'provider-error' && result.decision.code === 'NO_CANDIDATES')) ||
+    input.trigger === 'manual'
+  )
+    return result;
+
+  // An agent can produce many tools before the next user turn. Keep the
+  // call/result pairs and both ends of each long result in the request only.
+  const preserved = new Set(result.partition.preservedIds);
+  const canTrim = (message: UIChatMessage, index: number) =>
+    preserved.has(getMessageId(message, index)) &&
+    message.role === 'tool' &&
+    !isPinned(message) &&
+    typeof message.content === 'string' &&
+    message.content.length > 256;
+  const count = input.messages.filter(canTrim).length;
+  if (!count) return result;
+  const chars = Math.max(96, Math.min(4096, Math.floor(result.budgetTokens / (count * 3))));
+  const messages = input.messages.map((message, index) => {
+    if (!canTrim(message, index) || message.content.length <= chars) return message;
+    const half = Math.floor(chars / 2);
+    return {
+      ...message,
+      content:
+        message.content.slice(0, half) +
+        '\n[Tool result shortened for context]\n' +
+        message.content.slice(-half),
+    };
+  });
+  if (!messages.some((message, i) => message !== input.messages[i])) return result;
+  // A reduced tool result is already a recovery. If it fits, retry that
+  // payload once without requiring a separate historical turn to summarize.
+  const fitted = evaluate({
+    ...input,
+    messages,
+    trigger: input.trigger === 'provider-error' ? 'final-preflight' : input.trigger,
+  });
+  return fitted.fittedMessages ? fitted : { ...fitted, fittedMessages: messages };
+};
 
 export const failureAfterCompression = (
   outcome: ContextCompressionOutcome,
   offending: readonly ContextBudgetOffendingItem[] = [],
-): ContextBudgetDecision | undefined => {
-  if (canContinueAfterCompression(outcome)) return undefined;
-
-  if (outcome.outcome === 'skipped') {
-    return {
-      actions: [...ACTIONS_BY_OUTCOME_CODE.NO_CANDIDATES],
-      code: outcome.code,
-      kind: 'fail',
-      offending: [...offending],
-    };
-  }
-
-  if (outcome.outcome === 'failed') {
-    return {
-      actions: [...ACTIONS_BY_OUTCOME_CODE[outcome.code]],
-      code: outcome.code,
-      kind: 'fail',
-      offending: [...offending],
-    };
-  }
-
-  return decideContextBudget({
-    budgetTokens: 1,
-    candidateIds: [],
-    compressionAttempt: 1,
-    offending,
-    payloadFingerprint: outcome.payloadFingerprint,
-    preservedIds: [],
-    promptTokens: outcome.afterTokens,
-    source: 'compression',
-    tailTokens: 0,
-    trigger: 'provider-error',
-    windowTokens: 1,
-  });
-};
+) =>
+  canContinueAfterCompression(outcome)
+    ? undefined
+    : contextBudgetFailure(
+        outcome.outcome === 'compressed' ? 'RETRY_EXHAUSTED' : outcome.code,
+        offending,
+      );

@@ -16,6 +16,10 @@ const getStatus = (errorType: ILobeAgentRuntimeErrorType | ErrorType) => {
   if (errorType.toString().includes('Invalid')) return 401;
 
   switch (errorType) {
+    case ChatErrorType.AihubReadinessUnavailable: {
+      return 503;
+    }
+
     case ChatErrorType.SubscriptionPlanLimit:
     case ChatErrorType.FreePlanLimit:
     case ChatErrorType.InsufficientBudgetForModel: {
@@ -71,7 +75,7 @@ const getStatus = (errorType: ILobeAgentRuntimeErrorType | ErrorType) => {
     }
   }
 
-  return errorType as number;
+  return typeof errorType === 'number' && errorType >= 200 && errorType <= 599 ? errorType : 500;
 };
 
 export const createErrorResponse = (
@@ -82,13 +86,6 @@ export const createErrorResponse = (
   const statusCode = getStatus(errorType);
 
   const data: ErrorResponse = { body, errorType };
-
-  if (typeof statusCode !== 'number' || statusCode < 200 || statusCode > 599) {
-    console.error(
-      `current StatusCode: \`${statusCode}\` .`,
-      'Please go to `./src/app/api/errorResponse.ts` to defined the statusCode.',
-    );
-  }
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',

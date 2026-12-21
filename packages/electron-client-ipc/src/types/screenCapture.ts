@@ -55,8 +55,11 @@ export interface ScreenCaptureSession {
   defaultModelId?: string;
   defaultProvider?: string;
   displayBounds: { height: number; width: number; x: number; y: number };
+  menuBarHeight?: number;
   /** Optional model list. */
   models?: ScreenCaptureModelOption[];
+  /** Return a single local image to the requesting chat. No preview upload. */
+  pickOnly?: boolean;
   scaleFactor: number;
   theme?: ScreenCaptureOverlayTheme;
   windows: ScreenCaptureWindowInfo[];

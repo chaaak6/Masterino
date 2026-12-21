@@ -4,6 +4,7 @@ import { renderHook } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { agentSkillService } from '@/services/skill';
+import { useChatStore } from '@/store/chat';
 import { useToolStore } from '@/store/tool';
 
 import type * as localMcpPicker from '../../hooks/useDeviceLocalMcpPicker';
@@ -31,9 +32,11 @@ vi.mock('../../hooks/useDeviceLocalMcpPicker', async (importOriginal) => ({
 vi.mock('../../store', () => ({ useChatInputStore: () => undefined }));
 vi.mock('@/hooks/useFetchProjectSkills', () => ({ useFetchProjectSkills: () => ({}) }));
 
+const previousTopicId = useChatStore.getState().activeTopicId;
 const previousSkills = useToolStore.getState().agentSkills;
 
 afterEach(() => {
+  useChatStore.setState({ activeTopicId: previousTopicId });
   picker.loadError = undefined;
   picker.warn.mockClear();
   picker.manifests = [];
@@ -41,6 +44,21 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
+
+it.each([undefined, 'topic'])(
+  'offers compression only in an existing topic (%s)',
+  async (activeTopicId) => {
+    useChatStore.setState({ activeTopicId });
+    vi.spyOn(agentSkillService, 'list').mockResolvedValue({ data: [], total: 0 });
+    const { result } = renderHook(useSlashActionItems);
+    if (typeof result.current !== 'function') throw new Error('Expected a slash item provider');
+
+    const items = await result.current(null);
+    expect(items.some((item) => 'key' in item && item.key === 'action-compact')).toBe(
+      Boolean(activeTopicId),
+    );
+  },
+);
 
 it('gives sign-in feedback when selecting the MCP account error', async () => {
   picker.loadError = 'account';

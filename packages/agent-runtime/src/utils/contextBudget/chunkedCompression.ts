@@ -59,7 +59,6 @@ const splitToFit = <TRequest>(
   measureRequest: HierarchicalCompressionInput<unknown, TRequest>['measureRequest'],
   level: number,
 ): SummaryItem[] => {
-  if (measureRequest(buildRequest([item], level)) <= budget) return [item];
   if (measureRequest(buildRequest([{ ...item, text: '' }], level)) > budget) {
     throw new Error('summary request overhead exceeds model budget');
   }
@@ -97,24 +96,29 @@ const packRequests = <TRequest>(
   buildRequest: HierarchicalCompressionInput<unknown, TRequest>['buildRequest'],
   measureRequest: HierarchicalCompressionInput<unknown, TRequest>['measureRequest'],
   level: number,
-): SummaryItem[][] => {
-  const fitted = items.flatMap((item) =>
-    splitToFit(item, budget, buildRequest, measureRequest, level),
-  );
-  const chunks: SummaryItem[][] = [];
-  let current: SummaryItem[] = [];
-
-  for (const item of fitted) {
-    const next = [...current, item];
-    if (current.length > 0 && measureRequest(buildRequest(next, level)) > budget) {
-      chunks.push(current);
-      current = [item];
+) => {
+  // Keep the measured request. Rebuilding it at dispatch used to tokenize the
+  // whole batch again, even when the entire history fit in a single request.
+  const chunks: { candidateIds: string[]; request: TRequest; tokens: number }[] = [];
+  const pack = (batch: readonly SummaryItem[]) => {
+    const request = buildRequest(batch, level);
+    const tokens = measureRequest(request);
+    if (tokens <= budget) {
+      chunks.push({
+        candidateIds: unique(batch.flatMap((item) => item.candidateIds)),
+        request,
+        tokens,
+      });
+    } else if (batch.length === 1) {
+      for (const part of splitToFit(batch[0], budget, buildRequest, measureRequest, level))
+        pack([part]);
     } else {
-      current = next;
+      const middle = Math.floor(batch.length / 2);
+      pack(batch.slice(0, middle));
+      pack(batch.slice(middle));
     }
-  }
-
-  if (current.length > 0) chunks.push(current);
+  };
+  pack(items);
   return chunks;
 };
 
@@ -133,51 +137,34 @@ export const compressContextHierarchically = async <TMessage, TRequest>(
     levels: 0,
     requestCount: 0,
     requestTokens: [],
-    status: input.candidateIds.length === 0 ? 'skipped' : 'failed',
+    status: 'skipped',
   };
-
-  if (input.candidateIds.length === 0) {
-    return {
-      group,
-      messages: [...input.messages],
-      outcome: {
-        afterTokens: before.tokens,
-        attempt: 1,
-        beforeTokens: before.tokens,
-        code: 'NO_CANDIDATES',
-        outcome: 'skipped',
-        // The outcome identifies the attempted input; callers remeasure output before sending.
-        payloadFingerprint: before.payloadFingerprint,
-        trigger: input.trigger,
-      },
-    };
-  }
+  const measurement = {
+    attempt: 1 as const,
+    beforeTokens: before.tokens,
+    payloadFingerprint: before.payloadFingerprint,
+    trigger: input.trigger,
+  };
+  const unchanged = (failed = false): HierarchicalCompressionResult<TMessage> => ({
+    group: failed ? { ...group, failureCode: 'SUMMARY_FAILED', status: 'failed' } : group,
+    messages: [...input.messages],
+    outcome: {
+      ...measurement,
+      afterTokens: before.tokens,
+      ...(failed
+        ? { code: 'SUMMARY_FAILED' as const, outcome: 'failed' as const }
+        : { code: 'NO_CANDIDATES' as const, outcome: 'skipped' as const }),
+    },
+  });
 
   try {
-    if (!Number.isFinite(input.summaryModelBudgetTokens) || input.summaryModelBudgetTokens <= 0) {
-      throw new Error('invalid summary model budget');
-    }
-
-    let items = input.messages
-      .map((message, index) => ({ id: input.getMessageId(message, index), message }))
-      .filter(({ id }) => candidates.has(id))
-      .map(({ id, message }) => ({ candidateIds: [id], text: input.renderMessage(message) }));
-
-    if (items.length === 0) {
-      return {
-        group: { ...group, status: 'skipped' },
-        messages: [...input.messages],
-        outcome: {
-          afterTokens: before.tokens,
-          attempt: 1,
-          beforeTokens: before.tokens,
-          code: 'NO_CANDIDATES',
-          outcome: 'skipped',
-          payloadFingerprint: before.payloadFingerprint,
-          trigger: input.trigger,
-        },
-      };
-    }
+    let items = input.messages.flatMap((message, index) => {
+      const id = input.getMessageId(message, index);
+      return candidates.has(id) ? [{ candidateIds: [id], text: input.renderMessage(message) }] : [];
+    });
+    if (!items.length) return unchanged();
+    if (!Number.isFinite(input.summaryModelBudgetTokens) || input.summaryModelBudgetTokens <= 0)
+      return unchanged(true);
 
     const maxLevels = input.maxLevels ?? 12;
     for (let level = 0; items.length > 1 || level === 0; level += 1) {
@@ -191,18 +178,12 @@ export const compressContextHierarchically = async <TMessage, TRequest>(
       );
       const summaries: SummaryItem[] = [];
 
-      for (const chunk of chunks) {
-        const request = input.buildRequest(chunk, level);
-        const requestTokens = input.measureRequest(request);
-        if (requestTokens > input.summaryModelBudgetTokens) {
-          throw new Error('summary request exceeds model budget');
-        }
-        group.requestCount += 1;
-        group.requestTokens.push(requestTokens);
-
+      for (const { candidateIds, request, tokens } of chunks) {
+        group.requestCount++;
+        group.requestTokens.push(tokens);
         const text = await input.summarize(request);
-        if (!text) throw new Error('summary model returned empty output');
-        summaries.push({ candidateIds: unique(chunk.flatMap((item) => item.candidateIds)), text });
+        if (!text?.trim()) return unchanged(true);
+        summaries.push({ candidateIds, text });
       }
 
       group.levels = level + 1;
@@ -231,34 +212,13 @@ export const compressContextHierarchically = async <TMessage, TRequest>(
     });
 
     const after = input.measurePayload(messages);
-    group.status = 'completed';
     return {
-      group,
+      group: { ...group, status: 'completed' },
       messages,
-      outcome: {
-        afterTokens: after.tokens,
-        attempt: 1,
-        beforeTokens: before.tokens,
-        outcome: 'compressed',
-        payloadFingerprint: before.payloadFingerprint,
-        trigger: input.trigger,
-      },
+      outcome: { ...measurement, afterTokens: after.tokens, outcome: 'compressed' },
     };
-  } catch {
-    group.failureCode = 'SUMMARY_FAILED';
-    group.status = 'failed';
-    return {
-      group,
-      messages: [...input.messages],
-      outcome: {
-        afterTokens: before.tokens,
-        attempt: 1,
-        beforeTokens: before.tokens,
-        code: 'SUMMARY_FAILED',
-        outcome: 'failed',
-        payloadFingerprint: before.payloadFingerprint,
-        trigger: input.trigger,
-      },
-    };
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') throw error;
+    return unchanged(true);
   }
 };

@@ -150,7 +150,8 @@ export const hasToolError = (tools: ChatToolPayloadWithResult[]): boolean => {
 
 export const getWorkflowCompletionStatus = (
   tools: ChatToolPayloadWithResult[],
-): 'success' | 'partial' | 'error' => {
+): 'success' | 'partial' | 'error' | 'aborted' => {
+  if (tools.some((tool) => tool.intervention?.status === 'aborted')) return 'aborted';
   const collapsible = tools.filter((tool) => !isToolAwaitingIntervention(tool));
   if (collapsible.length === 0) return 'success';
 
@@ -403,7 +404,10 @@ const WORKFLOW_SUMMARY_TOP_N = 3;
 export const getWorkflowSummaryText = (blocks: AssistantContentBlock[]): string => {
   const allTools = blocks.flatMap((b) => b.tools ?? []);
   const rejectedCount = allTools.filter((tool) => tool.intervention?.status === 'rejected').length;
-  const tools = allTools.filter((tool) => tool.intervention?.status !== 'rejected');
+  const tools = allTools.filter(
+    (tool) => tool.intervention?.status !== 'rejected' && tool.intervention?.status !== 'aborted',
+  );
+  const abortedCount = allTools.length - tools.length - rejectedCount;
 
   const groups = new Map<string, { count: number; errorCount: number }>();
   for (const tool of tools) {
@@ -431,6 +435,8 @@ export const getWorkflowSummaryText = (blocks: AssistantContentBlock[]): string 
       : [...entries].sort(([, a], [, b]) => b.count - a.count).slice(0, WORKFLOW_SUMMARY_TOP_N);
 
   const segments: string[] = [displayedEntries.map(formatToolPart).join(', ')].filter(Boolean);
+  if (abortedCount)
+    segments.push(t('messageAction.interrupted', { ns: 'chat' }) + ' (' + abortedCount + ')');
   if (rejectedCount > 0) {
     segments.push(
       t('workflow.summaryRejected', {

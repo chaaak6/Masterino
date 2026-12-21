@@ -21,6 +21,7 @@ export interface AIProviderState {
   aiProviderList: AiProviderListItem[];
   aiProviderLoadingIds: string[];
   aiProviderRuntimeConfig: Record<string, AiProviderRuntimeConfig>;
+  catalogUserId?: string;
   enabledAiModels?: EnabledAiModel[];
   enabledAiProviders?: EnabledProvider[];
   // used for select
@@ -30,12 +31,6 @@ export interface AIProviderState {
   initAiProviderList: boolean;
   isInitAiProviderRuntimeState: boolean;
   providerSearchKeyword: string;
-  silentModelCatalog?: {
-    availabilityVersion: number;
-    models: EnabledAiModel[];
-    revision: string;
-    userId: string;
-  };
 }
 
 export const initialAIProviderState: AIProviderState = {

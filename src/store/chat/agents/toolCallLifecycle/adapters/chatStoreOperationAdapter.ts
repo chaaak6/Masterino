@@ -7,10 +7,6 @@ import {
 
 type OperationPort = ToolCallLifecycleDependencies['operations'];
 
-interface ChatStoreOperationAdapterOptions {
-  onStart?: (operation: ToolCallOperationRecord) => void;
-}
-
 const toOperationError = (error: unknown) => {
   if (error instanceof Error) {
     const lifecycleError = error as Error & {
@@ -54,10 +50,7 @@ const selectOperation = (
 };
 
 /** Project the lifecycle state machine onto the existing Zustand operation tree. */
-export const createChatStoreToolCallOperationAdapter = (
-  get: () => ChatStore,
-  options: ChatStoreOperationAdapterOptions = {},
-): OperationPort => ({
+export const createChatStoreToolCallOperationAdapter = (get: () => ChatStore): OperationPort => ({
   cancel: (operationId, reason) => get().cancelOperation(operationId, reason),
   complete: (operationId) => get().completeOperation(operationId),
   fail: (operationId, error) => get().failOperation(operationId, toOperationError(error)),
@@ -75,7 +68,6 @@ export const createChatStoreToolCallOperationAdapter = (
 
     const operation = selectOperation(get, operationId);
     if (!operation) throw new Error(`Operation was not created: ${operationId}`);
-    options.onStart?.(operation);
     return operation;
   },
   updateMetadata: (operationId, metadata) => get().updateOperationMetadata(operationId, metadata),

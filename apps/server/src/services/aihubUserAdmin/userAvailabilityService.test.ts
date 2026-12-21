@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { LobeChatDatabase } from '@/database/type';
+import { EffectiveModelCatalog } from '@/server/services/modelCatalog';
 import type { NewApiBridgeClient } from '@/server/services/newApi/bridgeClient';
 
 import { UserAvailabilityService } from './userAvailabilityService';
@@ -62,6 +63,7 @@ const createFixture = (binding?: {
 
 describe('UserAvailabilityService', () => {
   beforeEach(() => vi.clearAllMocks());
+  afterEach(() => vi.restoreAllMocks());
 
   it('shows disabled bound tokens even when the Aihub account is enabled', async () => {
     const { service } = createFixture({
@@ -96,7 +98,6 @@ describe('UserAvailabilityService', () => {
     expect(result[0]).toMatchObject({
       bindingStatus: 'active',
       managedTokenId: 4893,
-      modelCount: 1,
     });
     expect(result[0]).not.toHaveProperty('health');
     expect(result[0]).not.toHaveProperty('tokenHealth');
@@ -104,7 +105,7 @@ describe('UserAvailabilityService', () => {
     expect(bridge.inspectBoundToken).not.toHaveBeenCalled();
     expect(bridge.findUserById).not.toHaveBeenCalled();
     expect(db.query.newApiBindings.findMany).toHaveBeenCalledTimes(1);
-    expect(db.query.aiModels.findMany).toHaveBeenCalledTimes(1);
+    expect(db.query.aiModels.findMany).not.toHaveBeenCalled();
   });
 
   it('does not mark a pending binding or an account without chat models as usable', async () => {
@@ -120,8 +121,32 @@ describe('UserAvailabilityService', () => {
       availability: 'active',
       token: { id: 4893 },
     });
-    noModels.db.query.aiModels.findMany.mockResolvedValue([]);
+    const catalog = vi.spyOn(EffectiveModelCatalog.prototype, 'read').mockResolvedValue({
+      status: 'changed',
+      revision: 'empty',
+      stale: false,
+      models: [],
+    });
     expect((await noModels.service.getUser('user-test')).health).toBe('blocked');
+    catalog.mockResolvedValueOnce({ status: 'unavailable' });
+    expect((await noModels.service.getUser('user-test')).health).toBe('unknown');
+    const model = { providerId: 'newapi', abilities: {}, enabled: true, type: 'chat' as const };
+    catalog.mockResolvedValueOnce({
+      status: 'changed',
+      revision: 'new',
+      stale: false,
+      models: [
+        { ...model, id: 'chat-one' },
+        { ...model, id: 'chat-two' },
+        { ...model, id: 'disabled', enabled: false },
+        { ...model, id: 'qwen3-vl-rerank' },
+      ],
+    });
+    expect(await noModels.service.getUser('user-test')).toMatchObject({
+      health: 'active',
+      models: { count: 2 },
+    });
+    expect(noModels.db.query.aiModels.findMany).not.toHaveBeenCalled();
   });
 
   it('does not query Aihub for a user without a binding', async () => {

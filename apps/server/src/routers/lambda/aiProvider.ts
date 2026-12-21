@@ -12,8 +12,7 @@ import { serverDatabase } from '@/libs/trpc/lambda/middleware';
 import { getServerGlobalConfig } from '@/server/globalConfig';
 import { KeyVaultsGateKeeper } from '@/server/modules/KeyVaultsEncrypt';
 import { initModelRuntimeFromDB } from '@/server/modules/ModelRuntime';
-import { applyPublishedModelDescriptions } from '@/server/services/modelCatalog';
-import { ModelCatalogRepository } from '@/server/services/modelCatalog/repository';
+import { createEffectiveModelCatalog } from '@/server/services/modelCatalog';
 import { resolveAihubDisplayPricing } from '@/server/services/newApi/pricing';
 import { type AiProviderDetailItem, type AiProviderRuntimeState } from '@/types/aiProvider';
 import {
@@ -132,46 +131,39 @@ export const aiProviderRouter = router({
   getAiProviderRuntimeState: aiProviderProcedure
     .input(z.object({ isLogin: z.boolean().optional() }))
     .query(async ({ ctx }): Promise<AiProviderRuntimeState> => {
-      // This query is deliberately read-only. Aihub repair is coordinated by
-      // AihubReadiness at explicit lifecycle gates, never by SWR polling.
-      const state = await ctx.aiInfraRepos.getAiProviderRuntimeState(
-        KeyVaultsGateKeeper.getUserKeyVaults,
-      );
-      const catalogSettings = await new ModelCatalogRepository(ctx.serverDB).settings();
-      const models = await applyPublishedModelDescriptions(
-        ctx.serverDB,
-        state.enabledAiModels,
-        catalogSettings,
-      );
-      const aihubModelTypes = new Set(
-        models
-          .filter((model) => model.providerId === ModelProvider.NewAPI)
-          .map((model) => model.type),
-      );
-      const providersForType = (
-        providers: AiProviderRuntimeState['enabledAiProviders'],
-        type: 'chat' | 'image' | 'video',
-      ) =>
-        providers.filter(
-          (provider) => provider.id !== ModelProvider.NewAPI || aihubModelTypes.has(type),
-        );
-      return {
-        ...state,
-        aihubAvailabilityVersion: catalogSettings.availabilityVersion ?? 0,
-        enabledAiModels: models.map((model) =>
+      const [state, catalog] = await Promise.all([
+        ctx.aiInfraRepos.getAiProviderRuntimeState(KeyVaultsGateKeeper.getUserKeyVaults),
+        createEffectiveModelCatalog(ctx.serverDB, ctx.userId).read(undefined, false),
+      ]);
+      // Stored rows carry preferences. They cannot add a managed model to the catalog.
+      const other = state.enabledAiModels.filter((m) => m.providerId !== ModelProvider.NewAPI);
+      const managed = catalog.status === 'changed' ? catalog.models.filter((m) => m.enabled) : [];
+      const models = [
+        ...other.map((model) =>
           !model.settings?.aihubPricing
             ? model
             : {
                 ...model,
                 settings: {
                   ...model.settings,
-                  aihubPricing: resolveAihubDisplayPricing(model.settings?.aihubPricing),
+                  aihubPricing: resolveAihubDisplayPricing(model.settings.aihubPricing),
                 },
               },
         ),
-        enabledChatAiProviders: providersForType(state.enabledChatAiProviders, 'chat'),
-        enabledImageAiProviders: providersForType(state.enabledImageAiProviders, 'image'),
-        enabledVideoAiProviders: providersForType(state.enabledVideoAiProviders, 'video'),
+        ...managed,
+      ];
+      const providers = (type: 'chat' | 'image' | 'video') =>
+        state.enabledAiProviders.filter((provider) =>
+          models.some((model) => model.providerId === provider.id && model.type === type),
+        );
+      return {
+        ...state,
+        aihubAvailabilityVersion:
+          catalog.status === 'changed' ? (catalog.availabilityVersion ?? 0) : 0,
+        enabledAiModels: models,
+        enabledChatAiProviders: providers('chat'),
+        enabledImageAiProviders: providers('image'),
+        enabledVideoAiProviders: providers('video'),
       };
     }),
 

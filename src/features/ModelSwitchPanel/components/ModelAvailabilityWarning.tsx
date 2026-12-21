@@ -1,4 +1,3 @@
-import { isAiProviderModelChatEligible } from '@lobechat/business-model-bank';
 import { createStaticStyles } from 'antd-style';
 import { CircleAlertIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -25,9 +24,9 @@ export default function ModelAvailabilityWarning({
     (s) =>
       provider === 'newapi' &&
       !!model &&
-      !!s.silentModelCatalog &&
-      !s.silentModelCatalog.models.some(
-        (item) => item.id === model && item.enabled && isAiProviderModelChatEligible(item),
+      !!s.catalogUserId &&
+      !s.enabledChatModelList?.some(
+        (group) => group.id === provider && group.children.some((item) => item.id === model),
       ),
   );
   if (!unavailable) return null;

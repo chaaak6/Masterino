@@ -12,7 +12,6 @@ import { AiModelService, aiModelService } from './index';
 const mockLambdaClient = vi.hoisted(() => ({
   aiModel: {
     batchToggleAiModels: { mutate: vi.fn() },
-    batchUpdateAiModels: { mutate: vi.fn() },
     clearModelsByProvider: { mutate: vi.fn() },
     clearRemoteModels: { mutate: vi.fn() },
     createAiModel: { mutate: vi.fn() },
@@ -64,7 +63,7 @@ describe('AiModelService', () => {
   });
 });
 
-  describe('Default model configuration', () => {
+describe('Default model configuration', () => {
   it('uses an Aihub model that is available to the default vip group', () => {
     expect(DEFAULT_MODEL).toBe('glm-5.2');
     expect(DEFAULT_MINI_MODEL).toBe('glm-5.2');

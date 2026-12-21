@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   LobeDeepSeekAI,
@@ -132,6 +132,26 @@ describe('LobeDeepSeekAI', () => {
 });
 
 describe('LobeDeepSeekOpenAI', () => {
+  it('dispatches a tool result that only exceeds the window after JSON escaping', async () => {
+    const runtime = new LobeDeepSeekOpenAI({ apiKey: 'test' });
+    const create = vi
+      .spyOn(runtime['client'].chat.completions, 'create')
+      .mockResolvedValue(new ReadableStream({ start: (controller) => controller.close() }) as any);
+    // Each backslash becomes two characters in JSON. The client already budgeted the text.
+    const content = '\\'.repeat(1_060_000);
+
+    await runtime.chat({
+      messages: [
+        { content, role: 'tool', tool_call_id: 'lookup' },
+        { content: 'Continue', role: 'user' },
+      ],
+      model: 'deepseek-v4-pro',
+    });
+
+    expect(create).toHaveBeenCalledOnce();
+    expect(create.mock.calls[0][0].messages[0].content).toBe(content);
+  });
+
   describe('init', () => {
     it('should correctly initialize with an API key', () => {
       const runtime = new LobeDeepSeekOpenAI({ apiKey: 'test_api_key' });

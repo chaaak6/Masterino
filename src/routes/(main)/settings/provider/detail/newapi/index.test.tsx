@@ -11,6 +11,7 @@ import zh from '@/../locales/zh-CN/aihub.json';
 import Page from './index';
 
 const mocks = vi.hoisted(() => ({
+  empty: false,
   account: {
     group: 'default',
     quota: 10_000,
@@ -194,13 +195,14 @@ vi.mock('@/services/newApi', () => ({
 vi.mock('../../features/ModelList', () => ({
   default: ({ id, showClearModels }: { id: string; showClearModels?: boolean }) => (
     <div data-show-clear-models={String(showClearModels)} data-testid="model-list">
-      {id}: GLM-5.1
+      {mocks.empty ? '暂无可用模型' : id + ': GLM-5.1'}
     </div>
   ),
 }));
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.empty = false;
   mocks.syncModels.mockResolvedValue({
     models: [{ id: 'glm-5.1' }, { id: 'deepseek-v4-flash' }],
   });
@@ -215,6 +217,13 @@ afterEach(() => {
 });
 
 describe('Aihub provider detail page', () => {
+  it('can refresh an empty managed list without adding an unverified model', async () => {
+    mocks.empty = true;
+    render(<Page />);
+    expect(screen.getByText('暂无可用模型')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '刷新模型' }));
+    await waitFor(() => expect(mocks.refreshAiModelList).toHaveBeenCalledOnce());
+  });
   it('offers a repair action when the core Aihub binding is missing', async () => {
     mocks.binding.isBound = false;
     mocks.binding.oauthBinding = { status: 'unknown' };

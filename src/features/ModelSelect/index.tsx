@@ -1,7 +1,4 @@
-import {
-  isAiProviderModelChatEligible,
-  supportsEmbeddingDimension,
-} from '@lobechat/business-model-bank';
+import { supportsEmbeddingDimension } from '@lobechat/business-model-bank';
 import { DEFAULT_USER_MEMORY_EMBEDDING_DIMENSIONS } from '@lobechat/const';
 import { TooltipGroup } from '@lobehub/ui';
 import { Select, type SelectProps } from '@lobehub/ui/base-ui';
@@ -98,18 +95,18 @@ const ModelSelect = memo<ModelSelectProps>(
     );
     const enabledList = modelType === 'embedding' ? embeddingModels : chatModels;
     const { t } = useTranslation('components');
-    const catalog = useAiInfraStore((s) => s.silentModelCatalog);
+    const catalogReady = useAiInfraStore((s) => !!s.catalogUserId);
     const selectedProvider = value?.provider;
     const selectedValue =
       value?.provider && value.model ? `${value.provider}/${value.model}` : null;
     const unavailable =
       modelType === 'chat' &&
-      catalog &&
+      catalogReady &&
       selectedProvider === 'newapi' &&
       value?.model &&
-      !catalog.models.some(
-        (model) =>
-          model.id === value.model && model.enabled && isAiProviderModelChatEligible(model),
+      !chatModels.some(
+        (group) =>
+          group.id === selectedProvider && group.children.some((model) => model.id === value.model),
       );
 
     const options = useMemo<SelectProps['options']>(() => {

@@ -1,6 +1,7 @@
 'use client';
 
 import { Flexbox, Icon, Tabs } from '@lobehub/ui';
+import { Button } from '@lobehub/ui/base-ui';
 import { cssVar } from 'antd-style';
 import isEqual from 'fast-deep-equal';
 import {
@@ -36,15 +37,16 @@ const Content = memo<ContentProps>(({ id }) => {
   const { t } = useTranslation(['modelProvider', 'common']);
   const [activeTab, setActiveTab] = useState('all');
 
-  const [isSearching, isEmpty, useFetchAiProviderModels] = useAiInfraStore((s) => [
+  const [isSearching, isEmpty, listProvider, useFetchAiProviderModels] = useAiInfraStore((s) => [
     !!s.modelSearchKeyword,
     aiModelSelectors.isEmptyAiProviderModelList(s),
+    s.aiProviderModelList[0]?.providerId,
     s.useFetchAiProviderModels,
   ]);
 
   const allModels = useAiInfraStore(aiModelSelectors.filteredAiProviderModelList, isEqual);
 
-  const { isLoading } = useFetchAiProviderModels(id);
+  const { error, isLoading, mutate } = useFetchAiProviderModels(id);
 
   // Count models by type (for all models, not just enabled)
   const modelCounts = useMemo(() => {
@@ -120,7 +122,7 @@ const Content = memo<ContentProps>(({ id }) => {
 
     // Only show tabs that have models (count > 0), but always show 'all' tab
     return allTabs.filter((tab) => tab.key === 'all' || tab.count > 0);
-  }, [modelCounts]);
+  }, [modelCounts, t]);
 
   // Ensure active tab is available, fallback to 'all' if current tab is hidden
   const availableTabKeys = tabs.map((tab) => tab.key);
@@ -128,12 +130,28 @@ const Content = memo<ContentProps>(({ id }) => {
 
   if (isLoading) return <SkeletonList />;
 
-  if (isSearching) return <SearchResult />;
+  const warning = error && (
+    <Flexbox align="center" gap={12} role="alert">
+      {t('providerModels.list.unavailable')}
+      <Button onClick={() => void mutate()}>{t('common:retry')}</Button>
+    </Flexbox>
+  );
+
+  // The shared list can still belong to the previous provider during a switch.
+  if (error && listProvider !== id) return warning;
+  if (isSearching)
+    return (
+      <>
+        {warning}
+        <SearchResult />
+      </>
+    );
 
   return isEmpty ? (
-    <EmptyModels provider={id} />
+    <EmptyModels />
   ) : (
     <Flexbox>
+      {warning}
       <Tabs
         activeKey={currentActiveTab}
         items={tabs}
@@ -152,15 +170,7 @@ interface ModelListProps extends ProviderSettingsContextValue {
 }
 
 const ModelList = memo<ModelListProps>(
-  ({
-    id,
-    showModelFetcher,
-    sdkType,
-    showAddNewModel,
-    showClearModels,
-    showDeployName,
-    modelEditable = true,
-  }) => {
+  ({ id, sdkType, showAddNewModel, showClearModels, showDeployName, modelEditable = true }) => {
     const mobile = useIsMobile();
 
     return (
@@ -171,7 +181,6 @@ const ModelList = memo<ModelListProps>(
           showAddNewModel,
           showClearModels,
           showDeployName,
-          showModelFetcher,
         }}
       >
         <Flexbox
@@ -187,7 +196,6 @@ const ModelList = memo<ModelListProps>(
             provider={id}
             showAddNewModel={showAddNewModel}
             showClearModels={showClearModels}
-            showModelFetcher={showModelFetcher}
           />
           <Suspense fallback={<SkeletonList />}>
             <Content id={id} />

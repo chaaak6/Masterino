@@ -121,6 +121,7 @@ export class NewApiBridgeClient implements NewApiReadSource {
 
     try {
       const response = await this.fetchImpl(this.buildUrl(path, query), {
+        cache: 'no-store',
         body: options?.body === undefined ? undefined : JSON.stringify(options.body),
         headers: {
           Accept: 'application/json',

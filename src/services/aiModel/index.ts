@@ -40,10 +40,6 @@ export class AiModelService {
     return lambdaClient.aiModel.updateAiModel.mutate({ id, providerId, value });
   };
 
-  batchUpdateAiModels = async (id: string, models: AiProviderModelListItem[]) => {
-    return lambdaClient.aiModel.batchUpdateAiModels.mutate({ id, models });
-  };
-
   batchToggleAiModels = async (id: string, models: string[], enabled: boolean) => {
     return lambdaClient.aiModel.batchToggleAiModels.mutate({ enabled, id, models });
   };

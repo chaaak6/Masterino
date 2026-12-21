@@ -1,6 +1,6 @@
 const DEFAULT_MAX_ATTEMPTS = 3;
 const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 45_000;
-const DEFAULT_TOTAL_TIMEOUT_MS = 300_000;
+const STREAM_IDLE_MS = 120_000;
 const CIRCUIT_FAILURE_THRESHOLD = 5;
 const CIRCUIT_FAILURE_WINDOW_MS = 30_000;
 const CIRCUIT_OPEN_MS = 15_000;
@@ -185,8 +185,10 @@ export const callWithUpstreamTimeouts = async <T>({
   firstByteTimeoutMs = DEFAULT_FIRST_BYTE_TIMEOUT_MS,
   operation,
   requestSignal,
-  totalSignal = AbortSignal.timeout(DEFAULT_TOTAL_TIMEOUT_MS),
+  totalSignal: deadline,
 }: TimeoutOptions<T>) => {
+  const idle = new AbortController();
+  const totalSignal = deadline ? AbortSignal.any([deadline, idle.signal]) : idle.signal;
   const firstByteController = new AbortController();
   const timeout = setTimeout(
     () => firstByteController.abort(new UpstreamFirstByteTimeoutError()),
@@ -194,10 +196,33 @@ export const callWithUpstreamTimeouts = async <T>({
   );
 
   try {
-    return await operation(
+    const response = await operation(
       AbortSignal.any([requestSignal, totalSignal, firstByteController.signal]),
       { requestSignal, totalSignal },
     );
+    if (!(response instanceof Response) || !response.body || !response.ok) return response;
+
+    // Only time an outstanding upstream read. A full downstream queue is not a stall.
+    const reader = response.body.getReader();
+    const body = new ReadableStream<Uint8Array>({
+      cancel: (reason) => reader.cancel(reason),
+      async pull(controller) {
+        const timer = setTimeout(
+          () => idle.abort(new DOMException('No stream progress', 'TimeoutError')),
+          STREAM_IDLE_MS,
+        );
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) return controller.close();
+            if (value.byteLength) return controller.enqueue(value);
+          }
+        } finally {
+          clearTimeout(timer);
+        }
+      },
+    });
+    return new Response(body, response) as T;
   } catch (error) {
     if (firstByteController.signal.aborted && !requestSignal.aborted && !totalSignal.aborted) {
       throw new UpstreamFirstByteTimeoutError();
