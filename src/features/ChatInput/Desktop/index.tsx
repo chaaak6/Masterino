@@ -208,6 +208,9 @@ const DesktopChatInput = memo<DesktopChatInputProps>(
               {contextContainerNode}
             </Flexbox>
           }
+          onBodyClick={(event) => {
+            if (event.target === event.currentTarget) editor?.focus();
+          }}
           onSizeChange={(height) => {
             updateSystemStatus({ chatInputHeight: height });
           }}
