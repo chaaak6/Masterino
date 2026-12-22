@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { constants } from 'node:os';
+import type { Readable } from 'node:stream';
 
 import { composeChildProcessEnv, resolveLoginShellPath } from '../env';
 import type { RunCommandParams, RunCommandResult } from '../types';
@@ -15,6 +16,42 @@ export interface RunCommandOptions {
   };
   processManager: ShellProcessManager;
   runtimeEnv?: Record<string, string>;
+}
+
+export function collectCommandOutput(
+  stream: Readable,
+  chunks: string[],
+  windows = process.platform === 'win32',
+) {
+  if (!windows) {
+    stream.setEncoding('utf8').on('data', (text: string) => chunks.push(text));
+    return;
+  }
+
+  // Chinese cmd.exe may emit CP936. Keep incomplete UTF-8 bytes until the
+  // next read so a split character doesn't trigger the legacy decoder.
+  let pending: Buffer = Buffer.alloc(0);
+  let legacy: TextDecoder | undefined;
+  const append = (data: Buffer, stream: boolean) => {
+    const bytes = pending.length ? Buffer.concat([pending, data]) : data;
+    if (!legacy) {
+      const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+      try {
+        const text = utf8.decode(bytes, { stream });
+        pending = bytes.subarray(Buffer.byteLength(text));
+        if (text) chunks.push(text);
+        return;
+      } catch {
+        legacy = new TextDecoder('gb18030');
+        pending = Buffer.alloc(0);
+      }
+    }
+    const text = legacy.decode(bytes, { stream });
+    if (text) chunks.push(text);
+  };
+
+  stream.on('data', (data: Buffer) => append(data, true));
+  stream.on('end', () => append(Buffer.alloc(0), false));
 }
 
 export async function runCommand(
@@ -76,13 +113,8 @@ export async function runCommand(
       stdout: [],
     };
 
-    childProcess.stdout?.on('data', (data) => {
-      shellProcess.stdout.push(data.toString());
-    });
-
-    childProcess.stderr?.on('data', (data) => {
-      shellProcess.stderr.push(data.toString());
-    });
+    collectCommandOutput(childProcess.stdout, shellProcess.stdout);
+    collectCommandOutput(childProcess.stderr, shellProcess.stderr);
 
     childProcess.on('exit', (code, signal) => {
       logger?.debug(`${logPrefix} Process exited`, { code, shellId, signal });
