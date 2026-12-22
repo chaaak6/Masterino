@@ -23,18 +23,13 @@ export function collectCommandOutput(
   chunks: string[],
   windows = process.platform === 'win32',
 ) {
-  if (!windows) {
-    stream.setEncoding('utf8').on('data', (text: string) => chunks.push(text));
-    return;
-  }
-
   // Chinese cmd.exe may emit CP936. Keep incomplete UTF-8 bytes until the
   // next read so a split character doesn't trigger the legacy decoder.
   let pending: Buffer = Buffer.alloc(0);
-  let legacy: TextDecoder | undefined;
+  let decoder = windows ? undefined : new TextDecoder('utf-8', { ignoreBOM: true });
   const append = (data: Buffer, stream: boolean) => {
     const bytes = pending.length ? Buffer.concat([pending, data]) : data;
-    if (!legacy) {
+    if (!decoder) {
       const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
       try {
         const text = utf8.decode(bytes, { stream });
@@ -42,11 +37,11 @@ export function collectCommandOutput(
         if (text) chunks.push(text);
         return;
       } catch {
-        legacy = new TextDecoder('gb18030');
+        decoder = new TextDecoder('gb18030');
         pending = Buffer.alloc(0);
       }
     }
-    const text = legacy.decode(bytes, { stream });
+    const text = decoder.decode(bytes, { stream });
     if (text) chunks.push(text);
   };
 
