@@ -356,7 +356,7 @@ export abstract class ComputerRuntime {
         exitCode: r.exitCode ?? r.exit_code,
         shellId: r.commandId || r.shell_id,
         stderr: r.stderr,
-        stdout: r.stdout || r.output,
+        stdout: r.stdout ?? r.output,
         success: commandSuccess,
       });
 
