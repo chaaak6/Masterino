@@ -48,6 +48,7 @@ const skipReason = (task: TaskItem | undefined): ScheduleTickSkipReason | undefi
 export async function runScheduleTick(
   taskId: string,
   userId: string,
+  scheduledSlot?: Date,
 ): Promise<ScheduleTickOutcome> {
   const db = await getServerDB();
 
@@ -118,7 +119,7 @@ export async function runScheduleTick(
 
   const runner = new TaskRunnerService(db, userId, wsId);
   try {
-    await runner.runTask({ taskId });
+    await runner.runTask({ scheduledSlot, taskId });
   } catch (e) {
     // Concurrent tick / manual run already running this task — graceful skip.
     if (e instanceof TRPCError && e.code === 'CONFLICT') {

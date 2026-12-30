@@ -68,6 +68,7 @@ describe('TaskService', () => {
   };
 
   const mockTaskModel = {
+    create: vi.fn(),
     findById: vi.fn(),
     findByIds: vi.fn(),
     findAllDescendants: vi.fn(),
@@ -120,6 +121,25 @@ describe('TaskService', () => {
     (ProjectWorkspaceModel as any).mockImplementation(() => mockProjectWorkspaceModel);
     (TopicModel as any).mockImplementation(() => mockTopicModel);
     transaction.mockImplementation(async (callback) => callback(db));
+  });
+
+  it('arms a task created with a schedule without arming ordinary tasks', async () => {
+    const service = new TaskService(db, userId);
+    const input = {
+      automationMode: 'schedule' as const,
+      instruction: 'scheduled',
+      schedulePattern: '30 11 * * *',
+    };
+    await service.createTask(input);
+    expect(mockTaskModel.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ...input,
+        status: 'scheduled',
+        context: { scheduler: { scheduleStartedAt: expect.any(String) } },
+      }),
+    );
+    await service.createTask({ instruction: 'manual' });
+    expect(mockTaskModel.create).toHaveBeenLastCalledWith({ instruction: 'manual' });
   });
 
   describe('deleteTopic', () => {

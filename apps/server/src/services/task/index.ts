@@ -131,6 +131,16 @@ export class TaskService {
       if (snapshot) createData.config = snapshot;
     }
 
+    // Templates supply the schedule at creation. Editing an existing backlog
+    // task only saves a draft until the user explicitly starts scheduling.
+    if (input.automationMode === 'schedule' && input.schedulePattern) {
+      return this.taskModel.create({
+        ...createData,
+        context: { scheduler: { scheduleStartedAt: new Date().toISOString() } },
+        status: 'scheduled',
+      });
+    }
+
     return this.taskModel.create(createData);
   }
 
