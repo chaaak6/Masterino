@@ -1,10 +1,10 @@
 import type {
+  TaskContext,
   TaskDetailActivity,
   TaskDetailActivityAuthor,
   TaskDetailData,
   TaskDetailSubtask,
   TaskDetailWorkspaceNode,
-  TaskContext,
   TaskItem,
   TaskStatus,
   TaskTopicHandoff,

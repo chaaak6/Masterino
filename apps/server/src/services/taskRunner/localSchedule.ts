@@ -10,7 +10,7 @@ type Schedule = {
 
 // The launcher registers an external schedule when QStash is configured.
 // The memory worker also boots Next.js, but must never start agent runs.
-export const shouldPollSchedules = (env: NodeJS.ProcessEnv) =>
+export const shouldPollSchedules = (env: Partial<NodeJS.ProcessEnv>) =>
   env.NODE_ENV === 'production' &&
   !!env.DATABASE_URL &&
   !env.VERCEL_ENV &&

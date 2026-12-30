@@ -9,7 +9,9 @@ import { TaskModel } from '@/database/models/task';
 import { TaskTopicModel } from '@/database/models/taskTopic';
 import { TopicModel } from '@/database/models/topic';
 import { tasks, topics } from '@/database/schemas';
+import type * as TaskLifecycleModule from '@/server/services/taskLifecycle';
 import { runHeartbeatTick } from '@/server/services/taskRunner/heartbeatTick';
+import { dispatchSchedules } from '@/server/services/taskRunner/localSchedule';
 import { runScheduleTick } from '@/server/services/taskRunner/scheduleTick';
 import { watchdog } from '@/server/workflows-hono/task/handlers/watchdog';
 
@@ -369,6 +371,30 @@ describe('Task Router Integration', () => {
       });
       return { release, started };
     };
+
+    it('dispatches once across simultaneous scans and ignores a stale scan after pause', async () => {
+      const task = await caller.create({
+        assigneeAgentId: testAgentId,
+        automationMode: 'schedule',
+        instruction: 'Return the scheduled report',
+        schedulePattern: '* * * * *',
+        scheduleTimezone: 'Asia/Shanghai',
+      });
+      const armed = await TaskModel.listArmedSchedules(serverDB);
+      const slot = new Date(Math.ceil(Date.now() / 60_000) * 60_000);
+      expect(armed.map((row) => row.id)).toContain(task.data.id);
+      await dispatchSchedules(armed, runScheduleTick, new Date(+slot - 1));
+      expect(mockExecAgent).not.toHaveBeenCalled();
+      await Promise.all([
+        dispatchSchedules(armed, runScheduleTick, slot),
+        dispatchSchedules(armed, runScheduleTick, slot),
+      ]);
+      expect(mockExecAgent).toHaveBeenCalledTimes(1);
+      expect((await caller.getTopics({ id: task.data.id })).data).toHaveLength(1);
+      await caller.updateStatus({ id: task.data.id, status: 'paused' });
+      await dispatchSchedules(armed, runScheduleTick, slot);
+      expect(mockExecAgent).toHaveBeenCalledTimes(1);
+    });
 
     it('rejects a second start before the first run has registered its topic', async () => {
       const task = await caller.create({
@@ -762,7 +788,7 @@ describe('Task Router Integration', () => {
         caller.updateStatus(update),
       ]);
       expect(results).toEqual(
-        Array(2).fill(
+        Array.from({ length: 2 }).fill(
           expect.objectContaining({
             status: 'rejected',
             reason: expect.objectContaining({ code: 'BAD_REQUEST' }),
@@ -1062,9 +1088,9 @@ describe('Task Router Integration', () => {
       });
       await caller.run({ id: task.data.id });
 
-      const { TaskLifecycleService } = await vi.importActual<
-        typeof import('@/server/services/taskLifecycle')
-      >('@/server/services/taskLifecycle');
+      const { TaskLifecycleService } = await vi.importActual<typeof TaskLifecycleModule>(
+        '@/server/services/taskLifecycle',
+      );
       const lifecycle = new TaskLifecycleService(serverDB, userId);
       await lifecycle.onTopicComplete({
         operationId: 'op_test',

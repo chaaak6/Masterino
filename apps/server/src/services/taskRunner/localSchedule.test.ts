@@ -4,8 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   dispatchSchedules,
   getDueSlot,
-  startSchedulePolling,
   shouldPollSchedules,
+  startSchedulePolling,
 } from './localSchedule';
 
 const now = new Date('2026-12-30T03:30:00Z');
@@ -25,7 +25,7 @@ describe('self-hosted schedule polling', () => {
     const env = {
       NODE_ENV: 'production',
       DATABASE_URL: 'test',
-    } as NodeJS.ProcessEnv;
+    } as const;
     expect(shouldPollSchedules(env)).toBe(true);
     for (const override of [
       { DATABASE_URL: '' },
@@ -34,8 +34,8 @@ describe('self-hosted schedule polling', () => {
       { QSTASH_TOKEN: 'test' },
       { AGENT_RUNTIME_MODE: 'queue' },
       { MEMORY_QUEUE_WORKER_ENABLED: '1' },
-    ]) {
-      expect(shouldPollSchedules({ ...env, ...override } as NodeJS.ProcessEnv)).toBe(false);
+    ] as const) {
+      expect(shouldPollSchedules({ ...env, ...override })).toBe(false);
     }
   });
   it('matches a local weekly slot exactly, tolerates a late poll and skips stale or consumed slots', () => {
