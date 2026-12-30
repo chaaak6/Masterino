@@ -1,5 +1,7 @@
+import { renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { useClientDataSWR } from '@/libs/swr';
 import { taskService } from '@/services/task';
 
 import { useTaskStore } from '../../store';
@@ -42,6 +44,29 @@ beforeEach(() => {
 });
 
 describe('TaskDetailSliceAction', () => {
+  it.each([
+    ['scheduled', 'schedule', 'T-1', 30000],
+    ['scheduled', 'schedule', 'T-2', 0],
+    ['scheduled', 'heartbeat', 'T-1', 0],
+    ['paused', 'schedule', 'T-1', 0],
+    ['running', 'schedule', 'T-1', 10000],
+  ] as const)(
+    'refreshes %s %s with active task %s at %i ms',
+    (status, automationMode, activeTaskId, refreshInterval) => {
+      useTaskStore.setState({
+        activeTaskId,
+        taskDetailMap: {
+          'T-1': { automationMode, identifier: 'T-1', instruction: 'report', status },
+        },
+      });
+      const { unmount } = renderHook(() => useTaskStore.getState().useFetchTaskDetail('T-1'));
+      expect(useClientDataSWR).toHaveBeenCalledWith(expect.anything(), expect.any(Function), {
+        refreshInterval,
+      });
+      unmount();
+    },
+  );
+
   describe('setActiveTaskId', () => {
     it('should set activeTaskId', () => {
       useTaskStore.getState().setActiveTaskId('T-1');

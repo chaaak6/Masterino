@@ -32,6 +32,7 @@ export interface TaskUpdatePayload {
 }
 
 const TASK_DETAIL_POLL_INTERVAL = 10_000;
+const SCHEDULED_DETAIL_POLL_INTERVAL = 30_000;
 
 // Poll while the task itself or any topic activity is still in flight, so the
 // UI picks up status transitions (running → completed/failed) without needing
@@ -288,19 +289,28 @@ export class TaskDetailSliceActionImpl {
   };
 
   useFetchTaskDetail = (taskId?: string) => {
-    // Drive polling from a reactive boolean. SWR's function-form refreshInterval
+    // Drive polling from a reactive interval. SWR's function-form refreshInterval
     // is a trap here: it's only re-evaluated after a timer fires, so if the first
     // call (with undefined cache data) returns 0, no timer is ever scheduled and
     // polling never starts — even once real data arrives.
-    const shouldPoll = useTaskStore((s) => {
+    const refreshInterval = useTaskStore((s) => {
       const detail = taskId ? s.taskDetailMap[taskId] : undefined;
-      return hasInFlightActivity(detail);
+      if (hasInFlightActivity(detail)) return TASK_DETAIL_POLL_INTERVAL;
+      // A server-triggered run can start and finish while this page stays open.
+      // Avoid adding an idle poll to every scheduled row in the task list.
+      if (
+        taskId === s.activeTaskId &&
+        detail?.status === 'scheduled' &&
+        detail.automationMode === 'schedule'
+      )
+        return SCHEDULED_DETAIL_POLL_INTERVAL;
+      return 0;
     });
 
     return useClientDataSWR(
       taskId ? taskKeys.detail(taskId) : null,
       async ([, id]: [string, string]) => this.fetchTaskDetail(id),
-      { refreshInterval: shouldPoll ? TASK_DETAIL_POLL_INTERVAL : 0 },
+      { refreshInterval },
     );
   };
 
