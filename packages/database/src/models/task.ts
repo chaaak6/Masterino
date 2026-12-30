@@ -15,6 +15,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  lt,
   lte,
   ne,
   notExists,
@@ -28,7 +29,7 @@ import { merge } from '@/utils/merge';
 
 import { documents } from '../schemas/file';
 import type { NewTaskComment, TaskCommentItem } from '../schemas/task';
-import { taskComments, taskDependencies, taskDocuments, taskTopics, tasks } from '../schemas/task';
+import { taskComments, taskDependencies, taskDocuments, tasks, taskTopics } from '../schemas/task';
 import type { LobeChatDatabase } from '../type';
 import { buildWorkspaceWhere } from '../utils/workspace';
 
@@ -488,6 +489,7 @@ export class TaskModel {
     id: string,
     leaseId: string,
     afterDependency = false,
+    scheduledSlot?: Date,
   ): Promise<TaskItem | null> {
     const claimed = await this.db
       .update(tasks)
@@ -497,6 +499,15 @@ export class TaskModel {
           eq(tasks.id, id),
           this.ownership(),
           afterDependency ? this.canStartAfterDependency(id) : availableRunStartLease(),
+          // Another replica may have finished this slot, or the user may
+          // have paused or edited the task since the scan.
+          scheduledSlot &&
+            and(
+              eq(tasks.status, 'scheduled'),
+              eq(tasks.automationMode, 'schedule'),
+              lte(tasks.updatedAt, scheduledSlot),
+              or(isNull(tasks.lastHeartbeatAt), lt(tasks.lastHeartbeatAt, scheduledSlot)),
+            ),
         ),
       )
       .returning();
@@ -776,6 +787,26 @@ export class TaskModel {
       .update(tasks)
       .set({ lastHeartbeatAt: new Date(), updatedAt: new Date() })
       .where(and(eq(tasks.id, id), this.ownership()));
+  }
+
+  static async listArmedSchedules(db: LobeChatDatabase) {
+    return db
+      .select({
+        id: tasks.id,
+        createdByUserId: tasks.createdByUserId,
+        lastHeartbeatAt: tasks.lastHeartbeatAt,
+        schedulePattern: tasks.schedulePattern,
+        scheduleTimezone: tasks.scheduleTimezone,
+        updatedAt: tasks.updatedAt,
+      })
+      .from(tasks)
+      .where(
+        and(
+          eq(tasks.automationMode, 'schedule'),
+          eq(tasks.status, 'scheduled'),
+          isNotNull(tasks.schedulePattern),
+        ),
+      );
   }
 
   // Tasks eligible for cron-based dispatch.

@@ -44,6 +44,7 @@ export interface RunTaskParams {
   afterDependency?: boolean;
   continueTopicId?: string;
   extraPrompt?: string;
+  scheduledSlot?: Date;
   taskId: string;
 }
 
@@ -99,7 +100,12 @@ export class TaskRunnerService {
     const registration = Promise.withResolvers<boolean>();
 
     try {
-      const task = await this.taskModel.claimRunStart(taskId, leaseId, afterDependency);
+      const task = await this.taskModel.claimRunStart(
+        taskId,
+        leaseId,
+        afterDependency,
+        params.scheduledSlot,
+      );
       if (!task) {
         mayOwnLease = false;
         throw new TaskRunStartBusyError();

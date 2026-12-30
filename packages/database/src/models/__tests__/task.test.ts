@@ -335,7 +335,7 @@ describe('TaskModel', () => {
       const model = new TaskModel(serverDB, userId);
 
       // Create tasks with different statuses
-      const t1 = await model.create({ instruction: 'Backlog task' });
+      await model.create({ instruction: 'Backlog task' });
       const t2 = await model.create({ instruction: 'Running task' });
       await model.updateStatus(t2.id, 'running', { startedAt: new Date() });
       const t3 = await model.create({ instruction: 'Paused task' });
@@ -1355,6 +1355,41 @@ describe('TaskModel', () => {
       const task = await model.create({ instruction: 'Test' });
       expect(model.getReviewConfig(task)).toBeUndefined();
     });
+  });
+
+  it('polls only armed schedules, excluding drafts, paused tasks and heartbeats', async () => {
+    const model = new TaskModel(serverDB, userId);
+    const data = {
+      automationMode: 'schedule' as const,
+      instruction: 'scheduled',
+      schedulePattern: '30 11 * * *',
+    };
+    const armed = await model.create({ ...data, status: 'scheduled' });
+    await model.create(data);
+    await model.create({ ...data, status: 'paused' });
+    await model.create({ ...data, status: 'scheduled', automationMode: 'heartbeat' });
+    expect((await TaskModel.listArmedSchedules(serverDB)).map((t) => t.id)).toEqual([armed.id]);
+  });
+
+  it('claims a scheduled slot once, including across replicas after lease release', async () => {
+    const model = new TaskModel(serverDB, userId);
+    const task = await model.create({
+      automationMode: 'schedule',
+      instruction: 'scheduled',
+      schedulePattern: '30 11 * * *',
+      status: 'scheduled',
+    });
+    const slot = new Date(Date.now() + 1000);
+    await expect(model.claimRunStart(task.id, 'one', false, slot)).resolves.toMatchObject({
+      id: task.id,
+    });
+    await model.releaseRunStart(task.id, 'one');
+    await model.update(task.id, { lastHeartbeatAt: slot });
+    await expect(model.claimRunStart(task.id, 'two', false, slot)).resolves.toBeNull();
+    await model.update(task.id, { status: 'paused' });
+    await expect(
+      model.claimRunStart(task.id, 'three', false, new Date(+slot + 60000)),
+    ).resolves.toBeNull();
   });
 
   describe('static getScheduledTasks', () => {

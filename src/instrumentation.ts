@@ -4,6 +4,27 @@ export async function register() {
     await import('./libs/debug-file-logger');
   }
 
+  if (process.env.NEXT_RUNTIME === 'nodejs') {
+    const { shouldPollSchedules, startSchedulePolling, dispatchSchedules } =
+      await import('@/server/services/taskRunner/localSchedule');
+    if (shouldPollSchedules(process.env)) {
+      console.info('[task/schedule] starting local dispatcher');
+      const stop = startSchedulePolling(async () => {
+        const [{ TaskModel }, { getServerDB }, { runScheduleTick }] = await Promise.all([
+          import('@/database/models/task'),
+          import('@/database/server'),
+          import('@/server/services/taskRunner/scheduleTick'),
+        ]);
+        await dispatchSchedules(
+          await TaskModel.listArmedSchedules(await getServerDB()),
+          runScheduleTick,
+        );
+      });
+      process.once('SIGINT', stop);
+      process.once('SIGTERM', stop);
+    }
+  }
+
   // Auto-start GatewayManager on server start for non-Vercel environments (Docker, local).
   // Persistent bots need reconnection after restart.
   // On Vercel, the cron job at /api/agent/gateway handles this reliably instead.
